@@ -6,6 +6,15 @@ dokumentiert.
 Das Format orientiert sich an [Keep a Changelog](https://keepachangelog.com/de/1.1.0/),
 und dieses Projekt folgt [Semantic Versioning](https://semver.org/lang/de/).
 
+## [0.18.1] - 2026-11-28: README beginnt mit dem Gesprächsmodus für Claude Code
+
+### Geändert
+
+- **README-Einstieg.** Der erste Absatz, „Warum es Stimmwerk gibt“ und die erste Funktion
+  beginnen jetzt mit dem Gesprächsmodus für Claude Code; Hörbücher folgen als zweite Anwendung.
+  „Alternativen“ nennt zwei Sprachprojekte für Claude Code, cc-vox (der nächste Ansatz) und
+  mcp-voice-hooks. Am Code hat sich nichts geändert.
+
 ## [0.18.0] - 2026-11-28: Eigene Stimme je Projekt
 
 ### Hinzugefügt
@@ -480,6 +489,7 @@ und dieses Projekt folgt [Semantic Versioning](https://semver.org/lang/de/).
 - **Test der Hörfassung** mit einem selbst erzeugten Test-PDF und erwarteter Ausgabe von
   `hoerfassung.py` und `pruefen.py`, als eigener Job in der CI
 
+[0.18.1]: https://github.com/fidpa/stimmwerk/releases/tag/v0.18.1
 [0.18.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.18.0
 [0.17.1]: https://github.com/fidpa/stimmwerk/releases/tag/v0.17.1
 [0.17.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.17.0

@@ -7,7 +7,7 @@
 ![Python](https://img.shields.io/badge/Python-3.10%20bis%203.12-blue?style=flat-square&logo=python&logoColor=white)
 ![Status](https://img.shields.io/badge/Status-Alpha-orange?style=flat-square)
 
-Stimmwerk spricht deutsche Texte mit natürlichen Stimmen, lokal auf dem Mac mit Apple Silicon und über Qwen3-TTS. Daraus entstehen Hörbücher als MP3 aus Büchern, Artikeln, Abschriften von Vorträgen, Skripten und eigenen Notizen, und im Gesprächsmodus gesprochene Antworten von Claude Code. Kein Text verlässt den Rechner, es gibt kein Konto und keine Kosten.
+Stimmwerk bringt Claude Code zum Sprechen. Im Gesprächsmodus schreibt Claude zu jeder Antwort eine kurze Fassung für das Ohr, und eine natürliche deutsche Stimme liest sie vor, während die geschriebene Antwort mit Code und Tabellen im Fenster stehen bleibt. Die Sprache entsteht lokal auf dem Mac mit Apple Silicon über Qwen3-TTS: keine Cloud-Stimme, kein Konto, keine Kosten. Dieselben Stimmen machen aus Büchern, Artikeln, Abschriften von Vorträgen, Skripten und eigenen Notizen Hörbücher als MP3.
 
 > **Sprachhinweis:** Diese Dokumentation ist durchgehend deutsch, weil Stimmwerk für deutsche Texte gebaut ist und sich an ein deutschsprachiges Publikum richtet.
 
@@ -17,19 +17,22 @@ Stimmwerk spricht deutsche Texte mit natürlichen Stimmen, lokal auf dem Mac mit
 
 ## Warum es Stimmwerk gibt
 
+Claude Code antwortet in Text. Wer einer langen Aufgabe folgen will, muss also aufs Fenster schauen. Die geschriebene Antwort einfach vorzulesen hilft wenig: Tabellen, Pfade und Code werden zu Geräusch. In Stimmwerk schreibt Claude die gesprochene Fassung selbst, nach Regeln für das Ohr: ein bis drei Sätze, das Ergebnis zuerst, Zahlen ausgeschrieben, kein Code. „Psst“ als einzige Eingabe hält die Stimme an, und Antworten aus mehreren Sitzungen kommen nacheinander statt durcheinander.
+
 Wer einen längeren Text hören statt lesen will, hat zwei schlechte Wege. Die Cloud-Dienste klingen gut, aber der Text geht an einen fremden Server. Schnelle lokale Sprachausgaben wie Piper klangen im Test hölzern und sprachen englische Fachbegriffe deutsch aus. Und ein PDF direkt vorzulesen scheitert an Fußnoten, Seitenzahlen und Abkürzungen, gleich mit welcher Stimme.
 
 Stimmwerk verbindet eine natürliche Stimme, die vollständig auf dem Mac läuft, mit einer Hörfassung für deutsche Texte. Die Hörfassung macht aus „z. B.“ „zum Beispiel“ und aus „am 3. Oktober“ „am dritten Oktober“ und lässt weg, was beim Hören stört.
 
 ## Funktionen
 
+- **Gesprächsmodus für Claude Code:** Mit `/sprechen` schreibt Claude zu jeder Antwort eine gesprochene Fassung, und der Stop-Hook gibt sie an den Sprechdienst weiter. Dazu gehören Stoppwörter, ein Stummschalter für alle Sitzungen, Ton auf dem zuletzt benutzten Gerät, Rechnen auf dem Mac für einen Linux-Rechner über ssh und ein Datei-Modus für das Handy. Einrichtung: [integrationen/claude-code/](integrationen/claude-code/README.md).
 - **Natürliche Stimme, lokal:** Qwen3-TTS über MLX auf dem Grafikprozessor des Macs. Englische Fachbegriffe im deutschen Text spricht die Stimme englisch aus.
 - **Hörfassung für PDFs:** lässt Inhaltsverzeichnis, Fußnoten, Seitenzahlen, Literaturliste und Internetadressen weg, schreibt Abkürzungen, Datumsangaben und Ordnungszahlen aus (`z. B.`, `vgl. S. 8-15`, `§ 2 Abs. 1`, `25.05.2018`) und liest Tabellen als Sätze. Gendersprache liest sie im generischen Maskulinum: Aus „Kund*innen“ wird „Kunden“, aus „jede*r“ „jeder“. Ausgeschriebene Paarformen wie „Kolleginnen und Kollegen“ bleiben, wie sie dastehen.
 - **Vier Stimmen im Repo:** `erzaehler` (Hörbuch-Erzähler, mittlere Tonlage, Standard), `dozent` (engagierter Dozent, deutlich tiefer), `andacht` (ruhiger, besinnlicher Sprecher für Andachten und Predigten) und `marketing` (freundlicher Gesprächston mit Du-Ansprache für kurze Erklär- und Produktvideos, empfohlen mit `-t 1.1`). Alle vier sind künstlich erzeugt und gehören keiner echten Person. Eigene Stimmen entstehen aus einer Aufnahme von 10 bis 20 Sekunden.
 - **Leisere Atemzüge:** Die künstliche Stimme atmet hörbar ein. Ein darauf trainiertes Erkennungsmodell findet die Atemzüge und senkt sie um 18 dB ab, ohne etwas herauszuschneiden.
 - **Prüfung vorab:** `werkzeuge/pruefen.py` zeigt Stellen, die meist Nacharbeit brauchen, und schätzt Länge und Rechenzeit.
 - **Fortsetzen nach Abbruch:** Fertige Stücke bleiben erhalten. Derselbe Aufruf macht nach einem Abbruch beim ersten fehlenden Stück weiter.
-- **Sofort sprechen:** `sprechen.sh` spricht kurze Texte direkt aus dem Lautsprecher, Satz für Satz, über einen Dienst, der das Modell geladen hält. Gedacht für die Antworten eines KI-Assistenten, siehe [Sofort sprechen statt vorlesen](#sofort-sprechen-statt-vorlesen). Für Claude Code fertig angebunden: [Gesprächsmodus](integrationen/claude-code/README.md).
+- **Sofort sprechen:** `sprechen.sh` spricht kurze Texte direkt aus dem Lautsprecher, Satz für Satz, über einen Dienst, der das Modell geladen hält. Gedacht für die Antworten eines KI-Assistenten, siehe [Sofort sprechen statt vorlesen](#sofort-sprechen-statt-vorlesen); der Gesprächsmodus baut darauf auf.
 - **Einrichtung mit Claude:** Wer Claude Code nutzt, lässt sich durch Einrichtung, Hörprobe und lange Läufe führen. Die Anleitung dafür steht am Ende dieser Datei.
 
 ## Bekannte Grenzen
@@ -233,7 +236,9 @@ Für den Sprechdienst prüfen die Tests alles außer der Sprache selbst: wie der
 
 | Werkzeug | Stärke | Schwäche für deutsche Texte |
 |----------|--------|---------------------------------|
-| Stimmwerk (dieses Repo) | natürliche Stimme, Hörfassung für Abkürzungen, Fußnoten und Tabellen | nur Apple Silicon, etwas gleichförmig, langsamer als Echtzeit-Stimmen |
+| Stimmwerk (dieses Repo) | gesprochene Fassung, von Claude für das Ohr geschrieben, natürliche Stimme, Hörfassung für Abkürzungen, Fußnoten und Tabellen | nur Apple Silicon, etwas gleichförmig, langsamer als Echtzeit-Stimmen |
+| [cc-vox](https://github.com/BestSithInEU/cc-vox) | der nächste Ansatz: Claude schreibt eine kurze Sprechfassung, die der Stop-Hook vorliest; als Plugin installierbar, mehrere Sprachausgaben (darunter Qwen3-TTS und Kokoro), auch ohne Apple Silicon | hier nicht getestet, auch nicht mit deutschen Texten |
+| [mcp-voice-hooks](https://github.com/johnmatthewtennant/mcp-voice-hooks) | auch Spracheingabe: Claude während der Arbeit ansprechen, Sprachausgabe auf Wunsch | hier nicht getestet |
 | macOS-Sprachausgabe (`say`, Stimme Anna) | eingebaut, sofort da, sehr schnell | keine Aufbereitung des Textes; Klang hier nicht verglichen |
 | [Piper](https://github.com/rhasspy/piper) | sehr schnell, läuft auf fast jedem Rechner | im Test hölzern; englische Wörter nur mit Lautschrift brauchbar |
 | [ebook2audiobook](https://github.com/DrewThomasson/ebook2audiobook) | ganze E-Books mit Kapiteln, Stimmklon, plattformübergreifend | keine Aufbereitung deutscher Abkürzungen bekannt; hier nicht getestet |
