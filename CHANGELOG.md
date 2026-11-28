@@ -6,6 +6,21 @@ dokumentiert.
 Das Format orientiert sich an [Keep a Changelog](https://keepachangelog.com/de/1.1.0/),
 und dieses Projekt folgt [Semantic Versioning](https://semver.org/lang/de/).
 
+## [0.17.0] - 2026-11-28: Datei-Modus auch ohne MLX
+
+### Hinzugefügt
+
+- **`/sprechen datei` auf Geräten ohne MLX**, etwa einem Linux-Server: Fehlt die Umgebung,
+  gibt `sprechen.sh --datei` an den neuen Befehl `claude_sprechen.py datei` weiter. Der holt den
+  Ton wie der Fernbetrieb über ssh vom Mac aus `SPRECHEN_ENTFERNT` (`sprechen.sh --liefern`) und
+  legt ihn auf dem Gerät ab: als MP3, wenn `ffmpeg` da ist, sonst als WAV mit 24 kHz, mono und
+  16 Bit. Die WAV spielt T3 Code auf dem Handy ebenso ab. Ablage unter
+  `${XDG_CACHE_HOME:-~/.cache}/hoerbuch-generator/dateien/`, auf macOS wie beim Dienst; ältere
+  Dateien als sieben Tage löscht der nächste Aufruf. Der Aufruf in `sprechen.md` bleibt auf jedem
+  Gerät derselbe. Den Mac liest der Befehl auch aus `settings.json`, aus env oder dem Präfix vor
+  dem Stop-Hook, weil Claude ihn über Bash aufruft und dort das Präfix fehlt. Fehler meldet er als
+  einen Satz auf stderr mit Exit 1, etwa „Kein Ton vom Mac“ samt der letzten Zeile von ssh.
+
 ## [0.16.3] - 2026-11-28: Die Antwort vor einer Rückfrage klingt
 
 ### Behoben
@@ -441,6 +456,7 @@ und dieses Projekt folgt [Semantic Versioning](https://semver.org/lang/de/).
 - **Test der Hörfassung** mit einem selbst erzeugten Test-PDF und erwarteter Ausgabe von
   `hoerfassung.py` und `pruefen.py`, als eigener Job in der CI
 
+[0.17.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.17.0
 [0.16.3]: https://github.com/fidpa/stimmwerk/releases/tag/v0.16.3
 [0.16.2]: https://github.com/fidpa/stimmwerk/releases/tag/v0.16.2
 [0.16.1]: https://github.com/fidpa/stimmwerk/releases/tag/v0.16.1

@@ -552,6 +552,154 @@ class Hook(unittest.TestCase):
         self.assertIn("sprechen.sh fehlt", lauf.stderr)
 
 
+class DateiOhneMlx(unittest.TestCase):
+    """datei: Ton über ein falsches ssh holen, als Datei ablegen, Pfad ausgeben. Ein falsches
+    ffmpeg im PATH ersetzt das echte, sonst fände der Test das aus Homebrew."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="datei"))
+        self.bin = self.tmp / "bin"
+        self.bin.mkdir()
+        self.protokoll, self.eingabe = self.tmp / "ssh.txt", self.tmp / "stdin.txt"
+        self._skript("ssh", 'printf "%s\\n" "$*" >> "$PROTOKOLL"\n'
+                            'case "$*" in *--liefern*) cat > "$EINGABE"; printf PCMPCM;; esac\n')
+        self._skript("ffmpeg", 'for a; do ziel="$a"; done; printf MP3 > "$ziel"\n')
+        self._skript("python3", f'exec "{sys.executable}" "$@"\n')
+        self.env = {"PATH": f"{self.bin}:/usr/bin:/bin", "HOME": str(self.tmp),
+                    "XDG_CACHE_HOME": str(self.tmp / "cache"),
+                    "XDG_CONFIG_HOME": str(self.tmp / "config"),
+                    "XDG_RUNTIME_DIR": str(self.tmp / "run"), "SPRECHEN_ENTFERNT": "mac",
+                    "PROTOKOLL": str(self.protokoll), "EINGABE": str(self.eingabe)}
+        self.ordner = (self.tmp / "Library" / "Caches" / "hoerbuch-generator" / "dateien"
+                       if sys.platform == "darwin"
+                       else self.tmp / "cache" / "hoerbuch-generator" / "dateien")
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _skript(self, name: str, rumpf: str) -> None:
+        datei = self.bin / name
+        datei.write_text("#!/bin/sh\n" + rumpf, encoding="utf-8")
+        datei.chmod(0o755)
+
+    def _lauf(self, *argumente: str, env: dict | None = None,
+              befehl: list[str] | None = None) -> subprocess.CompletedProcess:
+        return subprocess.run(befehl or [sys.executable, str(SKRIPT), "datei", *argumente],
+                              text=True, capture_output=True, timeout=20,
+                              env={**self.env, **(env or {})})
+
+    def test_mp3_mit_ton_vom_mac(self):
+        lauf = self._lauf("-v", "dozent", "Hallo, ich bin fertig.")
+        self.assertEqual(lauf.returncode, 0, lauf.stderr)
+        pfad = Path(lauf.stdout.strip())
+        self.assertEqual((pfad.parent, pfad.suffix), (self.ordner, ".mp3"))
+        self.assertEqual(pfad.read_bytes(), b"MP3")
+        self.assertEqual(self.eingabe.read_text(encoding="utf-8"), "Hallo, ich bin fertig.")
+        aufruf = self.protokoll.read_text(encoding="utf-8")
+        for teil in ("-v dozent", "-t 1.1", "--lauter 8", "--liefern -"):
+            self.assertIn(teil, aufruf)
+
+    def test_ohne_ffmpeg_eine_wav(self):
+        import wave
+        self._skript("ffmpeg", 'for a; do ziel="$a"; done; printf halb > "$ziel"; exit 1\n')
+        lauf = self._lauf("Hallo.")
+        self.assertEqual(lauf.returncode, 0, lauf.stderr)
+        pfad = Path(lauf.stdout.strip())
+        self.assertEqual(pfad.suffix, ".wav")
+        with wave.open(str(pfad)) as w:
+            self.assertEqual((w.getnchannels(), w.getsampwidth(), w.getframerate()),
+                             (1, 2, 24000))
+            self.assertEqual(w.readframes(10), b"PCMPCM")
+        # Kein halbes MP3 bleibt liegen
+        self.assertEqual([p.suffix for p in self.ordner.iterdir()], [".wav"])
+
+    def test_mac_nicht_erreichbar_ein_satz_und_exit_1(self):
+        self._skript("ssh", 'echo "ssh: connect to host mac port 22: Connection refused" >&2; '
+                            "exit 255\n")
+        lauf = self._lauf("Hallo.")
+        self.assertEqual(lauf.returncode, 1)
+        self.assertEqual(lauf.stdout, "")
+        self.assertIn("Kein Ton vom Mac mac: ssh: connect to host mac port 22: Connection refused",
+                      lauf.stderr)
+        self.assertFalse(self.ordner.exists() and any(self.ordner.iterdir()))
+
+    def test_ohne_mac_ein_satz_und_exit_1(self):
+        env = {k: v for k, v in self.env.items() if k != "SPRECHEN_ENTFERNT"}
+        lauf = subprocess.run([sys.executable, str(SKRIPT), "datei", "Hallo."], text=True,
+                              capture_output=True, timeout=20, env=env)
+        self.assertEqual(lauf.returncode, 1)
+        self.assertIn("Kein Mac zum Rechnen", lauf.stderr)
+        self.assertFalse(self.protokoll.exists())
+
+    def test_mac_aus_dem_praefix_des_stop_hooks(self):
+        # Claude ruft datei über Bash auf, dort fehlt das Präfix vor dem Hook-Befehl
+        settings = self.tmp / ".claude" / "settings.json"
+        settings.parent.mkdir()
+        settings.write_text(json.dumps({"hooks": {"Stop": [{"hooks": [{
+            "type": "command",
+            "command": "SPRECHEN_ENTFERNT=rechner python3 x/claude_sprechen.py stop"}]}]}}),
+            encoding="utf-8")
+        env = {k: v for k, v in self.env.items() if k != "SPRECHEN_ENTFERNT"}
+        lauf = subprocess.run([sys.executable, str(SKRIPT), "datei", "Hallo."], text=True,
+                              capture_output=True, timeout=20, env=env)
+        self.assertEqual(lauf.returncode, 0, lauf.stderr)
+        self.assertIn("rechner", self.protokoll.read_text(encoding="utf-8"))
+
+    def test_praefix_vor_env_aus_settings_wie_im_hook(self):
+        # env aus settings.json setzt Claude Code auch in die Shell; das Präfix gilt davor,
+        # eine echte Umgebungsvariable mit anderem Wert vor beiden
+        settings = self.tmp / ".claude" / "settings.json"
+        settings.parent.mkdir()
+        settings.write_text(json.dumps({"env": {"SPRECHEN_ENTFERNT": "ausenv"}, "hooks": {
+            "Stop": [{"hooks": [{"type": "command", "command":
+                                 "SPRECHEN_ENTFERNT=praefix python3 x/claude_sprechen.py stop"}]}]}}),
+            encoding="utf-8")
+        self.assertEqual(self._lauf("Hallo.", env={"SPRECHEN_ENTFERNT": "ausenv"}).returncode, 0)
+        self.assertIn("praefix", self.protokoll.read_text(encoding="utf-8"))
+        self.protokoll.unlink()
+        self.assertEqual(self._lauf("Hallo.", env={"SPRECHEN_ENTFERNT": "echt"}).returncode, 0)
+        aufruf = self.protokoll.read_text(encoding="utf-8")
+        self.assertIn("echt", aufruf)
+        self.assertNotIn("praefix", aufruf)
+
+    def test_text_von_stdin_und_leerer_text(self):
+        lauf = subprocess.run([sys.executable, str(SKRIPT), "datei", "-"], input="Von stdin.",
+                              text=True, capture_output=True, timeout=20, env=self.env)
+        self.assertEqual(lauf.returncode, 0, lauf.stderr)
+        self.assertEqual(self.eingabe.read_text(encoding="utf-8"), "Von stdin.")
+        lauf = self._lauf("   ")
+        self.assertEqual(lauf.returncode, 1)
+        self.assertIn("Kein Text", lauf.stderr)
+
+    def test_alte_dateien_verschwinden(self):
+        self.ordner.mkdir(parents=True)
+        alt = self.ordner / "sprechen-alt.mp3"
+        alt.write_bytes(b"x")
+        os.utime(alt, (1, 1))
+        fremd = self.ordner / "andere.mp3"
+        fremd.write_bytes(b"x")
+        os.utime(fremd, (1, 1))
+        self.assertEqual(self._lauf("Hallo.").returncode, 0)
+        self.assertFalse(alt.exists())
+        self.assertTrue(fremd.exists())
+
+    def test_sprechen_sh_ohne_umgebung_leitet_weiter(self):
+        # So ruft sprechen.md den Datei-Modus auf jedem Gerät auf; ohne .venv springt
+        # sprechen.sh zu datei
+        kopie = self.tmp / "repo"
+        kopie.mkdir()
+        shutil.copy(SKRIPT.parent.parent.parent / "sprechen.sh", kopie / "sprechen.sh")
+        (kopie / "integrationen").symlink_to(SKRIPT.parent.parent)
+        lauf = self._lauf(befehl=["/bin/bash", str(kopie / "sprechen.sh"), "--datei", "-v",
+                                  "marketing", "-t", "1.1", "--lauter", "8", "Hallo."])
+        self.assertEqual(lauf.returncode, 0, lauf.stderr)
+        self.assertEqual(Path(lauf.stdout.strip()).suffix, ".mp3")
+        # Ohne --datei bleibt es beim Hinweis auf die fehlende Umgebung
+        lauf = self._lauf(befehl=["/bin/bash", str(kopie / "sprechen.sh"), "Hallo."])
+        self.assertEqual(lauf.returncode, 1)
+        self.assertIn("Umgebung fehlt", lauf.stderr)
+
+
 class Fernbetrieb(unittest.TestCase):
     """SPRECHEN_ENTFERNT: ein falsches ssh schreibt seine Argumente mit und liefert "PCM",
     ein Player per SPRECHEN_PLAYER schreibt, was er bekommt, in eine Datei."""

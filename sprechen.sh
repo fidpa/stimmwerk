@@ -24,7 +24,16 @@ ORDNER="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 readonly ORDNER
 readonly PY="${ORDNER}/.venv/bin/python"
 
-[[ -x "${PY}" ]] || { echo "FEHLER: Umgebung fehlt, zuerst ./einrichten.sh ausführen" >&2; exit 1; }
+if [[ ! -x "${PY}" ]]; then
+    # Ohne Umgebung, etwa auf einem Linux-Server ohne MLX: --datei holt den Ton vom Mac aus
+    # SPRECHEN_ENTFERNT und legt die Datei hier ab (claude_sprechen.py datei). So bleibt der
+    # Aufruf in sprechen.md auf jedem Gerät derselbe
+    for arg in "$@"; do
+        [[ "${arg}" == "--datei" ]] && exec python3 "${ORDNER}/integrationen/claude-code/claude_sprechen.py" datei "$@"
+    done
+    echo "FEHLER: Umgebung fehlt, zuerst ./einrichten.sh ausführen" >&2
+    exit 1
+fi
 # Modelle sind öffentlich; ohne das mahnt Hugging Face bei jedem Lauf einen Token an
 export HF_HUB_VERBOSITY=error
 # Über ssh fehlt Homebrew im PATH. Ein so gestarteter Dienst fände ffmpeg nicht und spräche

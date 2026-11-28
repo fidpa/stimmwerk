@@ -391,15 +391,38 @@ Audiodatei ab, die in der Antwort eingebettet ist; T3 Code zeigt eine Markdown-E
 eigener Zeile als Player, auf dem iPhone seit Version 2.2.0 (28.10.2026), gestartet per Tippen.
 `/sprechen datei` schaltet dafür um: Claude ruft vor jeder Antwort `sprechen.sh --datei` auf,
 das die gesprochene Fassung als MP3 unter `~/Library/Caches/hoerbuch-generator/dateien/` ablegt
-und den Pfad ausgibt, und bettet die Datei am Ende der Antwort ein. Eine Sprechmarke gibt es in
-diesem Modus nicht, der Stop-Hook bleibt still, auch wenn doch eine Marke dasteht. Der Modus
+(auf einem Gerät ohne MLX siehe unten) und den Pfad ausgibt, und bettet die Datei am Ende der
+Antwort ein. Eine Sprechmarke gibt es in diesem Modus nicht, der Stop-Hook bleibt still, auch
+wenn doch eine Marke dasteht. Der Modus
 übersteht das Kompaktieren (Datei je Sitzung, oben unter „Einrichten“). MP3-Dateien älter als
 sieben Tage löscht der nächste Aufruf; ältere Antworten zeigen dann keinen Player mehr.
 
-Der Modus braucht den Sprechdienst auf dem Gerät, auf dem Claude Code läuft (Mac mit Apple
-Silicon). In einer Sandbox braucht `sprechen.sh` eine Ausnahme, weil Metal dort fehlt; der feste
-Ablageordner sorgt dafür, dass der Aufruf mit Ausnahme nirgendwo sonst schreibt. Gemessen am
-27.11.2026: rund drei Sekunden für zwei Sätze bei geladenem Modell.
+Auf einem Mac mit Apple Silicon rechnet der Sprechdienst dort, wo Claude Code läuft. In einer
+Sandbox braucht `sprechen.sh` eine Ausnahme, weil Metal dort fehlt; der feste Ablageordner sorgt
+dafür, dass der Aufruf mit Ausnahme nirgendwo sonst schreibt. Gemessen am 27.11.2026: rund drei
+Sekunden für zwei Sätze bei geladenem Modell.
+
+**Ohne MLX** (seit v0.17.0), etwa auf einem Linux-Server: Fehlt die Umgebung (`.venv`), gibt
+`sprechen.sh --datei` an `claude_sprechen.py datei` weiter. Der Aufruf in `sprechen.md` bleibt
+so auf jedem Gerät derselbe. `datei` holt den Ton wie der Fernbetrieb mit `sprechen.sh --liefern`
+über ssh vom Mac aus `SPRECHEN_ENTFERNT` und legt ihn hier ab: als MP3, wenn `ffmpeg` da ist,
+sonst als WAV (24 kHz, mono, 16 Bit). Die WAV spielt T3 Code auf dem Handy ebenso ab (geprüft am
+28.11.2026). Ablage unter `${XDG_CACHE_HOME:-~/.cache}/hoerbuch-generator/dateien/`, auf macOS
+wie beim Dienst, mit derselben Frist von sieben Tagen. Stimme, Tempo und Anhebung kommen aus den
+Optionen, sonst wie beim Stop-Hook aus `SPRECHEN_STIMME`, `SPRECHEN_TEMPO` und `SPRECHEN_LAUTER`.
+Diese Variablen, `SPRECHEN_ENTFERNT` und `SPRECHEN_ENTFERNT_REPO` gelten wie im Stop-Hook: eine
+echte Umgebungsvariable zuerst, dann das Präfix vor dem Stop-Hook in `settings.json`, dann env
+dort, zuletzt die Einstellungsdatei. `datei` liest das Präfix selbst, weil Claude den Befehl über
+Bash aufruft und dort das Präfix fehlt. ssh muss aus der Shell von Claude Code
+hinausdürfen; in einer Sandbox braucht der Aufruf eine Ausnahme wie `sprechen.sh` auf dem Mac.
+
+Fehler meldet `datei` als einen Satz auf stderr mit Exit 1, die Hooks enden weiter immer mit 0:
+
+| Meldung | Bedeutung |
+|---|---|
+| `Kein Mac zum Rechnen: SPRECHEN_ENTFERNT fehlt …` | Auf diesem Gerät ist kein Mac eingetragen; auf einem Mac fehlt stattdessen die Umgebung (`./einrichten.sh`) |
+| `Kein Ton vom Mac <ziel>: <letzte Zeile von ssh>` | ssh scheiterte, oder der Dienst auf dem Mac meldete einen Fehler, etwa „Dienst nicht erreichbar“ |
+| `Der Mac <ziel> lieferte nach <n> s keinen vollständigen Ton` | Frist wie bei der Wiedergabe überschritten |
 
 ## Einrichtung prüfen
 

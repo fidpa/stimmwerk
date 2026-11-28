@@ -17,6 +17,7 @@ Usage (als Hook, Eingabe ist das Hook-JSON auf stdin; Einrichtung: README.md dan
     python3 integrationen/claude-code/claude_sprechen.py taste-stopp  beenden, was hier klingt
     python3 integrationen/claude-code/claude_sprechen.py nochmal      letzte Antwort hier noch einmal
     python3 integrationen/claude-code/claude_sprechen.py taste-stumm  alle Geräte stumm oder laut
+    python3 integrationen/claude-code/claude_sprechen.py datei TEXT   Datei ohne MLX, Ton vom Mac
 
 Was die Hooks tun, wann sie stumm bleiben und wie Fernbetrieb und Gerätewahl zusammenspielen,
 steht in README.md daneben; hier nur das Nötigste zum Lesen des Codes:
@@ -193,7 +194,10 @@ LEERLAUF = (
     "--object-path /org/gnome/Mutter/IdleMonitor/Core "
     "--method org.gnome.Mutter.IdleMonitor.GetIdletime | awk '{print int($2/1000)}'; fi")
 # Player auf einem anderen Gerät; über ssh fehlt Homebrew im PATH
-FERN_PATH = 'PATH="$PATH:/opt/homebrew/bin:/usr/local/bin"; '
+FERN_BIN = ":/opt/homebrew/bin:/usr/local/bin"
+FERN_PATH = f'PATH="$PATH{FERN_BIN}"; '
+# Datei-Modus ohne MLX (datei): Frist der Ablage wie DATEI_ALTER im Dienst
+DATEI_ALTER = 7 * 24 * 3600  # Sekunden
 SPIELER_WAHL = (
     "if command -v paplay >/dev/null 2>&1; then "
     "exec paplay --raw --rate=24000 --channels=1 --format=s16le; "
@@ -978,6 +982,123 @@ def nochmal() -> int:
     return 0
 
 
+# --- Datei-Modus auf einem Gerät ohne MLX ------------------------------------------------
+
+def datei_ordner() -> Path:
+    """Ablage wie DATEI_ORDNER im Dienst (sprechdienst.py); unter Linux im Cache nach XDG."""
+    if sys.platform == "darwin":
+        return Path.home() / "Library" / "Caches" / "hoerbuch-generator" / "dateien"
+    basis = os.environ.get("XDG_CACHE_HOME") or str(Path.home() / ".cache")
+    return Path(basis) / "hoerbuch-generator" / "dateien"
+
+
+def _aus_settings() -> None:
+    """Variablen aus settings.json in die Umgebung: env, dann das Präfix vor dem Stop-Hook.
+    datei ruft Claude über Bash auf, und dort fehlt das Präfix. Wie im Hook gilt es vor der
+    Einstellungsdatei, aber nicht vor einer echten Umgebungsvariable. env aus settings.json
+    setzt Claude Code auch in die Shell; ein Wert gleich env zählt deshalb nicht als echt, und
+    das Präfix gilt wie im Hook davor."""
+    try:
+        daten = json.loads(settings_pfad().read_text(encoding="utf-8"))
+        if not isinstance(daten, dict):
+            return
+        umgebung, _, praefixe = hooks_lesen(daten)
+    except (OSError, ValueError, AttributeError, TypeError):
+        return
+    for name, wert in {**umgebung, **praefixe.get("Stop", {})}.items():
+        if (name not in os.environ or name in AUS_DATEI
+                or os.environ[name] == umgebung.get(name)):
+            try:
+                os.environ[name] = wert
+            except ValueError:
+                log.error("settings.json: %s enthält ein Nullzeichen", name)
+
+
+def _datei_ablegen(pcm: bytes) -> Path:
+    """PCM als MP3 in datei_ordner(), ohne ffmpeg als WAV; ältere Dateien als DATEI_ALTER
+    verschwinden dabei, wie im Dienst."""
+    ordner = datei_ordner()
+    ordner.mkdir(parents=True, exist_ok=True)
+    grenze = time.time() - DATEI_ALTER
+    for alt in ordner.glob("sprechen-*"):
+        try:
+            if alt.stat().st_mtime < grenze:
+                alt.unlink(missing_ok=True)
+        except OSError:
+            pass  # ein zweiter Aufruf war schneller; eine alte Datei hält die neue nicht auf
+    ziel = ordner / f"sprechen-{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}.mp3"
+    ffmpeg = shutil.which("ffmpeg", path=os.environ.get("PATH", "") + FERN_BIN)
+    if ffmpeg:
+        try:
+            subprocess.run([ffmpeg, "-v", "error", "-f", "s16le", "-ar", "24000", "-ac", "1",
+                            "-i", "pipe:0", "-b:a", "64k", "-y", str(ziel)],
+                           input=pcm, capture_output=True, check=True, timeout=60)
+            return ziel
+        except (OSError, subprocess.SubprocessError) as e:
+            log.warning("Kein MP3 (%s), lege WAV ab", e)
+            ziel.unlink(missing_ok=True)  # ein abgebrochenes ffmpeg hinterlässt ein halbes MP3
+    ziel = ziel.with_suffix(".wav")
+    import wave
+    with wave.open(str(ziel), "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(24000)
+        w.writeframes(pcm)
+    return ziel
+
+
+def datei_befehl(argumente: list[str]) -> int:
+    """Für /sprechen datei auf einem Gerät ohne MLX: Ton vom Mac aus SPRECHEN_ENTFERNT holen
+    (sprechen.sh --liefern, wie der Fernbetrieb), hier als Datei ablegen und den Pfad ausgeben.
+    Kein Hook, sondern ein Befehl, den Claude liest: Fehler als ein Satz auf stderr, Exit 1.
+    sprechen.sh ruft ihn bei --datei auf, wenn dort keine Umgebung liegt."""
+    _aus_settings()
+    parser = argparse.ArgumentParser(prog="claude_sprechen.py datei",
+                                     description="Gesprochene Fassung als Datei ablegen")
+    parser.add_argument("-v", "--stimme", default=os.environ.get("SPRECHEN_STIMME", STIMME))
+    parser.add_argument("-t", "--tempo", default=os.environ.get("SPRECHEN_TEMPO", TEMPO))
+    parser.add_argument("--lauter", default=os.environ.get("SPRECHEN_LAUTER", LAUTER))
+    parser.add_argument("--datei", action="store_true", help=argparse.SUPPRESS)  # sprechen.sh
+    parser.add_argument("text", nargs="?", help="Text, - oder leer für stdin")
+    try:
+        args = parser.parse_args(argumente)
+    except SystemExit as e:
+        return 0 if e.code == 0 else 1
+    text = sys.stdin.read() if args.text in (None, "-") else args.text
+    if not text.strip():
+        log.error("Kein Text")
+        return 1
+    ziel = os.environ.get("SPRECHEN_ENTFERNT", "")
+    if not ziel:
+        log.error("Kein Mac zum Rechnen: SPRECHEN_ENTFERNT fehlt in der Umgebung, in %s und "
+                  "in %s; auf einem Mac mit Apple Silicon zuerst ./einrichten.sh ausführen",
+                  konfig_pfad(), settings_pfad())
+        return 1
+    frist = OBERGRENZE_GRUND + OBERGRENZE_JE_ZEICHEN * len(text)
+    try:
+        lauf = subprocess.run(rechen_befehl(["-v", args.stimme, "-t", args.tempo,
+                                             "--lauter", args.lauter, "--liefern", "-"]),
+                              input=text.encode(), capture_output=True, timeout=frist)
+    except subprocess.TimeoutExpired:
+        log.error("Der Mac %s lieferte nach %d s keinen vollständigen Ton", ziel, frist)
+        return 1
+    except OSError as e:
+        log.error("ssh zum Mac %s nicht startbar: %s", ziel, e)
+        return 1
+    fehler = lauf.stderr.decode("utf-8", "replace").strip().splitlines()
+    if lauf.returncode != 0 or not lauf.stdout:
+        grund = fehler[-1] if fehler else f"Exit {lauf.returncode}, kein Ton"
+        log.error("Kein Ton vom Mac %s: %s", ziel, grund)
+        return 1
+    try:
+        pfad = _datei_ablegen(lauf.stdout)
+    except OSError as e:
+        log.error("Datei nicht geschrieben: %s", e)
+        return 1
+    print(pfad)
+    return 0
+
+
 # --- Stummschalter für alle Sitzungen ------------------------------------------------------
 
 def stumm_seit() -> float | None:
@@ -1529,6 +1650,11 @@ def pruefen() -> int:
 
 
 def main() -> int:
+    if sys.argv[1:2] == ["datei"]:
+        # Ein Befehl mit eigenen Optionen und Text, kein Hook
+        logging.basicConfig(stream=sys.stderr, level=logging.INFO, format="%(message)s")
+        konfig_anwenden()
+        return datei_befehl(sys.argv[2:])
     parser = argparse.ArgumentParser(description="Claude-Code-Hooks für den Sprechdienst")
     # abspielen ist intern: der Hintergrundprozess des Fernbetriebs
     parser.add_argument("ereignis", choices=["stop", "prompt", "start", "notification",
