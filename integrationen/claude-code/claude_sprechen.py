@@ -26,6 +26,9 @@ steht in README.md daneben; hier nur das Nötigste zum Lesen des Codes:
   Sitzung, nach einem Fork aus dem Transkript. Ohne Datei gilt das Transkript.
 - Stop im Modus an ohne Sprechmarke spricht ERSATZ und schreibt eine Zeile in wiedergabe.log,
   außer die Sitzung pausiert nur (pausiert).
+- Notification spricht vor seinem Satz die Marke, die Claude vor einer Rückfrage schrieb
+  (offene_marke); was ein Hook gesprochen hat, steht je Sitzung unter gesprochen/, bis der
+  Prompt-Hook eine neue Eingabe sieht.
 - Stop- und Prompt-Hook geben die session_id als --quelle mit, ein Stopp trifft die eigene
   Sitzung. Ein Stoppwort ohne eigene Ausgabe trifft, was gerade klingt (ausgabe_stoppen).
 - Mit SPRECHEN_ENTFERNT oder SPRECHEN_GERAETE läuft die Wiedergabe in einem Hintergrundprozess
@@ -115,7 +118,8 @@ VORSPANN_DATEI = ("Der Gesprächsmodus dieser Sitzung steht auf Datei (/sprechen
 SPRECHEN_EINGABE = re.compile(r"\s*/sprechen(?:\s+(.*))?\Z", re.DOTALL)
 # /sprechen stumm und laut: Stummschalter für alle Sitzungen, der Prompt-Hook erledigt sie
 SCHALTER = ("stumm", "laut")
-MODUS_HALTEN = 30 * 24 * 3600  # Sekunden; ältere Modus-Dateien räumt das nächste Schreiben weg
+# Sekunden; ältere Dateien unter modus/ und gesprochen/ räumt das nächste Schreiben dort weg
+MODUS_HALTEN = 30 * 24 * 3600
 # Notification: ein fester Satz je Typ. idle_prompt fehlt mit Absicht: Er kommt rund 60 s nach
 # jeder Antwort, die der Stop-Hook gerade gesprochen hat
 HINWEISE = {
@@ -126,6 +130,13 @@ HINWEISE = {
 # Eine Rückfrage von Claude kommt in Oberflächen auf Basis des Agent SDK als permission_prompt mit
 # "Claude needs your permission to use AskUserQuestion" (gemessen am 27.11.2026 in T3 Code)
 RUECKFRAGE = "Claude hat eine Frage an dich."
+# Vor einer Rückfrage oder Freigabe steht die Antwort samt Marke oft schon im Text, der Zug endet
+# aber erst danach. Der Notification-Hook spricht sie deshalb vor seinem Satz (offene_marke) und
+# hält fest, was er sprach, damit der Stop-Hook es nicht wiederholt. Gelesen wird das Ende des
+# Transkripts; eine Antwort samt Werkzeugaufrufen seit der letzten Eingabe passt hinein
+ZUG_FENSTER = 2 * 1024 * 1024  # Bytes
+GESPROCHEN_HINWEIS = "hinweis"
+GESPROCHEN_STOP = "stop"
 # Stop im Gesprächsmodus ohne Sprechmarke; sonst bliebe offen, ob Claude noch arbeitet
 ERSATZ = "Fertig, die Antwort steht im Text."
 # So steht ein /sprechen-Aufruf im Transkript (gelesen am 27.11.2026, Claude Code 2.1.332)
@@ -413,18 +424,24 @@ def _modus_pfad(sitzung: str) -> Path:
     return zustand_ordner() / "modus" / _kennung(sitzung)
 
 
-def modus_schreiben(sitzung: str, wert: str) -> None:
-    """Hält den Modus der Sitzung in einer Datei fest; das Kompaktieren behält die
-    session_id, der SessionStart-Hook findet ihn danach wieder."""
-    ziel = _modus_pfad(sitzung)
-    ziel.parent.mkdir(parents=True, exist_ok=True)
+def _alte_wegraeumen(ordner: Path) -> None:
+    """Dateien je Sitzung, die älter als MODUS_HALTEN sind; sonst sammelte sich unter ~/.cache
+    eine Datei je Sitzung an."""
     grenze = time.time() - MODUS_HALTEN
-    for alt in ziel.parent.iterdir():
+    for alt in ordner.iterdir():
         try:
             if alt.stat().st_mtime < grenze:
                 alt.unlink()
         except OSError:
             pass  # eine zweite Sitzung räumt gerade dieselbe Datei weg
+
+
+def modus_schreiben(sitzung: str, wert: str) -> None:
+    """Hält den Modus der Sitzung in einer Datei fest; das Kompaktieren behält die
+    session_id, der SessionStart-Hook findet ihn danach wieder."""
+    ziel = _modus_pfad(sitzung)
+    ziel.parent.mkdir(parents=True, exist_ok=True)
+    _alte_wegraeumen(ziel.parent)
     neu = ziel.with_name(f"{ziel.name}.{os.getpid()}")
     neu.write_text(wert + "\n", encoding="utf-8")
     os.replace(neu, ziel)
@@ -1090,6 +1107,99 @@ def hinweis(eingabe: dict) -> str:
     return satz
 
 
+def marke_im_zug(transcript: str) -> str:
+    """Inhalt der letzten Sprechmarke in den Texten von Claude seit der letzten Eingabe; leer
+    ohne Marke. Gelesen wird nur das Ende des Transkripts (ZUG_FENSTER): Vor einer Rückfrage
+    steht die Marke im Text direkt davor. Eine Eingabe ist ein Eintrag des Nutzers, der kein
+    Werkzeugergebnis ist; die Antwort auf AskUserQuestion kommt als Werkzeugergebnis."""
+    with open(transcript, "rb") as datei:
+        datei.seek(0, os.SEEK_END)
+        datei.seek(max(0, datei.tell() - ZUG_FENSTER))
+        # Getrennt nur an \n: JSON lässt U+2028 und U+0085 unmaskiert, und splitlines trennte
+        # dort einen Eintrag in zwei unlesbare Hälften
+        zeilen = datei.read().split(b"\n")
+    for zeile in reversed(zeilen):
+        try:
+            eintrag = json.loads(zeile.decode("utf-8", errors="replace"))
+        except ValueError:
+            continue  # auch die angeschnittene erste Zeile des Fensters
+        if not isinstance(eintrag, dict):
+            continue
+        nachricht = eintrag.get("message")
+        inhalt = nachricht.get("content") if isinstance(nachricht, dict) else None
+        if eintrag.get("type") == "user" and not eintrag.get("isMeta"):
+            if isinstance(inhalt, str) or (isinstance(inhalt, list) and not any(
+                    isinstance(b, dict) and b.get("type") == "tool_result" for b in inhalt)):
+                return ""
+        elif eintrag.get("type") == "assistant" and isinstance(inhalt, list):
+            texte = [b.get("text", "") for b in inhalt
+                     if isinstance(b, dict) and b.get("type") == "text"]
+            text = gesprochener_text("\n".join(str(t) for t in texte))
+            if text:
+                return text
+    return ""
+
+
+def _gesprochen_pfad(sitzung: str) -> Path:
+    return zustand_ordner() / "gesprochen" / _kennung(sitzung)
+
+
+def gesprochen_merken(sitzung: str, text: str, quelle: str) -> None:
+    """Hält fest, welche Marke zuletzt gesprochen wurde und von welchem Hook (GESPROCHEN_*);
+    so spricht keiner der beiden Hooks dieselbe Marke ein zweites Mal."""
+    if not sitzung:
+        return
+    ziel = _gesprochen_pfad(sitzung)
+    try:
+        ziel.parent.mkdir(parents=True, exist_ok=True)
+        _alte_wegraeumen(ziel.parent)
+        ziel.write_text(f"{quelle} {hashlib.sha256(text.encode()).hexdigest()}\n",
+                        encoding="utf-8")
+    except OSError as e:
+        log.error("Gesprochene Marke nicht festgehalten: %s", e)
+
+
+def gesprochen_vergessen(sitzung: str) -> None:
+    """Für den Prompt-Hook: Mit einer neuen Eingabe beginnt ein neuer Zug. Eine gleichlautende
+    Marke darin ist eine neue Antwort und klingt wieder, auch im Notification-Hook."""
+    if not sitzung:
+        return
+    try:
+        _gesprochen_pfad(sitzung).unlink(missing_ok=True)
+    except OSError as e:
+        log.error("Gesprochene Marke nicht vergessen: %s", e)
+
+
+def gesprochen_von(sitzung: str, text: str) -> str:
+    """Welcher Hook diese Marke zuletzt gesprochen hat (GESPROCHEN_*), sonst leer."""
+    if not sitzung:
+        return ""
+    try:
+        quelle, wert = _gesprochen_pfad(sitzung).read_text(encoding="utf-8").split()[:2]
+    except (OSError, ValueError):
+        return ""
+    return quelle if wert == hashlib.sha256(text.encode()).hexdigest() else ""
+
+
+def offene_marke(eingabe: dict) -> str:
+    """Für den Notification-Hook: die Marke im laufenden Zug, die noch kein Hook gesprochen hat.
+    Schreibt Claude vor einer Rückfrage die Antwort samt Marke, endet der Zug erst nach der
+    Antwort des Nutzers, und der Stop-Hook käme zu spät oder sähe die Marke nie."""
+    transcript = str(eingabe.get("transcript_path") or "")
+    sitzung = str(eingabe.get("session_id") or "")
+    if not transcript:
+        return ""
+    try:
+        text = marke_im_zug(transcript)
+    except (OSError, ValueError) as e:  # ValueError: Nullbyte im Pfad
+        log.error("Transkript nicht lesbar: %s", e)
+        return ""
+    if not text or gesprochen_von(sitzung, text):
+        return ""
+    gesprochen_merken(sitzung, text, GESPROCHEN_HINWEIS)
+    return text
+
+
 # --- Einstellungen je Gerät ----------------------------------------------------------------
 
 def konfig_pfad() -> Path:
@@ -1517,6 +1627,7 @@ def main() -> int:
             print(json.dumps({"decision": "block", "reason": stumm_schalten(schalter == "stumm")},
                              ensure_ascii=False))
             return 0
+        gesprochen_vergessen(sitzung)
         neu = modus_aus_eingabe(prompt)
         if neu and sitzung:
             try:
@@ -1536,11 +1647,23 @@ def main() -> int:
 
     if args.ereignis == "notification":
         text = hinweis(eingabe)
+        # Erst die Antwort, dann der Satz, warum Claude wartet; hinweis prüft den Modus
+        marke = offene_marke(eingabe) if text else ""
+        if marke:
+            text = f"{marke} {text}"
     elif modus_lesen(sitzung) in ("aus", "datei"):
         # Eine Marke trotz /sprechen aus, etwa zitiert; im Datei-Modus käme sie doppelt
         text = ""
     else:
         text = gesprochener_text(str(eingabe.get("last_assistant_message", "")))
+        if text and gesprochen_von(sitzung, text) == GESPROCHEN_HINWEIS:
+            # Die Marke stand vor einer Rückfrage und klang schon; danach kam kein neuer Text.
+            # Kein Ersatzsatz: Er sagte „Fertig“, obwohl die Antwort schon gesprochen ist
+            log.info("Marke schon vor der Rückfrage gesprochen")
+            gesprochen_merken(sitzung, text, GESPROCHEN_STOP)
+            return 0
+        if text:
+            gesprochen_merken(sitzung, text, GESPROCHEN_STOP)
         if not text and not pausiert(eingabe) and gespraechsmodus(eingabe) == "an":
             # Die Zeile zählt, wie oft Claude die Marke vergisst
             protokollieren(f"Antwort ohne Sprechmarke, Ersatzsatz ({_kennung(sitzung)})")

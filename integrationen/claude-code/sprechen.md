@@ -114,6 +114,9 @@ Schreibtisch nebenan es sagen würde.
 - **Kein `-->` im Text**, das beendet die Marke vorzeitig.
 - **Nur am Ende der fertigen Antwort.** Arbeitet Claude zwischendurch länger mit Werkzeugen,
   bekommen Zwischenmeldungen keine Marke.
+- **Vor einer Rückfrage** (AskUserQuestion) steht die Marke am Ende des Textes direkt vor dem
+  Aufruf, mit der Frage als letztem Satz. Der Hook spricht sie, sobald die Frage erscheint. Die
+  Antwort nach der Rückfrage bekommt wieder eine eigene Marke.
 
 Bestätige das Einschalten mit genau dieser Antwort, ohne weitere Erklärung:
 

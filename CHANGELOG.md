@@ -6,6 +6,21 @@ dokumentiert.
 Das Format orientiert sich an [Keep a Changelog](https://keepachangelog.com/de/1.1.0/),
 und dieses Projekt folgt [Semantic Versioning](https://semver.org/lang/de/).
 
+## [0.16.3] - 2026-11-28: Die Antwort vor einer Rückfrage klingt
+
+### Behoben
+
+- **Vor einer Rückfrage klang nur „Claude hat eine Frage an dich.“** Schreibt Claude die Antwort
+  samt Sprechmarke und stellt danach eine Frage (AskUserQuestion), endet der Zug erst nach der
+  Antwort des Nutzers. Der Stop-Hook sah die Marke deshalb nie, sie ging verloren. Jetzt sucht
+  der Notification-Hook die letzte Marke seit der letzten Eingabe im Ende des Transkripts und
+  spricht sie vor seinem Satz, bei einer Rückfrage wie bei einer Freigabe. Was er gesprochen hat,
+  hält er je Sitzung fest: Ein zweiter Hinweis im selben Zug wiederholt die Marke nicht, und der
+  Stop-Hook schweigt, wenn nach der Rückfrage kein neuer Text mit Marke kam. Eine neue Eingabe
+  löscht den Vermerk, damit eine gleichlautende Marke im nächsten Zug wieder klingt.
+  `sprechen.md` sagt dazu, dass die Marke vor einer Rückfrage am Ende des Textes direkt vor dem
+  Aufruf steht.
+
 ## [0.16.2] - 2026-11-28: Keine Antworten mehr übereinander auf dem Mac, der rechnet
 
 ### Behoben
@@ -426,6 +441,7 @@ und dieses Projekt folgt [Semantic Versioning](https://semver.org/lang/de/).
 - **Test der Hörfassung** mit einem selbst erzeugten Test-PDF und erwarteter Ausgabe von
   `hoerfassung.py` und `pruefen.py`, als eigener Job in der CI
 
+[0.16.3]: https://github.com/fidpa/stimmwerk/releases/tag/v0.16.3
 [0.16.2]: https://github.com/fidpa/stimmwerk/releases/tag/v0.16.2
 [0.16.1]: https://github.com/fidpa/stimmwerk/releases/tag/v0.16.1
 [0.16.0]: https://github.com/fidpa/hoerbuch-generator/releases/tag/v0.16.0

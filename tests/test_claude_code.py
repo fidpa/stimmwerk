@@ -221,6 +221,89 @@ class Hook(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertTrue(aufruf.endswith("Claude hat eine Frage an dich."), aufruf)
 
+    @staticmethod
+    def _claude(text: str) -> dict:
+        return {"type": "assistant", "message": {"role": "assistant", "content": [
+            {"type": "text", "text": text},
+            {"type": "tool_use", "name": "AskUserQuestion", "input": {}}]}}
+
+    def _rueckfrage(self, *eintraege: dict) -> str:
+        self.protokoll.unlink(missing_ok=True)
+        rc, aufruf = self._lauf("notification", {
+            "session_id": "abc", "notification_type": "permission_prompt",
+            "message": "Claude needs your permission to use AskUserQuestion",
+            "transcript_path": self._transkript(*eintraege)})
+        self.assertEqual(rc, 0)
+        return aufruf
+
+    def _stop(self, antwort: str) -> str:
+        self.protokoll.unlink(missing_ok=True)
+        rc, aufruf = self._lauf("stop", {"session_id": "abc", "last_assistant_message": antwort})
+        self.assertEqual(rc, 0)
+        return aufruf
+
+    def test_rueckfrage_spricht_zuerst_die_marke_davor(self):
+        # Beobachtet am 28.11.2026: Antwort samt Marke, danach AskUserQuestion. Der Zug endet
+        # erst nach der Antwort des Nutzers, und es klang nur der feste Satz
+        frage = "Fertig. <!-- sprechen: Version null Komma fünfzehn ist draußen. Darf ich posten? -->"
+        eingabe = {"type": "user", "message": {"role": "user", "content": "Weiter"}}
+        aufruf = self._rueckfrage(START, eingabe, self._claude(frage))
+        self.assertTrue(aufruf.endswith("Version null Komma fünfzehn ist draußen. Darf ich posten? "
+                                        "Claude hat eine Frage an dich."), aufruf)
+        # Ein zweiter Hinweis im selben Zug wiederholt die Marke nicht
+        aufruf = self._rueckfrage(START, eingabe, self._claude(frage))
+        self.assertTrue(aufruf.endswith("\nClaude hat eine Frage an dich."), aufruf)
+        # Kommt danach kein neuer Text, schweigt der Stop-Hook, auch ohne Ersatzsatz
+        self.assertEqual(self._stop(frage), "")
+        # Die nächste Antwort mit Marke spricht er wieder, auch wenn sie gleich lautet
+        self.assertTrue(self._stop(frage).endswith("Darf ich posten?"))
+        self.assertTrue(self._stop("Danke. <!-- sprechen: Ist gepostet. -->")
+                        .endswith("Ist gepostet."))
+
+    def test_marke_aus_einem_frueheren_zug_zaehlt_nicht(self):
+        # Die Eingabe des Nutzers trennt die Züge; die Antwort auf die Rückfrage ist ein
+        # Werkzeugergebnis und trennt nicht
+        alt = self._claude("<!-- sprechen: Alte Antwort. -->")
+        eingabe = {"type": "user", "message": {"role": "user", "content": "Weiter"}}
+        ohne = {"type": "assistant", "message": {"role": "assistant", "content": [
+            {"type": "tool_use", "name": "AskUserQuestion", "input": {}}]}}
+        self.assertTrue(self._rueckfrage(START, alt, eingabe, ohne)
+                        .endswith("\nClaude hat eine Frage an dich."))
+        ergebnis = {"type": "user", "message": {"role": "user", "content": [
+            {"type": "tool_result", "content": "Antwort: Ja"}]}}
+        aufruf = self._rueckfrage(START, eingabe, self._claude("<!-- sprechen: Erste Frage? -->"),
+                                  ergebnis, ohne)
+        self.assertTrue(aufruf.endswith("\nErste Frage? Claude hat eine Frage an dich."), aufruf)
+
+    def test_gleiche_marke_im_naechsten_zug_klingt_wieder(self):
+        # Der Stop-Hook sprach sie im Zug davor; die neue Eingabe löscht den Vermerk
+        frage = "<!-- sprechen: Soll ich weitermachen? -->"
+        self.assertTrue(self._stop(frage).endswith("Soll ich weitermachen?"))
+        self.assertEqual(self._lauf("prompt", {"session_id": "abc", "prompt": "Ja"})[0], 0)
+        eingabe = {"type": "user", "message": {"role": "user", "content": "Ja"}}
+        self.assertTrue(self._rueckfrage(START, eingabe, self._claude(frage))
+                        .endswith("\nSoll ich weitermachen? Claude hat eine Frage an dich."))
+
+    def test_zeilentrenner_im_text_hebt_die_grenze_nicht_auf(self):
+        # JSON lässt U+2028 unmaskiert; die Eingabe bleibt ein Eintrag und trennt die Züge
+        alt = self._claude("<!-- sprechen: Alte Antwort. -->")
+        eingabe = {"type": "user", "message": {"role": "user", "content": "Eins Zwei"}}
+        ohne = {"type": "assistant", "message": {"role": "assistant", "content": [
+            {"type": "tool_use", "name": "AskUserQuestion", "input": {}}]}}
+        self.assertTrue(self._rueckfrage(START, alt, eingabe, ohne)
+                        .endswith("\nClaude hat eine Frage an dich."))
+
+    def test_freigabe_spricht_eine_offene_marke_ebenso(self):
+        eingabe = {"type": "user", "message": {"role": "user", "content": "Mach"}}
+        aufruf = self._hinweis(START, eingabe, self._claude("<!-- sprechen: Ich lösche jetzt. -->"))
+        self.assertTrue(aufruf.endswith("\nIch lösche jetzt. Claude wartet auf deine Freigabe."),
+                        aufruf)
+
+    def test_ohne_gespraechsmodus_keine_marke(self):
+        aufruf = self._rueckfrage({"type": "user", "message": {"content": "Hallo"}},
+                                  self._claude("<!-- sprechen: Frage? -->"))
+        self.assertEqual(aufruf, "")
+
     def test_mcp_formular_spricht_eingabe(self):
         self.assertTrue(self._hinweis(self._command(), typ="elicitation_dialog")
                         .endswith("Claude wartet auf deine Eingabe."))

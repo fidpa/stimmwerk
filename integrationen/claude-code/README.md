@@ -113,6 +113,17 @@ der Hook nicht, er folgte sonst auf jede gesprochene Antwort. Eine Rückfrage vo
 your permission to use AskUserQuestion“, sechs Sekunden nach der Frage (gemessen am 27.11.2026);
 dafür sagt der Hook „Claude hat eine Frage an dich.“ Im Terminal ist das ungeprüft.
 
+Vor einer Rückfrage steht die Antwort samt Marke oft schon im Text, der Zug endet aber erst nach
+der Antwort des Nutzers. Bis v0.16.2 klang deshalb nur der feste Satz, und die Marke davor ging
+verloren. Seit v0.16.3 sucht der Hook im Ende des Transkripts die letzte Marke seit der letzten
+Eingabe und spricht sie vor dem Satz. Was er gesprochen hat, hält er je Sitzung fest (Ordner
+`gesprochen` neben `modus`): Ein zweiter Hinweis im selben Zug wiederholt die Marke nicht, und
+der Stop-Hook schweigt, wenn nach der Rückfrage kein neuer Text mit Marke kam. Eine neue Eingabe
+löscht den Vermerk (Prompt-Hook), eine gleichlautende Marke im nächsten Zug klingt also wieder.
+Ohne `session_id` hält der Hook nichts fest und spricht die Marke eher doppelt. Die Regel dazu
+steht in `sprechen.md` („Vor einer Rückfrage“). Der Eintrag mit dem Text steht im Transkript,
+bevor der Hinweis kommt: Am 28.11.2026 lag er sechs Sekunden davor.
+
 **3. Command verlinken**, für alle Projekte oder nur für eines:
 
 ```bash
