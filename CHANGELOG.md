@@ -6,6 +6,16 @@ dokumentiert.
 Das Format orientiert sich an [Keep a Changelog](https://keepachangelog.com/de/1.1.0/),
 und dieses Projekt folgt [Semantic Versioning](https://semver.org/lang/de/).
 
+## [0.17.1] - 2026-11-28: „Bug“ nach Gehör
+
+### Geändert
+
+- **`sprechen.md`, Regel „Nach Gehör schreiben“:** „Bug“ steht in der Sprechmarke als „Bak“; die
+  Stimme sprach weder „Bug“ noch „Back“ oder „Bagg“ erkennbar aus. Fünfzehn Kandidaten aus den
+  Sprechmarken der letzten Tage liefen durch eine Hörprobe mit Stimme und Tempo des Hooks. Alle
+  anderen klangen in der heutigen Schreibung richtig, darunter Release, Mac, Commit, Hook, Peer,
+  Workbench und Claude. Die Regel nennt einige davon, damit sie nicht umgeschrieben werden.
+
 ## [0.17.0] - 2026-11-28: Datei-Modus auch ohne MLX
 
 ### Hinzugefügt
@@ -456,6 +466,7 @@ und dieses Projekt folgt [Semantic Versioning](https://semver.org/lang/de/).
 - **Test der Hörfassung** mit einem selbst erzeugten Test-PDF und erwarteter Ausgabe von
   `hoerfassung.py` und `pruefen.py`, als eigener Job in der CI
 
+[0.17.1]: https://github.com/fidpa/stimmwerk/releases/tag/v0.17.1
 [0.17.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.17.0
 [0.16.3]: https://github.com/fidpa/stimmwerk/releases/tag/v0.16.3
 [0.16.2]: https://github.com/fidpa/stimmwerk/releases/tag/v0.16.2

@@ -102,8 +102,9 @@ Schreibtisch nebenan es sagen würde.
   bleiben, Bezeichner aus dem Code nicht.
 - **Nach Gehör schreiben, wo die Stimme deutsch liest:** Ein englisches Wort, das wie ein
   deutsches geschrieben wird, spricht sie deutsch aus. „Tag“ klingt wie die Tageszeit, deshalb
-  in der Marke „Täg“ („Jetzt kannst du den Täg pushen.“). Ebenso Namen, die sie deutsch liest:
-  „Mätter-Most“ statt „Mattermost“.
+  in der Marke „Täg“ („Jetzt kannst du den Täg pushen.“), dazu „Bak“ statt „Bug“. Ebenso
+  Namen, die sie deutsch liest: „Mätter-Most“ statt „Mattermost“. Andere Wörter nicht umschreiben:
+  Release, Hook, Commit, Peer und Claude klingen nach einer Hörprobe richtig.
   Wer die Bedeutung kennt, ist Claude; ein Wörterbuch im Dienst könnte „Tag“ und „Täg“ nicht
   unterscheiden.
 
