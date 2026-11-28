@@ -6,6 +6,20 @@ dokumentiert.
 Das Format orientiert sich an [Keep a Changelog](https://keepachangelog.com/de/1.1.0/),
 und dieses Projekt folgt [Semantic Versioning](https://semver.org/lang/de/).
 
+## [0.18.0] - 2026-11-28: Eigene Stimme je Projekt
+
+### Hinzugefügt
+
+- **`SPRECHEN_STIMMEN`:** Paare `Projekt=Stimme`, durch Leerzeichen getrennt, etwa
+  `stimmwerk=dozent notizen=erzaehler`. Der Stop- und der Notification-Hook sprechen ein genanntes
+  Projekt mit seiner Stimme, alle anderen mit `SPRECHEN_STIMME`. Projekt ist der Ordnername, den
+  auch die Ansage nennt, groß oder klein geschrieben. Gibt es die Stimme in `stimmen/` nicht,
+  spricht der Hook mit `SPRECHEN_STIMME` statt zu schweigen; `pruefen` meldet sie und Teile ohne
+  `=` als Fehler. Im Fernbetrieb entscheidet `stimmen/` auf dem Mac, der rechnet.
+- **`SPRECHEN_ANSAGE=0`** schaltet die Ansage „Aus <Projekt>.“ ab. Ohne die Einstellung bleibt sie,
+  auch bei eigener Stimme je Projekt. Beide Variablen gelten in der Einstellungsdatei und gehören
+  zu denen, die `pruefen` zwischen Stop- und Notification-Hook vergleicht.
+
 ## [0.17.1] - 2026-11-28: „Bug“ nach Gehör
 
 ### Geändert
@@ -466,6 +480,7 @@ und dieses Projekt folgt [Semantic Versioning](https://semver.org/lang/de/).
 - **Test der Hörfassung** mit einem selbst erzeugten Test-PDF und erwarteter Ausgabe von
   `hoerfassung.py` und `pruefen.py`, als eigener Job in der CI
 
+[0.18.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.18.0
 [0.17.1]: https://github.com/fidpa/stimmwerk/releases/tag/v0.17.1
 [0.17.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.17.0
 [0.16.3]: https://github.com/fidpa/stimmwerk/releases/tag/v0.16.3

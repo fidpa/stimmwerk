@@ -219,6 +219,8 @@ Player in `SPRECHEN_PLAYER` mit vollem Pfad angeben, `~/bin/player` fände der H
 | Variable | Standard | Bedeutung |
 |---|---|---|
 | `SPRECHEN_STIMME` | `marketing` | Stimme aus `stimmen/`, ruhiger Gesprächston |
+| `SPRECHEN_STIMMEN` | leer | eigene Stimme je Projekt, Paare `Projekt=Stimme`, siehe unten |
+| `SPRECHEN_ANSAGE` | leer | `0`: kein „Aus <Projekt>.“, wenn eine andere Sitzung spricht als zuletzt |
 | `SPRECHEN_TEMPO` | `1.1` | Sprechtempo, 0.5 bis 2.0 |
 | `SPRECHEN_LAUTER` | `8` | Anhebung in dB, 0 bis 15, mit Limiter |
 | `SPRECHEN_UNTERBRECHEN` | leer | `1`: jede neue Eingabe bricht die laufende Ausgabe ab, wie bis v0.6.1 |
@@ -226,6 +228,17 @@ Player in `SPRECHEN_PLAYER` mit vollem Pfad angeben, `~/bin/player` fände der H
 | `SPRECHEN_ENTFERNT`, `SPRECHEN_ENTFERNT_REPO`, `SPRECHEN_PLAYER` | leer | Fernbetrieb, siehe unten |
 | `SPRECHEN_GERAETE`, `SPRECHEN_LEERLAUF` | leer, `1800` | Gerätewahl, siehe unten |
 | `SPRECHDIENST_LEERLAUF` | `1200` | Sekunden ohne Auftrag, nach denen der Sprechdienst endet, mindestens 60 |
+
+**Eigene Stimme je Projekt:** `SPRECHEN_STIMMEN='stimmwerk=dozent notizen=erzaehler'` lässt
+jedes genannte Projekt mit seiner Stimme sprechen, alle anderen mit `SPRECHEN_STIMME`. Projekt ist
+der Ordnername, den auch die Ansage nennt (letzter Teil von `CLAUDE_PROJECT_DIR`), groß oder klein
+geschrieben. Mitgeliefert sind vier Stimmen, `andacht`, `dozent`, `erzaehler` und `marketing`;
+eigene kommen nach `stimmen/` dazu. Die Ansage „Aus <Projekt>.“ bleibt, solange
+`SPRECHEN_ANSAGE=0` sie nicht abschaltet. Ein Teil ohne `=` oder eine Stimme, die es in `stimmen/`
+nicht gibt, meldet `pruefen` als Fehler; der Hook spricht dann mit `SPRECHEN_STIMME`, statt zu
+schweigen. Im Fernbetrieb prüft keiner der beiden die Stimme, denn sie liegt in `stimmen/` auf dem
+Mac aus `SPRECHEN_ENTFERNT`. Die Zeile gehört auf jedes Gerät, auf dem die Sitzungen laufen, denn der Stop-Hook dort
+wählt die Stimme. Der Datei-Modus nutzt weiter die Stimme, die `sprechen.md` nennt.
 
 **Dienst länger warm halten:** Nach dem Ende des Dienstes lädt der nächste Auftrag das Modell
 neu. Der erste Ton kam dann im Protokoll eines Macs nach rund 6 Sekunden statt nach rund 2

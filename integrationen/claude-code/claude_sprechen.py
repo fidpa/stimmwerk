@@ -48,6 +48,10 @@ Einstellungen über Umgebungsvariablen oder je Gerät in ~/.config/hoerbuch-gene
 (XDG_CONFIG_HOME, eine Zeile NAME=WERT je Variable, außer SPRECHEN_AUS); die Umgebung gilt vor
 der Datei (konfig_anwenden):
     SPRECHEN_STIMME  Stimme aus stimmen/ (Standard: marketing, ein ruhiger Gesprächston)
+    SPRECHEN_STIMMEN  eigene Stimme je Projekt, Paare Projekt=Stimme durch Leerzeichen getrennt
+                     ("stimmwerk=dozent notizen=erzaehler"); Projekt ist der Ordnername wie bei
+                     der Ansage, ohne Paar gilt SPRECHEN_STIMME (projekt_stimme)
+    SPRECHEN_ANSAGE  0: kein „Aus <Projekt>.“ beim Wechsel der Sitzung (Standard: Ansage an)
     SPRECHEN_TEMPO   Sprechtempo 0.5 bis 2.0 (Standard: 1.1)
     SPRECHEN_LAUTER  Anhebung in dB, 0 bis 15 (Standard: 8). Die Stimmen liegen bei rund
                      -21 LUFS; 8 dB mit Limiter bringen sie auf rund -14 LUFS, so laut wie
@@ -360,7 +364,8 @@ HOOKS = {"Stop": "stop", "UserPromptSubmit": "prompt", "SessionStart": "start",
 HOOKS_NOETIG = ("Stop", "UserPromptSubmit")
 # Was in der Einstellungsdatei je Gerät stehen darf (konfig_pfad); SPRECHEN_AUS nicht, es gilt
 # für einen Dienst, nicht für das Gerät
-KONFIG_NAMEN = ("SPRECHEN_STIMME", "SPRECHEN_TEMPO", "SPRECHEN_LAUTER", "SPRECHEN_UNTERBRECHEN",
+KONFIG_NAMEN = ("SPRECHEN_STIMME", "SPRECHEN_STIMMEN", "SPRECHEN_ANSAGE", "SPRECHEN_TEMPO",
+                "SPRECHEN_LAUTER", "SPRECHEN_UNTERBRECHEN",
                 "SPRECHEN_ENTFERNT", "SPRECHEN_ENTFERNT_REPO", "SPRECHEN_PLAYER",
                 "SPRECHEN_GERAETE", "SPRECHEN_LEERLAUF", "SPRECHDIENST_LEERLAUF")
 # Gilt für den Sprechdienst, nicht für die Hooks: Er liest die Datei selbst (sprechdienst.py,
@@ -372,7 +377,8 @@ VERGLEICH = (
     (("SPRECHEN_ENTFERNT", "SPRECHEN_ENTFERNT_REPO"), ("Stop", "UserPromptSubmit", "Notification"),
      True),
     (("SPRECHEN_GERAETE", "SPRECHEN_LEERLAUF"), ("Stop", "Notification"), True),
-    (("SPRECHEN_STIMME", "SPRECHEN_TEMPO", "SPRECHEN_LAUTER"), ("Stop", "Notification"), False),
+    (("SPRECHEN_STIMME", "SPRECHEN_STIMMEN", "SPRECHEN_ANSAGE", "SPRECHEN_TEMPO",
+      "SPRECHEN_LAUTER"), ("Stop", "Notification"), False),
 )
 
 log = logging.getLogger("claude_sprechen")
@@ -525,13 +531,58 @@ def protokollieren(meldung: str) -> None:
         log.error("wiedergabe.log nicht beschreibbar: %s", e)
 
 
-def ansage(eingabe: dict) -> str:
-    """„Aus <Projekt>.“ für den Sprechdienst, der sie nur beim Wechsel der Sitzung spricht.
-    Projekt ist der letzte Teil von CLAUDE_PROJECT_DIR, das Claude Code den Hooks setzt;
-    das cwd der Eingabe kann nach einem cd ein Unterordner sein."""
+def projekt(eingabe: dict) -> str:
+    """Ordnername des Projekts: der letzte Teil von CLAUDE_PROJECT_DIR, das Claude Code den
+    Hooks setzt; das cwd der Eingabe kann nach einem cd ein Unterordner sein."""
     ordner = os.environ.get("CLAUDE_PROJECT_DIR") or str(eingabe.get("cwd") or "")
-    name = re.sub(r"[-_.]+", " ", Path(ordner).name).strip() if ordner else ""
+    return Path(ordner).name if ordner else ""
+
+
+def ansage(eingabe: dict) -> str:
+    """„Aus <Projekt>.“ für den Sprechdienst, der sie nur beim Wechsel der Sitzung spricht."""
+    name = re.sub(r"[-_.]+", " ", projekt(eingabe)).strip()
     return f"Aus {name[:1].upper()}{name[1:]}." if name else ""
+
+
+def stimmen_paare(wert: str) -> tuple[dict[str, str], list[str]]:
+    """SPRECHEN_STIMMEN als Projekt (klein geschrieben) zu Stimme, dazu die Teile, die kein
+    Paar Projekt=Stimme sind."""
+    paare: dict[str, str] = {}
+    falsch = []
+    for teil in wert.split():
+        name, gleich, stimme = teil.partition("=")
+        if name and gleich and stimme:
+            paare[name.casefold()] = stimme
+        else:
+            falsch.append(teil)
+    return paare, falsch
+
+
+def vorhandene_stimmen() -> set[str]:
+    """Namen der Stimmen in stimmen/ dieses Klons; leer, wenn der Ordner fehlt. Im Fernbetrieb
+    ebenso leer: Dann rechnet der Mac aus SPRECHEN_ENTFERNT mit seinem eigenen stimmen/, und
+    eine Stimme, die nur dort liegt, fiele hier sonst auf SPRECHEN_STIMME zurück."""
+    if os.environ.get("SPRECHEN_ENTFERNT"):
+        return set()
+    ordner = sprechen_sh().parent / "stimmen"
+    try:
+        return {p.stem for p in ordner.glob("*.wav")}
+    except OSError:
+        return set()
+
+
+def projekt_stimme(eingabe: dict) -> str:
+    """Stimme für das Projekt der Sitzung aus SPRECHEN_STIMMEN, sonst SPRECHEN_STIMME. Eine
+    Stimme, die es in stimmen/ nicht gibt, wiese der Dienst ab, und die Antwort bliebe stumm;
+    dann gilt auch SPRECHEN_STIMME."""
+    standard = os.environ.get("SPRECHEN_STIMME", STIMME)
+    paare, _ = stimmen_paare(os.environ.get("SPRECHEN_STIMMEN", ""))
+    stimme = paare.get(projekt(eingabe).casefold(), standard)
+    vorhanden = vorhandene_stimmen()
+    if stimme != standard and vorhanden and stimme not in vorhanden:
+        log.error("SPRECHEN_STIMMEN: Stimme %s gibt es nicht, es spricht %s", stimme, standard)
+        return standard
+    return stimme
 
 
 def sprechen_sh() -> Path:
@@ -1196,8 +1247,8 @@ def sprechen_lassen(eingabe: dict, text: str) -> None:
     einem Hintergrundprozess, sonst direkt."""
     sitzung = str(eingabe.get("session_id") or "")
     quelle = ["--quelle", sitzung] if sitzung else []
-    name = ansage(eingabe) if quelle else ""
-    sprechen = ["-v", os.environ.get("SPRECHEN_STIMME", STIMME),
+    name = ansage(eingabe) if quelle and os.environ.get("SPRECHEN_ANSAGE") != "0" else ""
+    sprechen = ["-v", projekt_stimme(eingabe),
                 "-t", os.environ.get("SPRECHEN_TEMPO", TEMPO),
                 "--lauter", os.environ.get("SPRECHEN_LAUTER", LAUTER), *quelle,
                 *(["--ansage", name] if name else [])]
@@ -1570,6 +1621,14 @@ def pruefen() -> int:
     if aus:
         melden("Variable", "SPRECHEN_AUS=1: alle Hooks tun nichts, gedacht für Dienste ohne Nutzer",
                hinweis=True)
+    paare, falsch = stimmen_paare(os.environ.get("SPRECHEN_STIMMEN", ""))
+    vorhanden = vorhandene_stimmen()
+    for teil in falsch:
+        melden("Stimme", f"SPRECHEN_STIMMEN: {teil} ist kein Paar Projekt=Stimme", True)
+    for name, stimme in paare.items():
+        if vorhanden and stimme not in vorhanden:
+            melden("Stimme", f"SPRECHEN_STIMMEN: {stimme} für {name} gibt es nicht "
+                   f"({', '.join(sorted(vorhanden))}), dort spricht SPRECHEN_STIMME", True)
 
     hier = _version_hier()
     melden("Version", f"{hier} (dieser Klon)")

@@ -71,6 +71,12 @@ class Ansage(unittest.TestCase):
         with mock.patch.dict(os.environ, {}, clear=True):
             self.assertEqual(ansage({}), "")
 
+    def test_stimmen_paare(self):
+        from claude_sprechen import stimmen_paare
+        self.assertEqual(stimmen_paare(" A=dozent  b=erzaehler =x y= z "),
+                         ({"a": "dozent", "b": "erzaehler"}, ["=x", "y=", "z"]))
+        self.assertEqual(stimmen_paare(""), ({}, []))
+
 
 class Hook(unittest.TestCase):
     def setUp(self):
@@ -166,6 +172,50 @@ class Hook(unittest.TestCase):
                                          "last_assistant_message": "<!-- sprechen: Hallo. -->"})
         self.assertEqual(rc, 0)
         self.assertEqual(aufruf, "-v marketing -t 1.1 --lauter 8 --quelle abc --ansage Aus Notizen. -\nHallo.")
+
+    def _projekt(self, ordner: str, env: dict) -> str:
+        rc, aufruf = self._lauf("stop", {"session_id": "abc", "cwd": f"/x/projekte/{ordner}",
+                                         "last_assistant_message": "<!-- sprechen: Hallo. -->"},
+                                env)
+        self.assertEqual(rc, 0)
+        return aufruf
+
+    def test_eigene_stimme_je_projekt_mit_ansage(self):
+        stimmen = {"SPRECHEN_STIMMEN": "Notizen=dozent andere=erzaehler"}
+        self.assertEqual(self._projekt("notizen", stimmen),
+                         "-v dozent -t 1.1 --lauter 8 --quelle abc --ansage Aus Notizen. -\nHallo.")
+        # Ohne Paar gilt SPRECHEN_STIMME
+        self.assertEqual(self._projekt("drittes", {**stimmen, "SPRECHEN_STIMME": "andacht"}),
+                         "-v andacht -t 1.1 --lauter 8 --quelle abc --ansage Aus Drittes. -\nHallo.")
+
+    def test_ansage_abschaltbar(self):
+        env = {"SPRECHEN_STIMMEN": "notizen=dozent", "SPRECHEN_ANSAGE": "0"}
+        self.assertEqual(self._projekt("notizen", env),
+                         "-v dozent -t 1.1 --lauter 8 --quelle abc -\nHallo.")
+        # Nur "0" schaltet ab
+        self.assertIn("--ansage Aus Notizen.",
+                      self._projekt("notizen", {"SPRECHEN_ANSAGE": "aus"}))
+
+    def test_unbekannte_stimme_spricht_mit_der_vorgabe(self):
+        # Der Dienst wiese die Stimme ab, und die Antwort bliebe stumm
+        (self.tmp / "stimmen").mkdir()
+        for name in ("marketing", "dozent"):
+            (self.tmp / "stimmen" / f"{name}.wav").write_bytes(b"")
+        aufruf = self._projekt("notizen", {"SPRECHEN_STIMMEN": "notizen=doznt kaputt"})
+        self.assertTrue(aufruf.startswith("-v marketing "), aufruf)
+        self.assertTrue(self._projekt("notizen", {"SPRECHEN_STIMMEN": "notizen=dozent"})
+                        .startswith("-v dozent "))
+
+    def test_fernbetrieb_prueft_die_stimme_nicht_hier(self):
+        # Eine eigene Stimme liegt womöglich nur auf dem Mac, der rechnet
+        from claude_sprechen import projekt_stimme
+        (self.tmp / "stimmen").mkdir()
+        (self.tmp / "stimmen" / "marketing.wav").write_bytes(b"")
+        env = self._env({"SPRECHEN_STIMMEN": "notizen=eigene", "CLAUDE_PROJECT_DIR": "/x/notizen"})
+        with mock.patch.dict(os.environ, env, clear=True):
+            self.assertEqual(projekt_stimme({}), "marketing")
+            os.environ["SPRECHEN_ENTFERNT"] = "mac"
+            self.assertEqual(projekt_stimme({}), "eigene")
 
     def test_falsches_ereignis_sperrt_keine_eingabe(self):
         # Exit 2 bei UserPromptSubmit verwirft die Eingabe; argparse endet bei einem
@@ -1817,6 +1867,34 @@ class Pruefen(unittest.TestCase):
         self.assertEqual(rc, 0, aus)
         self.assertIn("Hinweis: SPRECHEN_AUS=1: alle Hooks tun nichts", aus)
         self.assertNotIn("Variable  SPRECHEN_AUS=1\n", aus)  # nur einmal, als Hinweis
+
+    def test_stimmen_je_projekt(self):
+        # Ohne Fernbetrieb rechnet dieser Klon, und seine stimmen/ gelten
+        hg = self.tmp / "hg"
+        (hg / "stimmen").mkdir(parents=True)
+        for name in ("dozent", "marketing"):
+            (hg / "stimmen" / f"{name}.wav").write_bytes(b"")
+        (hg / "sprechen.sh").write_text('echo \'{"ok": true, "zustand": "bereit"}\'\n',
+                                        encoding="utf-8")
+        skript = "python3 $HOME/hg/integrationen/claude-code/claude_sprechen.py"
+        self._settings({"Stop": self._hook(f"{skript} stop"),
+                        "UserPromptSubmit": self._hook(f"{skript} prompt")})
+        lokal = {"HOERBUCH_GENERATOR": str(hg)}
+        rc, aus = self._pruefen(SPRECHEN_STIMMEN="notizen=dozent", **lokal)
+        self.assertEqual(rc, 0, aus)
+        self.assertIn("Variable  SPRECHEN_STIMMEN=notizen=dozent", aus)
+        self.assertNotIn("Stimme ", aus)
+        rc, aus = self._pruefen(SPRECHEN_STIMMEN="notizen=doznt kaputt", **lokal)
+        self.assertEqual(rc, 1, aus)
+        self.assertIn("FEHLER: SPRECHEN_STIMMEN: kaputt ist kein Paar Projekt=Stimme", aus)
+        self.assertIn("FEHLER: SPRECHEN_STIMMEN: doznt für notizen gibt es nicht (dozent, "
+                      "marketing)", aus)
+        # Im Fernbetrieb liegen die Stimmen auf dem Mac; nur die Form wird hier geprüft
+        self._standard()
+        rc, aus = self._pruefen(SPRECHEN_STIMMEN="notizen=eigene kaputt", **lokal)
+        self.assertEqual(rc, 1, aus)
+        self.assertIn("FEHLER: SPRECHEN_STIMMEN: kaputt ist kein Paar Projekt=Stimme", aus)
+        self.assertNotIn("eigene für notizen", aus)
 
     def test_schlafendes_geraet_ist_ein_hinweis(self):
         self._standard("buero schlaeft")
