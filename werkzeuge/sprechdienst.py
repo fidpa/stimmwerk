@@ -1,9 +1,10 @@
 """
 sprechdienst.py - Qwen3-TTS als Sprechdienst: Text rein, Sprache sofort aus dem Lautsprecher
 
-Wird von sprechen.sh aufgerufen und laeuft im venv .venv dieses Ordners. Gedacht fuer
-kurze Texte, die sofort hoerbar sein sollen, etwa die Antworten eines KI-Assistenten.
-Fuer lange Texte bleibt vorlesen.sh der Weg (MP3, Fortsetzen nach Abbruch).
+Wird von sprechen.sh aufgerufen und läuft im venv .venv dieses Ordners, in der Mac-App im
+Python ihres Bundles. Gedacht für kurze Texte, die sofort hörbar sein sollen, etwa die
+Antworten eines KI-Assistenten. Für lange Texte bleibt vorlesen.sh der Weg (MP3, Fortsetzen
+nach Abbruch).
 
 Usage:
     .venv/bin/python werkzeuge/sprechdienst.py [-v STIMME] [-t TEMPO] [--lauter DB] [--mit-atem]
@@ -11,55 +12,66 @@ Usage:
     .venv/bin/python werkzeuge/sprechdienst.py --stopp [--quelle ID [--sonst-aktuell]] | --status | --beenden
 
 Aufbau:
-    - Ein Dienst haelt das Modell geladen und lauscht auf einem Unix-Socket
+    - Ein Dienst hält das Modell geladen und lauscht auf einem Unix-Socket
       (SPRECHDIENST_SOCKET, Vorgabe ~/Library/Caches/stimmwerk/sprechdienst.sock).
       Der erste Aufruf startet ihn im Hintergrund; nach LEERLAUF Sekunden ohne Auftrag
-      beendet er sich und gibt die rund 2 GB Speicher wieder frei. Als Auftrag zaehlt nur
+      beendet er sich und gibt die rund 2 GB Speicher wieder frei. Als Auftrag zählt nur
       sprich, nicht stopp oder status. SPRECHDIENST_LEERLAUF in der Umgebung oder in der
       Einstellungsdatei des Hook-Skripts setzt eine andere Zeit (leerlauf_vorgabe).
-    - Der Aufruf kehrt zurueck, sobald der Auftrag angenommen ist (ausser mit --warten).
-      Auftraege werden der Reihe nach gesprochen; --stopp bricht die laufende Ausgabe ab
-      und verwirft die Warteschlange. Mit --quelle tragen Auftraege eine Kennung des
-      Aufrufers, und --stopp --quelle trifft nur dessen Auftraege. --ansage nennt den
+    - Der Aufruf kehrt zurück, sobald der Auftrag angenommen ist (außer mit --warten).
+      Aufträge werden der Reihe nach gesprochen; --stopp bricht die laufende Ausgabe ab
+      und verwirft die Warteschlange. Mit --quelle tragen Aufträge eine Kennung des
+      Aufrufers, und --stopp --quelle trifft nur dessen Aufträge. --ansage nennt den
       Aufrufer, wenn zuletzt ein anderer sprach.
-    - Der Text wird in Saetze geteilt und Satz fuer Satz erzeugt, waehrend der vorige
-      schon klingt. Kurze Saetze werden mit dem naechsten zusammengefasst, sonst klingt
-      die Ausgabe abgehackt. Erzeugung, Kontrolle je Stueck und Stimmklon kommen aus
+    - Der Text wird in Sätze geteilt und Satz für Satz erzeugt, während der vorige
+      schon klingt. Kurze Sätze werden mit dem nächsten zusammengefasst, sonst klingt
+      die Ausgabe abgehackt. Erzeugung, Kontrolle je Stück und Stimmklon kommen aus
       qwen.py, damit es nur einen Qwen-Weg gibt.
-    - Tempo wie in vorlesen.sh ueber ffmpeg atempo (Tonhoehe bleibt gleich), Atem wie
-      dort ueber atem.py abgesenkt; --mit-atem laesst ihn unveraendert.
-    - --lauter DB hebt die Stimme an, etwa gegen Musik im Hintergrund; ein Limiter haelt
-      die Spitzen unter LIMIT_DB. Ohne die Option bleibt der Pegel wie erzeugt.
-    - Wiedergabe ueber den AudioPlayer von mlx-audio (sounddevice, gepuffert). Mit --liefern
-      spielt der Dienst nichts ab, sondern schreibt den Ton Satz fuer Satz als 16-Bit-PCM
-      (24 kHz, mono) nach stdout. Ueber ssh aufgerufen, rechnet so ein Mac fuer ein anderes
-      Geraet, das den Ton selbst abspielt; Warteschlange und Stopp je Quelle gelten weiter.
-      Mit --datei legt der Aufruf den Ton als MP3 (ohne ffmpeg als WAV) in DATEI_ORDNER ab
-      und gibt den Pfad aus, fuer Oberflaechen, die eine Audiodatei in der Antwort abspielen
-      (etwa T3 Code am Handy). Was der Dienst selbst abspielt, legt er als PCM in LETZTE_PCM
-      ab, auch abgebrochen; das Tastenkürzel „Nochmal“ des Hook-Skripts spielt es erneut.
+    - Tempo wie in vorlesen.sh über ffmpeg atempo (Tonhöhe bleibt gleich); ohne ffmpeg
+      bleibt es bei Tempo 1. Atem wie dort über atem.py abgesenkt; --mit-atem lässt ihn
+      unverändert. Fehlt atem.py oder sein Modell (etwa ohne PyTorch im Bundle der App),
+      spricht der Dienst mit Atem, und der Status meldet "atem": "fehlt" oder "fehler".
+    - --lauter DB hebt die Stimme an, etwa gegen Musik im Hintergrund; ein Limiter in numpy
+      hält die Spitzen unter LIMIT_DB (anheben, ohne ffmpeg). Ohne die Option bleibt der
+      Pegel wie erzeugt.
+    - Im Bundle der App liegt neben dem Kern VERSION. Ändert sie sich, weil ein Update das
+      Bundle ersetzt hat, endet der Dienst, sobald er KERN_RUHE Sekunden nichts zu tun hatte;
+      der nächste Auftrag startet den neuen Stand.
+    - Wiedergabe über den AudioPlayer von mlx-audio (sounddevice, gepuffert). Mit --liefern
+      spielt der Dienst nichts ab, sondern schreibt den Ton Satz für Satz als 16-Bit-PCM
+      (24 kHz, mono) nach stdout. Über ssh aufgerufen, rechnet so ein Mac für ein anderes
+      Gerät, das den Ton selbst abspielt; Warteschlange und Stopp je Quelle gelten weiter.
+      Mit --datei legt der Aufruf den Ton als MP3 (über soundfile, sonst als WAV) in
+      DATEI_ORDNER ab und gibt den Pfad aus, für Oberflächen, die eine Audiodatei in der
+      Antwort abspielen (etwa T3 Code am Handy). Was der Dienst selbst abspielt, legt er als
+      PCM in LETZTE_PCM ab, auch abgebrochen; das Tastenkürzel „Nochmal“ des Hook-Skripts
+      spielt es erneut.
       Liegt daneben die Datei STUMM (/sprechen stumm des Hook-Skripts), spielt er nichts
       selbst ab und beendet solche Aufträge vor dem nächsten Satz; --liefern bleibt.
       Solange er selbst abspielt, hält er dort auch die Sperre SPERRE, die der Player des
       Hook-Skripts nimmt. Antworten anderer Rechner, die auf diesem Gerät spielen, laufen so
       vor oder nach seiner eigenen, nicht darüber.
-    - Metal steht in einer macOS-Sandbox nicht zur Verfuegung. Wer den Dienst aus einer
+    - Metal steht in einer macOS-Sandbox nicht zur Verfügung. Wer den Dienst aus einer
       Sandbox heraus startet (etwa aus einem Agenten-Werkzeug), bekommt eine Fehlermeldung
-      statt Sprache; Hooks oder ein Terminal starten ihn ausserhalb.
+      statt Sprache; Hooks oder ein Terminal starten ihn außerhalb.
 
 Protokoll: eine JSON-Zeile je Verbindung, eine JSON-Zeile als Antwort.
     {"cmd": "sprich", "text": "...", "stimme": "erzaehler", "tempo": 1.2, "lauter": 0,
      "quelle": "", "ansage": "", "mit_atem": false, "warten": false}
     {"cmd": "stopp", "quelle": "", "sonst_aktuell": false} | {"cmd": "status"} | {"cmd": "beenden"}
-    Ein stopp mit quelle bricht nur die Auftraege mit derselben quelle ab, ohne quelle alle.
+    Die Antwort auf status nennt zustand, fehler, ladezeit_s, spricht, warteschlange,
+    letzter_auftrag, dazu version (VERSION im Bundle, im Klon leer), kern (Pfad dieser Datei)
+    und atem ("lädt", "an", "fehlt", "fehler").
+    Ein stopp mit quelle bricht nur die Aufträge mit derselben quelle ab, ohne quelle alle.
     Mit sonst_aktuell trifft er, wenn die quelle nichts hat, den Auftrag einer anderen, den
-    der Dienst gerade selbst abspielt. Die Antwort nennt in "getroffen", was er traf: eigene, aktuell, nichts, alle.
-    Die ansage wird vorangestellt, wenn zuletzt eine andere quelle hoerbar sprach.
+    der Dienst gerade selbst abspielt. Die Antwort nennt in "getroffen", was er traf: eigene,
+    aktuell, nichts, alle.
+    Die ansage wird vorangestellt, wenn zuletzt eine andere quelle hörbar sprach.
     Mit "liefern": true (nicht zusammen mit warten) antwortet der Dienst mit der Kopfzeile
     {"ok": true, "format": "s16le", "rate": 24000, "kanaele": 1}, danach folgt roher Ton bis
     zum Ende der Verbindung.
     Fehlt ein Feld oder ist es null, gilt die Vorgabe; ein Feld mit anderem Typ als oben
-    (etwa "false" als Zeichenkette fuer mit_atem) weist der Dienst mit ok false ab.
+    (etwa "false" als Zeichenkette für mit_atem) weist der Dienst mit ok false ab.
 """
 
 import argparse
@@ -97,6 +109,7 @@ LEERLAUF_NAME = "SPRECHDIENST_LEERLAUF"
 LEERLAUF_MIN = 60.0
 START_WARTEN = 15.0  # Sekunden, die ein Aufruf auf den frisch gestarteten Dienst wartet
 BEENDEN_WARTEN = 10.0  # Sekunden, die --beenden auf das Ende des Dienstes wartet
+KERN_RUHE = 5.0  # Sekunden ohne Auftrag, bevor der Dienst wegen eines ersetzten Kerns endet
 MIN_SATZ = 40  # kuerzere Saetze werden mit dem naechsten zusammengefasst
 PAUSE_SATZ = 0.25
 PAUSE_ABSATZ = 0.6
@@ -105,6 +118,8 @@ MAX_ANFRAGE = 1_000_000  # Bytes je Anfrage
 # bei rund -14 LUFS; +8 dB mit Limiter brachte marketing.wav auf -14 LUFS (26.11.2026)
 MAX_LAUTER = 15.0
 LIMIT_DB = -1.5  # Obergrenze des Limiters, Abstand zu 0 dBFS fuer Spitzen zwischen den Samples
+LIMIT_VORAUS = 0.005  # Sekunden, die der Limiter vor einer Spitze absenkt (attack von alimiter)
+LIMIT_RUECKGANG = 120.0  # dB je Sekunde, um die die Absenkung danach zurückgeht
 LIEFERN_TIMEOUT = 120.0  # Sekunden, die sendall bei --liefern auf einen lesenden Aufrufer wartet
 # --datei: fester Ordner, damit ein Aufruf als Ausnahme einer Sandbox nirgendwo sonst schreibt
 DATEI_ORDNER = Path.home() / "Library" / "Caches" / "stimmwerk" / "dateien"
@@ -132,6 +147,15 @@ log = logging.getLogger("sprechdienst")
 
 def socket_pfad() -> Path:
     return Path(os.environ.get("SPRECHDIENST_SOCKET", DEFAULT_SOCKET))
+
+
+def kern_version() -> str:
+    """Inhalt von VERSION neben dem Kern, die app/bauen.sh ins Bundle schreibt (vX.Y.Z); im Klon
+    leer. Kein git: Ohne Command Line Tools öffnete /usr/bin/git einen Dialog zur Installation."""
+    try:
+        return (SCRIPT.parent.parent / "VERSION").read_text(encoding="utf-8").strip()
+    except OSError:
+        return ""
 
 
 def konfig_pfad() -> Path:
@@ -256,33 +280,64 @@ def stimmen() -> list[str]:
     return sorted(f.stem for f in qwen.VOICES_DIR.glob("*.wav"))
 
 
-def filterkette(tempo: float, lauter: float) -> str:
-    """ffmpeg-Filter fuer Tempo und Verstaerkung; leer, wenn beides neutral ist."""
-    filter_: list[str] = []
-    if abs(tempo - 1.0) >= 0.01:
-        filter_.append(f"atempo={tempo}")
-    if lauter > 0:
-        # Der Limiter faengt die Spitzen ab, die die Verstaerkung ueber 0 dBFS hebt;
-        # level=false, sonst gleicht er die Lautheit selbst wieder an
-        filter_.append(f"volume={lauter}dB,alimiter=limit={LIMIT_DB}dB:level=false")
-    return ",".join(filter_)
+def filterkette(tempo: float) -> str:
+    """ffmpeg-Filter für das Tempo; leer bei Tempo 1. Die Verstärkung rechnet anheben()."""
+    return f"atempo={tempo}" if abs(tempo - 1.0) >= 0.01 else ""
 
 
-def nachbearbeiten(audio: np.ndarray, tempo: float, lauter: float) -> np.ndarray:
-    """Tempo per ffmpeg atempo (wie vorlesen.sh) und Verstaerkung um LAUTER dB mit
-    Limiter; ohne ffmpeg unveraendert."""
-    kette = filterkette(tempo, lauter)
-    if not kette:
+def anheben(audio: np.ndarray, db: float) -> np.ndarray:
+    """Um DB anheben, ein Limiter mit Vorausschau hält die Spitzen bei LIMIT_DB.
+
+    Ohne ffmpeg, damit die App auch ohne Homebrew so laut spricht wie der Klon. Je Probe wird
+    die nötige Absenkung in dB bestimmt; das Maximum über ein Fenster von zweimal
+    LIMIT_VORAUS, gemittelt über LIMIT_VORAUS, setzt die Absenkung schon vor der Spitze ein
+    und liegt nie unter dem nötigen Wert. Danach geht sie um LIMIT_RUECKGANG dB je Sekunde
+    zurück, wie das release von alimiter. Ohne Anhebung bleibt der Ton unverändert."""
+    if db <= 0 or not len(audio):
         return audio
-    try:
-        out = subprocess.run(
-            ["ffmpeg", "-v", "error", "-f", "f32le", "-ar", str(qwen.SAMPLE_RATE), "-ac", "1",
-             "-i", "pipe:0", "-af", kette, "-f", "f32le", "pipe:1"],
-            input=audio.astype(np.float32).tobytes(), capture_output=True, check=True)
-    except (OSError, subprocess.CalledProcessError) as e:
-        log.warning("Tempo und Lautstärke nicht anwendbar (%s), spreche unverändert", e)
-        return audio
-    return np.frombuffer(out.stdout, dtype=np.float32)
+    # Ein NaN oder Inf liefe sonst über cummax und cumsum in den ganzen Rest des Stücks
+    x = np.nan_to_num(audio.astype(np.float32), nan=0.0, posinf=1.0, neginf=-1.0)
+    x *= np.float32(10 ** (db / 20))
+    noetig = np.maximum(0.0, 20 * np.log10(np.maximum(np.abs(x), 1e-9)) - LIMIT_DB)
+    if not noetig.any():
+        return x
+    voraus = max(1, int(LIMIT_VORAUS * qwen.SAMPLE_RATE))
+    # fenster[j] ist das Maximum von noetig[j-voraus+1 .. j+voraus-1]; rechts so weit gepolstert,
+    # dass das Mittel unten auch für die letzte Probe voraus Werte findet
+    breit = np.pad(noetig, (voraus - 1, 2 * voraus - 2))
+    fenster = np.lib.stride_tricks.sliding_window_view(breit, 2 * voraus - 1).max(axis=1)
+    # Rückgang: e[n] = max über k <= n von (f[k] - r * (n - k)), also cummax(f + r*k) - r*n
+    r = LIMIT_RUECKGANG / qwen.SAMPLE_RATE
+    k = np.arange(len(fenster), dtype=np.float64)
+    huelle = np.maximum.accumulate(fenster + r * k) - r * k
+    # Gleitendes Mittel über die nächsten voraus Werte von huelle, je Probe des Tons
+    summe = np.concatenate([[0.0], np.cumsum(huelle)])
+    n = np.arange(len(x))
+    mittel = (summe[n + voraus] - summe[n]) / voraus
+    return (x * (10 ** (-mittel / 20))).astype(np.float32)
+
+
+def nachbearbeiten(audio: np.ndarray, tempo: float, db: float) -> np.ndarray:
+    """Tempo per ffmpeg atempo (wie vorlesen.sh), danach Verstärkung um DB mit Limiter
+    (anheben). Ohne ffmpeg bleibt das Tempo, wie erzeugt; das steht einmal je Dienst im
+    Protokoll, nicht bei jedem Satz."""
+    global _tempo_gemeldet
+    kette = filterkette(tempo)
+    if kette:
+        try:
+            out = subprocess.run(
+                ["ffmpeg", "-v", "error", "-f", "f32le", "-ar", str(qwen.SAMPLE_RATE), "-ac", "1",
+                 "-i", "pipe:0", "-af", kette, "-f", "f32le", "pipe:1"],
+                input=audio.astype(np.float32).tobytes(), capture_output=True, check=True)
+            audio = np.frombuffer(out.stdout, dtype=np.float32)
+        except (OSError, subprocess.CalledProcessError) as e:
+            if not _tempo_gemeldet:
+                log.warning("Tempo nicht anwendbar (%s), spreche mit Tempo 1", e)
+                _tempo_gemeldet = True
+    return anheben(audio, db)
+
+
+_tempo_gemeldet = False  # nachbearbeiten: Fehlt ffmpeg, steht das nur einmal im Protokoll
 
 
 # --- Dienst ----------------------------------------------------------------------------
@@ -355,6 +410,10 @@ class Dienst:
         # ohne Sperre schliessen beide denselben Stream (AttributeError in stop_stream).
         # Jeder Zugriff, der den Stream startet oder schliesst, laeuft deshalb darunter.
         self._player_sperre = threading.Lock()
+        # Stand des Kerns beim Start; ändert er sich (die App wurde ersetzt), endet der Dienst
+        self.version = kern_version()
+        self.atem = "lädt"  # "an", "fehlt" oder nach einem Fehler "fehler"
+        self.attenuate = None  # aus atem.py, gesetzt nach dem Laden des Modells
 
     # Netz
     def laufen(self) -> int:
@@ -398,6 +457,10 @@ class Dienst:
                     if self._leerlauf_vorbei():
                         log.info("%d s ohne Auftrag, Dienst endet", self.leerlauf)
                         break
+                    if self._kern_ersetzt():
+                        log.info("Kern von %s auf %s ersetzt, Dienst endet; der nächste Auftrag "
+                                 "startet den neuen", self.version, kern_version() or "?")
+                        break
                     continue
                 threading.Thread(target=self._verbindung, args=(conn,), daemon=True).start()
         finally:
@@ -414,6 +477,16 @@ class Dienst:
     def _leerlauf_vorbei(self) -> bool:
         return (not self.spricht and self.auftraege.empty()
                 and time.monotonic() - self.aktiv > self.leerlauf)
+
+    def _kern_ersetzt(self) -> bool:
+        """Nur mit VERSION (Bundle der App): Hat ein Update das Bundle ersetzt, lüde ein
+        verzögerter Import sonst Module des neuen Stands in den alten Prozess. Ein Klon hat
+        keine VERSION; dort bleibt es bei --beenden nach git pull. Erst KERN_RUHE Sekunden
+        nach dem letzten Auftrag: Zwischen dem Herausnehmen aus der Warteschlange und
+        spricht = True ist die Warteschlange leer, ohne dass der Dienst frei ist."""
+        return (bool(self.version) and not self.spricht and self.auftraege.empty()
+                and time.monotonic() - self.aktiv > KERN_RUHE
+                and kern_version() != self.version)
 
     def _verbindung(self, conn: socket.socket) -> None:
         with conn:
@@ -440,7 +513,8 @@ class Dienst:
         if cmd == "status":
             return {"ok": True, "zustand": self.zustand, "fehler": self.fehler,
                     "ladezeit_s": round(self.ladezeit, 1), "spricht": self.spricht,
-                    "warteschlange": self.auftraege.qsize(), "letzter_auftrag": self.letzter}
+                    "warteschlange": self.auftraege.qsize(), "letzter_auftrag": self.letzter,
+                    "version": self.version, "kern": str(SCRIPT), "atem": self.atem}
         if cmd == "stopp":
             try:
                 quelle = _feld(anfrage, "quelle", str, "")
@@ -597,12 +671,13 @@ class Dienst:
             from mlx_audio.utils import load_audio
 
             model = load_model(qwen.MODEL)
-            from atem import attenuate
         except Exception as e:  # jeder Ladefehler soll beim Aufrufer ankommen
             self.zustand, self.fehler = "fehler", f"Modell nicht ladbar: {e}"
+            self.atem = "fehlt"
             log.error("%s", self.fehler)
             self._stoppen()
             return
+        self.attenuate = self._atem_laden()
         self.ladezeit = time.monotonic() - start
         self.player = AudioPlayer(sample_rate=qwen.SAMPLE_RATE)
         self.zustand = "bereit"
@@ -626,7 +701,7 @@ class Dienst:
                             encoding="utf-8").strip())
                 auftrag.text = text_mit_ansage(auftrag, self.letzte_quelle)
                 self._sprechen(model, auftrag, *refs[auftrag.stimme],
-                               None if auftrag.mit_atem else attenuate)
+                               None if auftrag.mit_atem else self.attenuate)
                 if auftrag.ergebnis.get("audio_s"):
                     self.letzte_quelle = auftrag.quelle
             except Exception as e:
@@ -644,6 +719,21 @@ class Dienst:
                 self.spricht = False
                 self.aktiv = time.monotonic()
                 auftrag.fertig.set()
+
+    def _atem_laden(self):
+        """attenuate aus atem.py, oder None, wenn die Erkennung fehlt (etwa ohne PyTorch im Bundle
+        der App). Der Dienst spricht dann ohne Absenkung; der Status nennt es."""
+        try:
+            from atem import attenuate
+        # Breit, weil hinter atem.py torch, torchaudio und librosa stehen, die beim Import auf
+        # vielerlei Art scheitern; jeder dieser Fehler soll nur die Absenkung kosten, nicht den
+        # Dienst. Der Status und pruefen im Hook-Skript nennen ihn
+        except Exception as e:
+            log.warning("Atem-Absenkung nicht verfügbar, spreche mit Atem: %s", e)
+            self.atem = "fehlt"
+            return None
+        self.atem = "an" if attenuate is not None else "fehlt"
+        return attenuate
 
     def _sprechen(self, model, auftrag: Auftrag, ref_audio, ref_text: str, attenuate) -> None:
         # Gesperrt wird vor dem ersten Stück: Wartet der Auftrag, kostet das Rechnen danach
@@ -722,7 +812,16 @@ class Dienst:
                 continue
             if attenuate is not None:
                 t = time.monotonic()
-                audio, _ = attenuate(audio, qwen.SAMPLE_RATE)
+                try:
+                    audio, _ = attenuate(audio, qwen.SAMPLE_RATE)
+                except Exception:
+                    # Etwa das Modell der Erkennung nicht ladbar, weil das Netz fehlt: Der Satz
+                    # klingt dann mit Atem, statt dass der ganze Auftrag scheitert. Danach bleibt
+                    # die Absenkung bis zum Neustart des Dienstes aus, sonst versuchte jeder Satz
+                    # den Download erneut und schriebe denselben Fehler ins Protokoll
+                    log.exception("Atem nicht abgesenkt, bis zum Neustart des Dienstes aus")
+                    self.atem = "fehler"
+                    self.attenuate = attenuate = None
                 atem += time.monotonic() - t
             audio = nachbearbeiten(audio, auftrag.tempo, auftrag.lauter)
             pause = PAUSE_ABSATZ if absatzende else PAUSE_SATZ
@@ -902,7 +1001,8 @@ def empfangen(anfrage: dict, ausgabe) -> int:
 
 
 def datei_schreiben(anfrage: dict) -> Path | None:
-    """Ton wie mit --liefern holen und als MP3 in DATEI_ORDNER ablegen, ohne ffmpeg als WAV.
+    """Ton wie mit --liefern holen und als MP3 (über soundfile) in DATEI_ORDNER ablegen, kann
+    libsndfile kein MP3, als WAV.
     Gedacht für Oberflächen, die eine Audiodatei in der Antwort abspielen, etwa auf dem
     Handy. Dateien älter als DATEI_ALTER löscht dieser Aufruf; None, wenn kein Ton kam."""
     puffer = io.BytesIO()
@@ -923,13 +1023,17 @@ def datei_schreiben(anfrage: dict) -> Path | None:
     name = f"sprechen-{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}"
     ziel = DATEI_ORDNER / f"{name}.mp3"
     try:
-        subprocess.run(["ffmpeg", "-v", "error", "-f", "s16le", "-ar", str(qwen.SAMPLE_RATE),
-                        "-ac", "1", "-i", "pipe:0", "-b:a", "64k", "-y", str(ziel)],
-                       input=pcm, capture_output=True, check=True)
+        # libsndfile im Wheel von soundfile schreibt MP3 (LAME), ffmpeg ist dafür nicht nötig.
+        # Stufe 0.6 ergibt bei 24 kHz mono 64 kbit/s (gemessen 29.11.2026)
+        import soundfile as sf
+        sf.write(str(ziel), np.frombuffer(pcm, dtype="<i2"), qwen.SAMPLE_RATE, format="MP3",
+                 subtype="MPEG_LAYER_III", bitrate_mode="CONSTANT", compression_level=0.6)
         return ziel
-    except (OSError, subprocess.CalledProcessError) as e:
+    # LibsndfileError ist ein RuntimeError (libsndfile ohne MP3), TypeError meldet ein älteres
+    # soundfile ohne bitrate_mode, ValueError ein unbekanntes Format, OSError den Datenträger
+    except (OSError, RuntimeError, TypeError, ValueError) as e:
         log.warning("Kein MP3 (%s), lege WAV ab", e)
-        ziel.unlink(missing_ok=True)  # ein abgebrochenes ffmpeg hinterlässt sonst ein halbes MP3
+        ziel.unlink(missing_ok=True)  # sonst bliebe ein halbes MP3 liegen
     ziel = ziel.with_suffix(".wav")
     with wave.open(str(ziel), "wb") as w:
         w.setnchannels(1)
@@ -976,7 +1080,7 @@ def main() -> int:
                         help="Ton nicht abspielen, sondern als 16-Bit-PCM (24 kHz, mono) nach "
                              "stdout schreiben, etwa für einen Player auf einem anderen Gerät")
     parser.add_argument("--datei", action="store_true",
-                        help="Ton nicht abspielen, sondern als MP3 (ohne ffmpeg als WAV) unter "
+                        help="Ton nicht abspielen, sondern als MP3 (sonst als WAV) unter "
                              f"{DATEI_ORDNER} ablegen und den Pfad ausgeben")
     gruppe = parser.add_mutually_exclusive_group()
     gruppe.add_argument("--stopp", action="store_true", help="Ausgabe abbrechen, Warteschlange leeren")

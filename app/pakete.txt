@@ -1,0 +1,10 @@
+# Pakete der App: nur die Namen. Die Versionen kommen aus ../requirements.txt, damit sie nur
+# dort stehen; app/pakete.lock hält zusätzlich die Abhängigkeiten fest (uv pip compile).
+# Ohne torch, torchaudio, librosa (Atemerkennung) und pymupdf (Hörfassung, bleibt im Klon).
+mlx-audio
+mlx
+transformers
+huggingface-hub
+numpy
+soundfile
+sounddevice

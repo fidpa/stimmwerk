@@ -28,8 +28,8 @@ Antwort:
    `<REPO>` einmal je Sitzung ermitteln. Diese Datei liegt im Repo unter
    `integrationen/claude-code/sprechen.md` und ist meist als Link eingebunden:
    `readlink -f .claude/commands/sprechen.md || readlink -f ~/.claude/commands/sprechen.md`
-   liefert das Ziel, `<REPO>` ist der Teil davor. Der Befehl gibt den Pfad einer MP3 aus, ohne
-   ffmpeg den einer WAV. Auf einem Gerät ohne MLX holt er den Ton vom Mac, der rechnet.
+   liefert das Ziel, `<REPO>` ist der Teil davor. Der Befehl gibt den Pfad einer MP3 aus. Auf
+   einem Gerät ohne MLX holt er den Ton vom Mac, der rechnet; fehlt dort ffmpeg, ist es eine WAV.
 3. Die Antwort schreiben und als letzte Zeile, allein auf der Zeile, die Datei einbetten:
    `![Gesprochene Fassung](<Pfad>)`.
 

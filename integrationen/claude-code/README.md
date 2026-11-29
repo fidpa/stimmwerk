@@ -287,7 +287,10 @@ Erwartet wird `Device(gpu, 0)`.
    braucht FFmpeg 5.1 oder neuer (Option `-ch_layout`) und verwirft unter macOS die ersten
    Sekunden eines Stroms, der erst nach und nach ankommt; deshalb dort zuerst `ffmpeg`. Geprüft
    sind `paplay` unter Linux und `ffmpeg` 9.1 unter macOS; `pw-play` und `aplay` sind
-   ungeprüft (Stand 27.11.2026).
+   ungeprüft (Stand 27.11.2026). Fehlen auf einem Mac `ffmpeg` und `ffplay`, spielt das
+   Python des Kerns über sounddevice, im Klon aus `.venv`; geprüft am 29.11.2026 direkt auf
+   dem Mac. Auf einem Gerät aus `SPRECHEN_GERAETE` nimmt der Player das Python der Mac-App,
+   wenn sie dort unter `/Applications` liegt; dieser Weg über ssh ist ungeprüft.
 3. Die Hooks wie oben eintragen, mit `python3` statt `.venv/bin/python` und den Variablen davor:
 
    ```json

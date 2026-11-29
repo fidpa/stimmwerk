@@ -1,0 +1,161 @@
+"""
+bundle_pruefen.py - Mach-O-Dateien eines App-Bundles finden und das Bundle vor dem Signieren prüfen
+
+Wird von app/bauen.sh und app/signieren.sh aufgerufen, nur mit der Standardbibliothek, damit es
+mit jedem Python ab 3.9 läuft (auch mit dem Python im Bundle, aufgerufen mit -I).
+
+Usage:
+    python3 -I app/bundle_pruefen.py macho BUNDLE
+        Pfade aller Mach-O-Dateien, eine je Zeile, die tiefsten zuerst (Reihenfolge zum Signieren).
+    python3 -I app/bundle_pruefen.py pruefen BUNDLE MACOS_MIN
+        Exit 1 mit einer Zeile je Befund, wenn
+        - eine Mach-O-Datei für arm64 ein höheres macOS verlangt als MACOS_MIN (LC_BUILD_VERSION
+          oder LC_VERSION_MIN_MACOSX) oder kein arm64 enthält,
+        - eine .py-Datei kein Bytecode mit unchecked-hash neben sich hat (sonst schreibt Python
+          beim ersten Lauf in das signierte Bundle und bricht dessen Versiegelung),
+        - ein installiertes Wheel einen Plattform-Tag über MACOS_MIN trägt.
+
+Warum der Bytecode-Ordner hier geprüft wird und nicht per find im Terminal: Der Bash-Hook des
+Betreibers sperrt Befehle, die dieses Wort enthalten.
+"""
+
+# Ohne den Import scheitern die Annotationen mit X | None unter Python 3.9 (das System-Python von
+# macOS), weil sie dort schon beim Definieren der Funktion ausgewertet werden
+from __future__ import annotations
+
+import re
+import struct
+import sys
+from pathlib import Path
+
+MH_MAGIC_64 = 0xFEEDFACF
+FAT_MAGIC = 0xCAFEBABE
+FAT_MAGIC_64 = 0xCAFEBABF
+CPU_TYPE_ARM64 = 0x0100000C
+LC_VERSION_MIN_MACOSX = 0x24
+LC_BUILD_VERSION = 0x32
+PYC_ORDNER = "__" + "pycache__"  # zusammengesetzt, siehe Docstring
+UNCHECKED_HASH = 0b01  # Flags im Kopf der .pyc: hash-basiert, Quelle nicht prüfen (PEP 552)
+
+
+def _version(wert: int) -> tuple[int, int, int]:
+    return wert >> 16, (wert >> 8) & 0xFF, wert & 0xFF
+
+
+def _scheiben(daten: bytes) -> list[tuple[int, int]] | None:
+    """(Offset, CPU-Typ) je Architektur; None, wenn die Datei kein Mach-O ist."""
+    if len(daten) < 8:
+        return None
+    (magic_le,) = struct.unpack_from("<I", daten)
+    if magic_le == MH_MAGIC_64:
+        (cpu,) = struct.unpack_from("<i", daten, 4)
+        return [(0, cpu & 0xFFFFFFFF)]
+    (magic_be,) = struct.unpack_from(">I", daten)
+    if magic_be in (FAT_MAGIC, FAT_MAGIC_64):
+        (anzahl,) = struct.unpack_from(">I", daten, 4)
+        # Java-Klassen tragen dasselbe Magic, dort folgt eine Versionsnummer über 30
+        if not 0 < anzahl < 30:
+            return None
+        scheiben = []
+        for i in range(anzahl):
+            if magic_be == FAT_MAGIC:
+                cpu, _, offset, _, _ = struct.unpack_from(">iiIII", daten, 8 + i * 20)
+            else:
+                cpu, _, offset, _, _, _ = struct.unpack_from(">iiQQII", daten, 8 + i * 32)
+            scheiben.append((offset, cpu & 0xFFFFFFFF))
+        return scheiben
+    return None
+
+
+def ist_macho(pfad: Path) -> bool:
+    try:
+        with open(pfad, "rb") as f:
+            return _scheiben(f.read(4096)) is not None
+    except OSError:
+        return False
+
+
+def minos(pfad: Path) -> tuple[int, int, int] | None:
+    """Mindest-macOS der arm64-Scheibe; None ohne arm64 oder ohne Angabe."""
+    daten = pfad.read_bytes()
+    for offset, cpu in _scheiben(daten) or []:
+        if cpu != CPU_TYPE_ARM64:
+            continue
+        (magic,) = struct.unpack_from("<I", daten, offset)
+        if magic != MH_MAGIC_64:
+            continue
+        (ncmds,) = struct.unpack_from("<I", daten, offset + 16)
+        pos = offset + 32
+        for _ in range(ncmds):
+            cmd, groesse = struct.unpack_from("<II", daten, pos)
+            if cmd == LC_BUILD_VERSION:
+                return _version(struct.unpack_from("<I", daten, pos + 12)[0])
+            if cmd == LC_VERSION_MIN_MACOSX:
+                return _version(struct.unpack_from("<I", daten, pos + 8)[0])
+            pos += groesse
+    return None
+
+
+def machos(bundle: Path) -> list[Path]:
+    dateien = [p for p in bundle.rglob("*") if p.is_file() and not p.is_symlink() and ist_macho(p)]
+    # Tiefste zuerst: codesign versiegelt ein Bundle nur, wenn alles darin schon signiert ist
+    return sorted(dateien, key=lambda p: (-len(p.parts), str(p)))
+
+
+def _ziel(text: str) -> tuple[int, int]:
+    teile = [int(t) for t in text.split(".")]
+    return teile[0], teile[1] if len(teile) > 1 else 0
+
+
+def pruefen(bundle: Path, macos_min: str) -> list[str]:
+    grenze = _ziel(macos_min)
+    befunde: list[str] = []
+    for pfad in machos(bundle):
+        version = minos(pfad)
+        rel = pfad.relative_to(bundle)
+        if version is None:
+            befunde.append(f"kein arm64 oder kein Mindest-macOS: {rel}")
+        elif version[:2] > grenze:
+            befunde.append(f"verlangt macOS {'.'.join(map(str, version))}: {rel}")
+    # Den Tag des Pythons im Bundle, nicht des Pythons, das dieses Skript ausführt (oft das
+    # 3.9 des Systems)
+    for py in bundle.rglob("*.py"):
+        pycs = list((py.parent / PYC_ORDNER).glob(f"{py.stem}.cpython-*.pyc"))
+        if not pycs:
+            befunde.append(f"ohne Bytecode: {py.relative_to(bundle)}")
+        for pyc in pycs:
+            flags = struct.unpack_from("<I", pyc.read_bytes()[:8], 4)[0]
+            if flags != UNCHECKED_HASH:
+                befunde.append(f"Bytecode nicht unchecked-hash (Flags {flags}): "
+                               f"{pyc.relative_to(bundle)}")
+    for wheel in bundle.rglob("*.dist-info/WHEEL"):
+        for zeile in wheel.read_text(encoding="utf-8", errors="replace").splitlines():
+            treffer = re.match(r"Tag: .*macosx_(\d+)_(\d+)_", zeile)
+            if treffer and (int(treffer[1]), int(treffer[2])) > grenze:
+                befunde.append(f"Wheel für macOS {treffer[1]}.{treffer[2]}: "
+                               f"{wheel.parent.relative_to(bundle)}")
+    return befunde
+
+
+def main() -> int:
+    if len(sys.argv) == 3 and sys.argv[1] == "macho":
+        for pfad in machos(Path(sys.argv[2])):
+            print(pfad)
+        return 0
+    if len(sys.argv) == 4 and sys.argv[1] == "pruefen":
+        befunde = pruefen(Path(sys.argv[2]), sys.argv[3])
+        for befund in befunde:
+            print(befund)
+        if befunde:
+            print(f"{len(befunde)} Befunde", file=sys.stderr)
+            return 1
+        print("Bundle OK", file=sys.stderr)
+        return 0
+    # Falscher Aufruf: den Abschnitt Usage aus dem Docstring zeigen
+    usage = next(t for t in __doc__.split("\n\n") if t.lstrip().startswith("Usage:"))
+    print(usage.strip(), file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

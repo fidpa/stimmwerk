@@ -931,6 +931,56 @@ class Fernbetrieb(unittest.TestCase):
                 with mock.patch.object(claude_sprechen.sys, "platform", plattform):
                     self.assertEqual(claude_sprechen.player_befehl()[0], erwartet, plattform)
 
+    def _kern(self, ordner: Path) -> Path:
+        """Kern wie im Bundle der App: sprechen.sh und VERSION, daneben python/bin/python3."""
+        kern = ordner / "stimmwerk"
+        kern.mkdir(parents=True)
+        (kern / "sprechen.sh").write_text("#!/bin/sh\n", encoding="utf-8")
+        (kern / "VERSION").write_text("v1.2.3\n", encoding="utf-8")
+        py = ordner / "python" / "bin" / "python3"
+        py.parent.mkdir(parents=True)
+        py.write_text("#!/bin/sh\n", encoding="utf-8")
+        py.chmod(0o755)
+        return kern
+
+    def test_ohne_ffmpeg_auf_macos_sounddevice_aus_dem_bundle(self):
+        # Ein Mac nur mit der App hat weder ffmpeg noch ffplay
+        import claude_sprechen
+        kern = self._kern(self.tmp / "Stimmwerk.app" / "Contents" / "Resources")
+        with mock.patch.dict(os.environ, {"PATH": str(self.bin), "STIMMWERK_DIR": str(kern)}), \
+                mock.patch.object(claude_sprechen.sys, "platform", "darwin"):
+            os.environ.pop("SPRECHEN_PLAYER", None)
+            player = claude_sprechen.player_befehl()
+        self.assertEqual(player[0], str(kern.parent / "python" / "bin" / "python3"))
+        self.assertEqual(player[-1], claude_sprechen.SD_PLAYER_PY)
+
+    def test_python_neben_einem_klon_zaehlt_nicht(self):
+        # Ohne .app im Pfad ist ein Ordner python/ neben dem Kern kein Bundle
+        import claude_sprechen
+        kern = self._kern(self.tmp / "irgendwo")
+        with mock.patch.dict(os.environ, {"PATH": str(self.bin), "STIMMWERK_DIR": str(kern)}), \
+                mock.patch.object(claude_sprechen.sys, "platform", "darwin"):
+            os.environ.pop("SPRECHEN_PLAYER", None)
+            self.assertIsNone(claude_sprechen.kern_python())
+            self.assertIsNone(claude_sprechen.player_befehl())
+
+    def test_sounddevice_player_passt_in_einfache_anfuehrungszeichen(self):
+        # SPIELER_WAHL gibt ihn in '…' an sh, FERN_PLAYER_NAME liest bis zum nächsten ;
+        import claude_sprechen
+        self.assertNotIn("'", claude_sprechen.SD_PLAYER_PY)
+        self.assertNotIn(";", claude_sprechen.SD_PLAYER_PY)
+        compile(claude_sprechen.SD_PLAYER_PY, "<player>", "exec")
+        self.assertIn(claude_sprechen.APP_PYTHON, claude_sprechen.FERN_PLAYER_NAME)
+
+    def test_version_aus_dem_bundle_ohne_git(self):
+        # Ohne Command Line Tools öffnete git einen Dialog; im Bundle steht VERSION
+        import claude_sprechen
+        kern = self._kern(self.tmp / "Stimmwerk.app" / "Contents" / "Resources")
+        with mock.patch.object(claude_sprechen, "REPO", kern), \
+                mock.patch.object(claude_sprechen, "_lauf") as lauf:
+            self.assertEqual(claude_sprechen._version_hier(), "v1.2.3")
+        lauf.assert_not_called()
+
     def test_ssh_gibt_eine_tote_verbindung_auf(self):
         import claude_sprechen
         befehl = claude_sprechen.entfernter_befehl("mac", ["-"])
@@ -2028,6 +2078,83 @@ class Pruefen(unittest.TestCase):
         for player in ("printf %s paplay;", "printf %s ffmpeg;", "printf %s ffplay;"):
             self.assertIn(player, name)
         self.assertNotIn("exec", claude_sprechen.FERN_STOPP)
+
+
+class KernImBundle(unittest.TestCase):
+    """sprechen.sh und das Hook-Skript im Bundle der Mac-App. Statt Python liegt dort ein
+    Skript, das Umgebung und Argumente ausgibt; ein Dienst startet nicht, es klingt nichts."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="bundle"))
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+
+    def _kern(self, ordner: Path) -> Path:
+        kern = ordner / "stimmwerk"
+        (kern / "werkzeuge").mkdir(parents=True)
+        shutil.copy(SKRIPT.parents[2] / "sprechen.sh", kern / "sprechen.sh")
+        (kern / "VERSION").write_text("v1.2.3\n", encoding="utf-8")
+        py = ordner / "python" / "bin" / "python3"
+        py.parent.mkdir(parents=True)
+        py.write_text('#!/bin/sh\necho "py=$0"\necho "args=$*"\n'
+                      'echo "pythonpath=${PYTHONPATH-weg}"\n'
+                      'echo "bytecode=${PYTHONDONTWRITEBYTECODE-}"\n', encoding="utf-8")
+        py.chmod(0o755)
+        return kern
+
+    def _lauf(self, kern: Path) -> subprocess.CompletedProcess:
+        return subprocess.run(["/bin/bash", str(kern / "sprechen.sh"), "--status"],
+                              capture_output=True, text=True, timeout=30,
+                              env={**os.environ, "PYTHONPATH": "/fremd"})
+
+    def test_sprechen_sh_nimmt_das_python_im_bundle_abgeschirmt(self):
+        kern = self._kern(self.tmp / "Mein Stimmwerk.app" / "Contents" / "Resources")
+        lauf = self._lauf(kern)
+        self.assertEqual(lauf.returncode, 0, lauf.stderr)
+        self.assertIn(f"py={kern.parent / 'python' / 'bin' / 'python3'}", lauf.stdout)
+        self.assertIn("args=" + str(kern / "werkzeuge" / "sprechdienst.py") + " --status",
+                      lauf.stdout)
+        self.assertIn("pythonpath=weg", lauf.stdout)
+        self.assertIn("bytecode=1", lauf.stdout)
+
+    def test_python_neben_einem_klon_zaehlt_nicht(self):
+        kern = self._kern(self.tmp / "kein-bundle")
+        lauf = self._lauf(kern)
+        self.assertEqual(lauf.returncode, 1)
+        self.assertIn("Umgebung fehlt", lauf.stderr)
+
+    def test_hook_skript_schirmt_sich_im_bundle_ab(self):
+        import claude_sprechen
+        kern = self._kern(self.tmp / "Stimmwerk.app" / "Contents" / "Resources")
+        vorher = sys.dont_write_bytecode
+        self.addCleanup(setattr, sys, "dont_write_bytecode", vorher)
+        with mock.patch.object(claude_sprechen, "REPO", kern), \
+                mock.patch.dict(os.environ, {"PYTHONPATH": "/fremd", "PYTHONHOME": "/fremd"}):
+            claude_sprechen.bundle_abschirmen()
+            self.assertNotIn("PYTHONPATH", os.environ)
+            self.assertNotIn("PYTHONHOME", os.environ)
+            self.assertEqual(os.environ["PYTHONDONTWRITEBYTECODE"], "1")
+            self.assertEqual(os.environ["PYTHONNOUSERSITE"], "1")
+
+    def test_im_klon_bleibt_die_umgebung(self):
+        import claude_sprechen
+        with mock.patch.dict(os.environ, {"PYTHONPATH": "/eigen"}):
+            claude_sprechen.bundle_abschirmen()  # REPO ist dieser Klon, ohne VERSION
+            self.assertEqual(os.environ["PYTHONPATH"], "/eigen")
+
+    def test_pruefen_meldet_fehlende_atem_absenkung(self):
+        import claude_sprechen
+        status = {"ok": True, "zustand": "bereit", "version": "v1.2.3",
+                  "kern": "/Applications/Stimmwerk.app/x/sprechdienst.py", "atem": "fehlt"}
+        text, problem = claude_sprechen._dienst(0, json.dumps(status), "")
+        self.assertTrue(problem)
+        self.assertIn("v1.2.3", text)
+        self.assertIn("Stimmwerk.app", text)
+        self.assertIn("Atem wird nicht abgesenkt", text)
+        status["atem"] = "an"
+        self.assertFalse(claude_sprechen._dienst(0, json.dumps(status), "")[1])
+        # Ein Dienst vor v0.20.0 kennt die Felder nicht
+        self.assertEqual(claude_sprechen._dienst(0, '{"ok": true, "zustand": "bereit"}', ""),
+                         ("Dienst bereit", False))
 
 
 if __name__ == "__main__":

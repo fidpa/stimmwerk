@@ -6,6 +6,37 @@ dokumentiert.
 Das Format orientiert sich an [Keep a Changelog](https://keepachangelog.com/de/1.1.0/),
 und dieses Projekt folgt [Semantic Versioning](https://semver.org/lang/de/).
 
+## [0.20.0] - 2026-11-29: Sprechdienst ohne Homebrew, Bau der Mac-App
+
+### Geändert
+
+- **Lautstärke ohne ffmpeg.** `--lauter` hebt die Stimme jetzt im Sprechdienst selbst an, mit
+  einem Limiter in numpy, der die Spitzen bei −1,5 dBFS hält. Bisher rechnete das ffmpeg, und
+  ohne ffmpeg sprach der Dienst unverändert leise. Mit `--lauter 8` lag `marketing.wav` bei
+  −14,0 LUFS und −1,3 dBTP, gemessen mit `ffmpeg -af ebur128` auf einem Mac mini M4 Pro; der
+  Weg über ffmpeg ergab −14,1 LUFS und −1,2 dBTP. Für das Tempo braucht der Dienst weiter
+  ffmpeg, ohne es spricht er mit Tempo 1,0 und vermerkt das einmal im Protokoll.
+- **MP3 ohne ffmpeg.** `sprechen.sh --datei` schreibt die MP3 über soundfile (64 kbit/s), WAV
+  bleibt der Rückfall.
+- **Atem-Absenkung optional.** Fehlt die Atemerkennung, etwa ohne PyTorch, spricht der Dienst
+  mit Atem, statt nicht zu starten. Scheitert sie während eines Auftrags, etwa weil ihr Modell
+  ohne Netz nicht ladbar ist, klingt der Satz mit Atem, und die Absenkung bleibt bis zum
+  Neustart des Dienstes aus.
+- **Status mit Herkunft.** `sprechen.sh --status` nennt zusätzlich `version`, `kern` (Ort des
+  Dienstes) und `atem`. `claude_sprechen.py pruefen` zeigt beides an und meldet ein Problem,
+  wenn der Atem nicht abgesenkt wird.
+
+### Hinzugefügt
+
+- **Player über sounddevice.** Fehlen auf einem Mac ffmpeg und ffplay, spielt das Hook-Skript
+  über sounddevice mit dem Python des Kerns ab, etwa für „Nochmal“ und die Gerätewahl `hier`.
+  Geprüft auf dem Mac selbst; über ssh auf einem anderen Gerät ist der Weg ungeprüft.
+- **Bau der Mac-App unter `app/`.** `app/bauen.sh` baut ein Bundle mit eigenem Python und dem
+  Kern, `app/signieren.sh` signiert es, packt es als DMG und notarisiert es; Mindest-macOS 15,
+  nur Apple Silicon. Die App ist noch nicht veröffentlicht. Im Bundle erkennen `sprechen.sh` und
+  das Hook-Skript das Python neben dem Kern, halten `PYTHONPATH` und Bytecode aus dem signierten
+  Bundle heraus und lesen die Version aus der Datei `VERSION` statt aus git.
+
 ## [0.19.1] - 2026-11-29: Stop-Hook liest auch die Marke von voicemill
 
 ### Behoben
@@ -515,6 +546,7 @@ und dieses Projekt folgt [Semantic Versioning](https://semver.org/lang/de/).
 - **Test der Hörfassung** mit einem selbst erzeugten Test-PDF und erwarteter Ausgabe von
   `hoerfassung.py` und `pruefen.py`, als eigener Job in der CI
 
+[0.20.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.20.0
 [0.19.1]: https://github.com/fidpa/stimmwerk/releases/tag/v0.19.1
 [0.19.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.19.0
 [0.18.1]: https://github.com/fidpa/stimmwerk/releases/tag/v0.18.1

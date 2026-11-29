@@ -12,6 +12,12 @@ __pycache__/
 # Linter-Cache
 .ruff_cache/
 
+# Mac-App: app/bauen.sh baut außerhalb des Repos, diese Muster fangen einen Bau, der doch hier
+# landet
+*.app
+*.dmg
+*.dmg.sha256
+
 # Private Arbeitsanweisungen und Entwürfe, nicht für das öffentliche Repo
 CLAUDE.md
 LINKEDIN_POST.md

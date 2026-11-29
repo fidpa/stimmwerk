@@ -28,6 +28,16 @@ sys.path.insert(0, str(REPO / "werkzeuge"))
 ABHAENGIG = all(importlib.util.find_spec(m) for m in ("numpy", "soundfile"))
 
 
+def _mp3() -> bool:
+    if not ABHAENGIG:
+        return False
+    import soundfile
+    return "MPEG_LAYER_III" in soundfile.available_subtypes("MP3")
+
+
+MP3 = _mp3()
+
+
 @unittest.skipUnless(ABHAENGIG, "numpy und soundfile fehlen")
 class Stuecke(unittest.TestCase):
     def setUp(self):
@@ -78,23 +88,45 @@ class Nachbearbeitung(unittest.TestCase):
         self.s = sprechdienst
 
     def test_neutral_ohne_filter(self):
-        self.assertEqual(self.s.filterkette(1.0, 0.0), "")
+        self.assertEqual(self.s.filterkette(1.0), "")
 
     def test_filterkette(self):
-        self.assertEqual(self.s.filterkette(1.1, 0.0), "atempo=1.1")
-        self.assertEqual(self.s.filterkette(1.0, 8.0),
-                         f"volume=8.0dB,alimiter=limit={self.s.LIMIT_DB}dB:level=false")
+        self.assertEqual(self.s.filterkette(1.1), "atempo=1.1")
 
-    @unittest.skipUnless(shutil.which("ffmpeg"), "ffmpeg fehlt")
+    def test_ohne_anhebung_unveraendert(self):
+        import numpy as np
+        ton = np.linspace(-1, 1, 1000, dtype=np.float32)
+        self.assertIs(self.s.anheben(ton, 0.0), ton)
+
     def test_lauter_hebt_an_und_begrenzt_spitzen(self):
+        # Ohne ffmpeg: Die App spricht ohne Homebrew so laut wie der Klon
         import numpy as np
         rate = self.s.qwen.SAMPLE_RATE
         t = np.arange(rate) / rate
         leise = (0.3 * np.sin(2 * np.pi * 220 * t)).astype(np.float32)
-        laut = self.s.nachbearbeiten(leise, 1.0, 12.0)
+        with unittest.mock.patch.dict(os.environ, {"PATH": ""}):
+            laut = self.s.nachbearbeiten(leise, 1.0, 12.0)
         grenze = 10 ** (self.s.LIMIT_DB / 20)
+        self.assertEqual(len(laut), len(leise))
         self.assertGreater(np.sqrt(np.mean(laut ** 2)), 2 * np.sqrt(np.mean(leise ** 2)))
-        self.assertLessEqual(np.max(np.abs(laut)), grenze + 0.01)
+        self.assertLessEqual(np.max(np.abs(laut)), grenze + 1e-6)
+
+    def test_leise_stelle_bekommt_die_volle_anhebung(self):
+        # Der Limiter senkt nur um eine Spitze herum ab: eine Sekunde danach gilt wieder +6 dB
+        import numpy as np
+        rate = self.s.qwen.SAMPLE_RATE
+        ton = np.full(2 * rate, 0.1, dtype=np.float32)
+        ton[100] = 0.99
+        laut = self.s.anheben(ton, 6.0)
+        self.assertLessEqual(np.max(np.abs(laut)), 10 ** (self.s.LIMIT_DB / 20) + 1e-6)
+        self.assertAlmostEqual(float(laut[rate]), 0.1 * 10 ** (6 / 20), places=4)
+
+    def test_tempo_ohne_ffmpeg_bleibt_und_meldet_es(self):
+        import numpy as np
+        ton = np.zeros(2400, dtype=np.float32)
+        with unittest.mock.patch.dict(os.environ, {"PATH": ""}), \
+                self.assertLogs("sprechdienst", "WARNING"):
+            self.assertEqual(len(self.s.nachbearbeiten(ton, 1.2, 0.0)), len(ton))
 
 
 @unittest.skipUnless(ABHAENGIG, "numpy und soundfile fehlen")
@@ -706,7 +738,8 @@ class SprecherUebersteht(unittest.TestCase):
 
 @unittest.skipUnless(ABHAENGIG, "numpy und soundfile fehlen")
 class Datei(unittest.TestCase):
-    """--datei: Der gelieferte Ton landet als MP3 (ohne ffmpeg als WAV) im festen Ordner,
+    """--datei: Der gelieferte Ton landet als MP3 (über soundfile, ohne MP3 dort als WAV) im
+    festen Ordner,
     alte Dateien verschwinden. empfangen ist ersetzt, ein Dienst läuft nicht."""
 
     def setUp(self):
@@ -727,16 +760,20 @@ class Datei(unittest.TestCase):
             p.stop()
         shutil.rmtree(self.ordner, ignore_errors=True)
 
-    @unittest.skipUnless(shutil.which("ffmpeg"), "ffmpeg fehlt")
+    @unittest.skipUnless(MP3, "libsndfile ohne MP3")
     def test_mp3_im_festen_ordner(self):
+        # Ohne ffmpeg: soundfile schreibt das MP3 selbst
         pfad = self.s.datei_schreiben({"cmd": "sprich", "text": "Hallo."})
         self.assertEqual(pfad.parent, self.ordner)
         self.assertEqual(pfad.suffix, ".mp3")
         self.assertGreater(pfad.stat().st_size, 1000)
 
-    def test_ohne_ffmpeg_wav(self):
+    def test_ohne_mp3_wav(self):
         import wave
-        with unittest.mock.patch.object(self.s.subprocess, "run", side_effect=OSError("fehlt")):
+
+        import soundfile
+        with unittest.mock.patch.object(soundfile, "write", side_effect=RuntimeError("kein MP3")), \
+                self.assertLogs("sprechdienst", "WARNING"):
             pfad = self.s.datei_schreiben({"cmd": "sprich", "text": "Hallo."})
         self.assertEqual(pfad.suffix, ".wav")
         with wave.open(str(pfad)) as w:
@@ -994,6 +1031,63 @@ class Protokoll(unittest.TestCase):
         self.assertTrue(self.s.ende_abwarten(self.pfad, frist=5))
         self.assertFalse(self.pfad.exists())
         self.thread.join(timeout=5)
+
+
+@unittest.skipUnless(ABHAENGIG, "numpy und soundfile fehlen")
+class Bundle(unittest.TestCase):
+    """Was der Kern für das Bundle der Mac-App kann: Limiter ohne ffmpeg auch bei kaputtem Ton,
+    Statusfelder, Atem ohne atem.py, Neustart nach einem ersetzten Kern. Ohne Modell."""
+
+    def setUp(self):
+        import sprechdienst
+        self.s = sprechdienst
+        self.dienst = sprechdienst.Dienst(Path(tempfile.gettempdir()) / "unbenutzt.sock", 60)
+
+    def test_anheben_haelt_nan_und_inf_aus_dem_rest(self):
+        import numpy as np
+        ton = np.full(self.s.qwen.SAMPLE_RATE, 0.1, dtype=np.float32)
+        ton[5000], ton[6000] = np.nan, np.inf
+        laut = self.s.anheben(ton, 8.0)
+        self.assertTrue(np.isfinite(laut).all())
+        self.assertLessEqual(np.max(np.abs(laut)), 10 ** (self.s.LIMIT_DB / 20) + 1e-6)
+        # Weit hinter der Störung wieder die volle Anhebung
+        self.assertAlmostEqual(float(laut[-1]), 0.1 * 10 ** (8 / 20), places=4)
+
+    def test_anheben_mit_einer_probe(self):
+        import numpy as np
+        laut = self.s.anheben(np.array([0.9], dtype=np.float32), 12.0)
+        self.assertEqual(len(laut), 1)
+        self.assertLessEqual(abs(float(laut[0])), 10 ** (self.s.LIMIT_DB / 20) + 1e-6)
+
+    def test_status_nennt_version_kern_und_atem(self):
+        antwort = self.dienst._bearbeiten({"cmd": "status"})
+        self.assertEqual(antwort["kern"], str(self.s.SCRIPT))
+        self.assertEqual(antwort["atem"], "lädt")
+        self.assertIn("version", antwort)
+
+    def test_ohne_atem_py_spricht_der_dienst_mit_atem(self):
+        # None in sys.modules lässt den Import scheitern, wie ein fehlendes torch im Bundle
+        with unittest.mock.patch.dict(sys.modules, {"atem": None}), \
+                self.assertLogs("sprechdienst", "WARNING"):
+            self.assertIsNone(self.dienst._atem_laden())
+        self.assertEqual(self.dienst.atem, "fehlt")
+
+    def test_im_klon_kein_neustart_wegen_des_kerns(self):
+        # Ohne VERSION (Klon) bleibt version leer, und der Dienst endet nie deswegen
+        self.dienst.version = ""
+        self.dienst.aktiv = time.monotonic() - 3600
+        with unittest.mock.patch.object(self.s, "kern_version", return_value="v9.9.9"):
+            self.assertFalse(self.dienst._kern_ersetzt())
+
+    def test_im_bundle_neustart_erst_nach_ruhe(self):
+        self.dienst.version = "v1.0.0"
+        with unittest.mock.patch.object(self.s, "kern_version", return_value="v1.1.0"):
+            self.dienst.aktiv = time.monotonic()
+            self.assertFalse(self.dienst._kern_ersetzt())  # eben kam ein Auftrag
+            self.dienst.aktiv = time.monotonic() - self.s.KERN_RUHE - 1
+            self.assertTrue(self.dienst._kern_ersetzt())
+        with unittest.mock.patch.object(self.s, "kern_version", return_value="v1.0.0"):
+            self.assertFalse(self.dienst._kern_ersetzt())  # derselbe Stand
 
 
 if __name__ == "__main__":

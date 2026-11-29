@@ -141,9 +141,9 @@ echo "Text" | ./sprechen.sh -v dozent -t 1.1       # Text von stdin, andere Stim
 ./sprechen.sh --beenden
 ```
 
-Der erste Aufruf startet im Hintergrund einen Dienst (`werkzeuge/sprechdienst.py`), der das Modell geladen hält und über einen Unix-Socket Aufträge annimmt. Er teilt den Text in Sätze und erzeugt den nächsten, während der vorige klingt. Nach 20 Minuten ohne Auftrag beendet er sich und gibt den Speicher frei; `SPRECHDIENST_LEERLAUF` (Sekunden, in der Umgebung oder in `~/.config/stimmwerk/sprechen.conf`) setzt eine andere Zeit. Stimmen, Tempo und Atem-Absenkung sind dieselben wie bei `vorlesen.sh`, ebenso die Prüfung je Stück; ein Stück, das zweimal misslingt, wird übersprungen statt den Auftrag abzubrechen. Das Protokoll des Dienstes steht in `~/Library/Logs/stimmwerk/sprechdienst.log`.
+Der erste Aufruf startet im Hintergrund einen Dienst (`werkzeuge/sprechdienst.py`), der das Modell geladen hält und über einen Unix-Socket Aufträge annimmt. Er teilt den Text in Sätze und erzeugt den nächsten, während der vorige klingt. Nach 20 Minuten ohne Auftrag beendet er sich und gibt den Speicher frei; `SPRECHDIENST_LEERLAUF` (Sekunden, in der Umgebung oder in `~/.config/stimmwerk/sprechen.conf`) setzt eine andere Zeit. Stimmen, Tempo und Atem-Absenkung sind dieselben wie bei `vorlesen.sh`, ebenso die Prüfung je Stück; ein Stück, das zweimal misslingt, wird übersprungen statt den Auftrag abzubrechen. Für das Tempo braucht der Dienst ffmpeg, ohne es spricht er mit Tempo 1,0. Fehlt die Atemerkennung, etwa ohne PyTorch, spricht er mit Atem; `--status` nennt dann `"atem": "fehlt"`, dazu `version` und `kern`, den Ort des Dienstes. Das Protokoll des Dienstes steht in `~/Library/Logs/stimmwerk/sprechdienst.log`.
 
-**Lautstärke:** Die Stimmen liegen bei rund −21 LUFS (Lautheit nach EBU R 128), Musik bei Streamingdiensten bei rund −14 LUFS. Neben Musik geht die Stimme deshalb unter. `--lauter DB` hebt sie um 0 bis 15 dB an, ein Limiter hält die Spitzen bei −1,5 dBFS. Mit `--lauter 8` lag `marketing.wav` bei −14 LUFS (gemessen am 26.11.2026). Ohne die Option bleibt der Pegel wie erzeugt. Eine Kurzform gibt es nicht, weil `-l` bei `vorlesen.sh` die Stimmen auflistet.
+**Lautstärke:** Die Stimmen liegen bei rund −21 LUFS (Lautheit nach EBU R 128), Musik bei Streamingdiensten bei rund −14 LUFS. Neben Musik geht die Stimme deshalb unter. `--lauter DB` hebt sie um 0 bis 15 dB an, ein Limiter hält die Spitzen bei −1,5 dBFS. Beides rechnet der Dienst selbst, ohne ffmpeg. Mit `--lauter 8` lag `marketing.wav` bei −14,0 LUFS und einer Spitze von −1,3 dBTP (gemessen am 29.11.2026 mit `ffmpeg -af ebur128`). Ohne die Option bleibt der Pegel wie erzeugt. Eine Kurzform gibt es nicht, weil `-l` bei `vorlesen.sh` die Stimmen auflistet.
 
 **Mehrere Aufrufer:** Nutzen mehrere Sitzungen eines Assistenten denselben Dienst, gibt jede mit `--quelle ID` eine Kennung mit, beim Sprechen wie beim Stoppen. `--stopp --quelle ID` bricht dann nur die Aufträge dieser Sitzung ab, die Antworten der anderen laufen weiter. `--stopp` ohne `--quelle` bricht alles ab. Mit `--sonst-aktuell` dazu trifft ein Stopp, der für die Quelle nichts findet, den Auftrag einer anderen, den der Dienst gerade selbst abspielt (nicht einen mit `--liefern`), und der Aufruf gibt aus, was er getroffen hat (`eigene`, `aktuell`, `nichts`). Mit `--ansage "Aus Projekt X."` stellt der Dienst diesen Satz voran, wenn zuletzt eine andere Quelle sprach; so hört man, von wem die Antwort kommt.
 
@@ -153,7 +153,7 @@ Der erste Aufruf startet im Hintergrund einen Dienst (`werkzeuge/sprechdienst.py
 echo "Das ist ein Satz vom Mac." | ssh mac '~/stimmwerk/sprechen.sh --liefern -' | aplay -q -t raw -f S16_LE -r 24000 -c 1
 ```
 
-**Als Datei:** Mit `--datei` legt der Dienst die Sprache als MP3 unter `~/Library/Caches/stimmwerk/dateien/` ab und gibt den Pfad aus, etwa zum Einbetten in eine Chat-Oberfläche. Dateien älter als sieben Tage löscht der nächste Aufruf. Auf einem Gerät ohne MLX holt `sprechen.sh --datei` den Ton seit v0.17.0 über ssh von einem Mac (`integrationen/claude-code/README.md`, „Ohne MLX“).
+**Als Datei:** Mit `--datei` legt der Dienst die Sprache als MP3 (64 kbit/s, über soundfile, ohne ffmpeg) unter `~/Library/Caches/stimmwerk/dateien/` ab und gibt den Pfad aus, etwa zum Einbetten in eine Chat-Oberfläche. Dateien älter als sieben Tage löscht der nächste Aufruf. Auf einem Gerät ohne MLX holt `sprechen.sh --datei` den Ton seit v0.17.0 über ssh von einem Mac (`integrationen/claude-code/README.md`, „Ohne MLX“).
 
 **Claude Code:** Fertig angebunden ist der Dienst an Claude Code. Mit `/sprechen` hängt Claude jeder Antwort eine kurze, für das Ohr geschriebene Fassung an, und zwei Hooks geben sie an `sprechen.sh`. Zwei weitere sind optional: einer schaltet den Modus in jeder Sitzung von Anfang an ein, einer sagt an, wenn Claude auf eine Freigabe wartet. `claude_sprechen.py pruefen` meldet, ob auf einem Gerät alles dafür da ist. Hook-Skript, Command und Einrichtung: [integrationen/claude-code/](integrationen/claude-code/README.md).
 
@@ -219,6 +219,7 @@ werkzeuge/hoerfassung.py    PDF oder Text -> vorlesbarer Text
 werkzeuge/pdf_zu_text.py    Fließtext aus PDF (PyMuPDF, für Scans Tesseract)
 werkzeuge/pruefen.py        Problemstellen finden, Länge und Rechenzeit schätzen
 integrationen/claude-code/  Gesprächsmodus für Claude Code: Hook-Skript, /sprechen, Anleitung
+app/                        Mac-App für die Menüleiste, noch nicht veröffentlicht: Bau, Signatur, Hülle in Swift
 tests/                      Test-PDF und erwartete Hörfassung; Sprechdienst und Hook-Skript ohne Modell
 ```
 
@@ -232,7 +233,7 @@ Auf einem MacBook Pro M1 mit macOS 15 liefen außerdem die Einrichtung ohne uv (
 
 Die Hörfassung prüft zusätzlich ein automatischer Test bei jeder Änderung. Ein selbst erzeugtes Test-PDF läuft durch `hoerfassung.py` und `pruefen.py`. Beide Ausgaben müssen Zeichen für Zeichen den Dateien in `tests/erwartet/` entsprechen. Die Vertonung prüft der Test nicht, weil sie nur auf Apple Silicon läuft.
 
-Für den Sprechdienst prüfen die Tests alles außer der Sprache selbst: wie der Text in Stücke zerfällt, wie der Dienst über den Socket antwortet und falsche Anfragen abweist, dass ein Stopp nur die eigene Quelle trifft und dass das Hook-Skript für Claude Code nie mit einem Fehlercode endet, der eine Eingabe sperren würde. Sie laufen ohne Modell und bis auf zwei, die ffmpeg oder mlx-audio brauchen, auch in der CI. Gesprochen hat der Dienst bisher nur auf dem Mac mini M4 Pro; auf dem MacBook Pro M1 ist er nicht ausprobiert.
+Für den Sprechdienst prüfen die Tests alles außer der Sprache selbst: wie der Text in Stücke zerfällt, wie der Dienst über den Socket antwortet und falsche Anfragen abweist, dass ein Stopp nur die eigene Quelle trifft und dass das Hook-Skript für Claude Code nie mit einem Fehlercode endet, der eine Eingabe sperren würde. Sie laufen ohne Modell und bis auf einen, der mlx-audio braucht, auch in der CI. Gesprochen hat der Dienst bisher nur auf dem Mac mini M4 Pro; auf dem MacBook Pro M1 ist er nicht ausprobiert.
 
 ## Alternativen
 

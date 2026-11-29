@@ -186,6 +186,22 @@ PLAYER = [
      "-f", "s16le", "-ar", "24000", "-ch_layout", "mono", "-"],
 ]
 NUR_MACOS = "audiotoolbox"
+# Player über sounddevice mit dem Python des Kerns, nach den übrigen: Auf einem Mac ohne
+# Homebrew, etwa nur mit der App, gibt es weder ffmpeg noch ffplay. Blockierendes Schreiben,
+# kein Rückruf. Ohne Semikolon und ohne einfaches Anführungszeichen, weil SPIELER_WAHL ihn in
+# einfachen Anführungszeichen an sh gibt und FERN_PLAYER_NAME bis zum nächsten Semikolon liest
+SD_PLAYER_PY = (
+    "import sys\n"
+    "import sounddevice as sd\n"
+    "rest = b\"\"\n"
+    "with sd.RawOutputStream(samplerate=24000, channels=1, dtype=\"int16\") as strom:\n"
+    "    while teil := sys.stdin.buffer.read(4800):\n"
+    "        teil = rest + teil\n"
+    "        ganz = len(teil) // 2 * 2\n"
+    "        rest = teil[ganz:]\n"
+    "        strom.write(teil[:ganz])\n")
+# Python der App an ihrem Standardort, für ein Gerät, das über ssh abspielt
+APP_PYTHON = "/Applications/Stimmwerk.app/Contents/Resources/python/bin/python3"
 # Gerätewahl: "hier" ist dieses Gerät, alles andere ein ssh-Ziel
 HIER = "hier"
 LEERLAUF_MAX = 1800
@@ -211,7 +227,9 @@ SPIELER_WAHL = (
     "exec ffmpeg -v error -f s16le -ar 24000 -ac 1 -i - -f audiotoolbox -; "
     "elif command -v ffplay >/dev/null 2>&1; then "
     "exec ffplay -nodisp -nostats -autoexit -loglevel error -f s16le -ar 24000 -ch_layout mono -; "
-    "else echo 'kein Player (paplay, ffmpeg, ffplay)' >&2; exit 127; fi")
+    f"elif [ -x {shlex.quote(APP_PYTHON)} ]; then "
+    f"exec {shlex.quote(APP_PYTHON)} -I -B -c '{SD_PLAYER_PY}'; "
+    "else echo 'kein Player (paplay, ffmpeg, ffplay, Stimmwerk.app)' >&2; exit 127; fi")
 # Sperre auf dem Gerät, das spielt: Antworten mehrerer Rechner, die dort landen, klängen sonst
 # übereinander. Mehrere Rechner rechnen zwar auf demselben Mac, nacheinander; die Puffer von
 # ssh fassen aber bis zu zwei MB, rund 40 Sekunden Ton. macOS hat kein flock(1), deshalb
@@ -357,7 +375,7 @@ FERN_STUMM_AN = (f'mkdir -p "$HOME/.cache/stimmwerk" && date +%s > {FERN_STUMM} 
 FERN_STUMM_AUS = f"rm -f {FERN_STUMM}"
 FERN_STUMM_LESEN = f'if [ -e {FERN_STUMM} ]; then echo "stumm $(head -c 20 {FERN_STUMM})"; fi'
 # Für pruefen: dieselbe Suche, nur den Namen ausgeben statt abzuspielen, dazu die Sperre
-FERN_PLAYER_NAME = (FERN_PATH + re.sub(r"exec (\w+)[^;]*;", r"printf %s \1;", SPIELER_WAHL)
+FERN_PLAYER_NAME = (FERN_PATH + re.sub(r"exec (\S+)[^;]*;", r"printf %s \1;", SPIELER_WAHL)
                     + f"; if {SPERRE_DA}; then echo ' mit Sperre'; "
                     "else echo ' ohne Sperre (kein python3)'; fi")
 # Einträge in settings.json und der Unterbefehl, den jedes Ereignis aufruft
@@ -592,6 +610,37 @@ def sprechen_sh() -> Path:
     return Path(os.environ.get("STIMMWERK_DIR", REPO)) / "sprechen.sh"
 
 
+def im_bundle(ordner: Path) -> bool:
+    """Liegt der Kern im Bundle der App (app/bauen.sh)? Erkannt wie in sprechen.sh an VERSION
+    und am Pfad, damit ein Ordner python/ neben einem Klon nie zählt."""
+    return (ordner / "VERSION").is_file() and ".app/Contents/Resources/" in f"{ordner}/"
+
+
+def kern_python() -> Path | None:
+    """Python, mit dem sprechen.sh den Dienst startet: .venv im Klon, im Bundle das Python
+    neben dem Kern. None, wenn auf diesem Gerät kein Dienst laufen kann (etwa Linux)."""
+    ordner = sprechen_sh().parent
+    venv = ordner / ".venv" / "bin" / "python"
+    if venv.exists():
+        return venv
+    gebuendelt = ordner.parent / "python" / "bin" / "python3"
+    if im_bundle(ordner) and gebuendelt.exists():
+        return gebuendelt
+    return None
+
+
+def bundle_abschirmen() -> None:
+    """Im Bundle: Die Umgebung des Nutzers bleibt draußen, und kein Python dieses Skripts, auch
+    keins seiner Kinder mit sys.executable, schreibt Bytecode in das signierte Bundle."""
+    if not im_bundle(REPO):
+        return
+    for name in ("PYTHONPATH", "PYTHONHOME"):
+        os.environ.pop(name, None)
+    os.environ["PYTHONNOUSERSITE"] = "1"
+    os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
+    sys.dont_write_bytecode = True
+
+
 def aufrufen(args: list[str], text: str | None = None) -> int:
     skript = sprechen_sh()
     if not skript.is_file():
@@ -637,8 +686,14 @@ def player_befehl() -> list[str] | None:
     eigener = os.environ.get("SPRECHEN_PLAYER")
     if eigener:
         return shlex.split(eigener)
-    return next((p for p in PLAYER if shutil.which(p[0])
-                 and (NUR_MACOS not in p or sys.platform == "darwin")), None)
+    gefunden = next((p for p in PLAYER if shutil.which(p[0])
+                     and (NUR_MACOS not in p or sys.platform == "darwin")), None)
+    if gefunden is None and sys.platform == "darwin" and (py := kern_python()) is not None:
+        # Mac ohne ffmpeg, etwa nur mit der App: sounddevice aus dem Python des Kerns
+        # -I: Mit -c stünde sonst das Arbeitsverzeichnis vorn in sys.path, und eine Datei
+        # sounddevice.py im Projekt von Claude Code würde statt der echten importiert
+        return [str(py), "-I", "-B", "-c", SD_PLAYER_PY]
+    return gefunden
 
 
 def rechen_befehl(args: list[str]) -> list[str]:
@@ -750,7 +805,8 @@ def abspielen(auftrag: dict) -> int:
         player = player_befehl() if geraet in (None, HIER) else ["ssh", *SSH_OPTIONEN, geraet,
                                                                  FERN_PLAYER]
         if not player:
-            log.error("kein Player (paplay, pw-play, aplay, ffmpeg, ffplay, SPRECHEN_PLAYER)")
+            log.error("kein Player (paplay, pw-play, aplay, ffmpeg, ffplay, sounddevice, "
+                      "SPRECHEN_PLAYER)")
             return 1
         name = player[0]
         if geraet in (None, HIER):
@@ -984,10 +1040,11 @@ def taste_stopp() -> int:
     Wartende Antworten bleiben, wie beim Stoppwort ohne eigene Ausgabe."""
     # Der Dienst zuerst, wie beim Stoppwort: Wartet seine Antwort auf die Sperre, gibt ein
     # beendeter Halter sie frei, und ein Stopp danach träfe die wartende Antwort. Eine Quelle
-    # ohne Aufträge: So trifft --sonst-aktuell nur, was der Dienst selbst abspielt. Ohne .venv
-    # läuft hier kein Dienst (etwa ein Gerät, das nur abspielt)
+    # ohne Aufträge: So trifft --sonst-aktuell nur, was der Dienst selbst abspielt. Ohne
+    # Python für den Dienst (.venv im Klon, Python im Bundle der App) läuft hier keiner, etwa
+    # auf einem Gerät, das nur abspielt
     getroffen = ""
-    if (sprechen_sh().parent / ".venv" / "bin" / "python").exists():
+    if kern_python() is not None:
         getroffen = _stopp_hier(["--quelle", TASTE_QUELLE, "--sonst-aktuell"], STOPP_TIMEOUT)
     sperre = player_sperre()
     # Spielte der Dienst, hielt er die Sperre; der nächste Halter darin wartete nur. Ohne
@@ -1012,7 +1069,8 @@ def nochmal() -> int:
         log.error("Noch keine Antwort auf diesem Gerät gespielt (%s fehlt)", ton)
         return 1
     if not player:
-        log.error("kein Player (paplay, pw-play, aplay, ffmpeg, ffplay, SPRECHEN_PLAYER)")
+        log.error("kein Player (paplay, pw-play, aplay, ffmpeg, ffplay, sounddevice, "
+                  "SPRECHEN_PLAYER)")
         return 1
     if stumm_seit() is not None:
         # Der Halter spielte ohnehin nicht; so sagt es das Tastenkürzel
@@ -1203,7 +1261,7 @@ def stumm_schalten(stumm: bool) -> str:
         befehle.append((ziel, ["ssh", *SSH_OPTIONEN, ziel, befehl]))
     if stumm and player_sperre().exists():
         befehle.append(("", [sys.executable, "-c", STOPP_PY, str(player_sperre())]))
-    if stumm and (sprechen_sh().parent / ".venv" / "bin" / "python").exists():
+    if stumm and kern_python() is not None:
         # Ohne Quelle trifft --stopp alle Aufträge, auch die wartenden
         befehle.append(("", ["/bin/bash", str(sprechen_sh()), "--stopp"]))
     erreicht, fehlt = [], []
@@ -1550,6 +1608,13 @@ def _lauf(befehl: list[str], frist: float) -> tuple[int, str, str]:
 
 
 def _version_hier() -> str:
+    # Erst VERSION (Bundle der App): Ohne Command Line Tools öffnete git einen Dialog
+    try:
+        version = (REPO / "VERSION").read_text(encoding="utf-8").strip()
+    except OSError:
+        version = ""
+    if version:
+        return version
     rc, aus, _ = _lauf(["git", "-C", str(REPO), "describe", "--tags", "--always", "--dirty"],
                        STOPP_TIMEOUT)
     return aus.strip() if rc == 0 and aus.strip() else "unbekannt"
@@ -1568,7 +1633,16 @@ def _dienst(rc: int, aus: str, fehler: str) -> tuple[str, bool]:
         return "Dienst aus, startet beim ersten Auftrag", False
     if zustand == "fehler" or not status.get("ok"):
         return f"Dienst mit Fehler: {status.get('fehler') or zustand}", True
-    return f"Dienst {zustand}", False
+    text = f"Dienst {zustand}"
+    if status.get("version"):
+        text += f", {status['version']}"
+    if status.get("kern"):
+        # Klon und App teilen sich den Dienst; welcher ihn gestartet hat, bestimmt, was klingt
+        text += f", aus {status['kern']}"
+    # Ohne Absenkung klingt jeder Atemzug; ein Dienst vor v0.20.0 kennt das Feld nicht
+    if status.get("atem") in ("fehlt", "fehler"):
+        return f"{text}; Atem wird nicht abgesenkt ({status['atem']}, siehe Protokoll)", True
+    return text, False
 
 
 def pruefen() -> int:
@@ -1633,7 +1707,7 @@ def pruefen() -> int:
                    f"({', '.join(sorted(vorhanden))}), dort spricht SPRECHEN_STIMME", True)
 
     hier = _version_hier()
-    melden("Version", f"{hier} (dieser Klon)")
+    melden("Version", f"{hier} ({'diese App' if im_bundle(REPO) else 'dieser Klon'})")
     ziel = os.environ.get("SPRECHEN_ENTFERNT", "")
     if ziel:
         rc, aus, fehler = _lauf(entfernter_befehl(ziel, ["--status"]), STOPP_TIMEOUT)
@@ -1641,7 +1715,10 @@ def pruefen() -> int:
             melden("Rechnen", f"{ziel}: ssh antwortet nicht ({fehler})", True)
         else:
             text, problem = _dienst(rc, aus, fehler)
+            # Auf dem Mac erst VERSION, wie _version_hier: Zeigt SPRECHEN_ENTFERNT_REPO ins
+            # Bundle der App, gibt es dort kein git-Repo
             rc_v, version, _ = _lauf(["ssh", *SSH_OPTIONEN, ziel,
+                                      f"cat {_fern_pfad('VERSION')} 2>/dev/null || "
                                       f"git -C {_fern_pfad('')} describe --tags --always --dirty"],
                                      STOPP_TIMEOUT)
             version = version.strip() if rc_v == 0 and version.strip() else "unbekannt"
@@ -1696,7 +1773,8 @@ def pruefen() -> int:
             problem = True
         if geraet != HIER:
             name = werte.get("player", "").strip()
-            teile.append(f"Player {name}" if name else "kein Player (paplay, ffmpeg, ffplay)")
+            teile.append(f"Player {name}" if name
+                         else "kein Player (paplay, ffmpeg, ffplay, Stimmwerk.app)")
             problem = problem or not name
         befunde.append((f"{geraet}: {', '.join(teile)}", problem, False))
     keines = all(stumm for _, _, stumm in befunde)
@@ -1711,6 +1789,7 @@ def pruefen() -> int:
 
 
 def main() -> int:
+    bundle_abschirmen()
     if sys.argv[1:2] == ["datei"]:
         # Ein Befehl mit eigenen Optionen und Text, kein Hook
         logging.basicConfig(stream=sys.stderr, level=logging.INFO, format="%(message)s")

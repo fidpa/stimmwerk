@@ -30,7 +30,7 @@ jobs:
       # Die Werkzeuge importieren MLX, das es nur auf macOS gibt. Auf einem
       # Linux-Runner lässt sich deshalb nur die Syntax prüfen, nicht das Verhalten.
       - name: Validate Python syntax
-        run: python -m compileall -q werkzeuge tests integrationen
+        run: python -m compileall -q werkzeuge tests integrationen app
 
   hoerfassung:
     name: Hörfassung (Test-PDF)
@@ -66,13 +66,14 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Run ShellCheck
-        run: shellcheck --severity=warning --shell=bash vorlesen.sh sprechen.sh einrichten.sh
+        run: shellcheck --severity=warning --shell=bash vorlesen.sh sprechen.sh einrichten.sh app/*.sh
 
       - name: Validate Bash syntax
         run: |
           bash -n vorlesen.sh
           bash -n sprechen.sh
           bash -n einrichten.sh
+          for f in app/*.sh; do bash -n "$f"; done
 
   requirements:
     name: Requirements gepinnt

@@ -22,7 +22,17 @@ set -uo pipefail
 
 ORDNER="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 readonly ORDNER
-readonly PY="${ORDNER}/.venv/bin/python"
+PY="${ORDNER}/.venv/bin/python"
+# Im Bundle der App (app/bauen.sh): Python liegt neben dem Kern. Erkannt nur an VERSION und am
+# Pfad im Bundle, damit ein Ordner python/ neben einem Klon nie gewählt wird. Die Umgebung des
+# Nutzers bleibt draußen, und Python schreibt keinen Bytecode in das signierte Bundle
+if [[ ! -x "${PY}" && -f "${ORDNER}/VERSION" && "${ORDNER}" == *.app/Contents/Resources/* \
+      && -x "${ORDNER}/../python/bin/python3" ]]; then
+    PY="$(cd "${ORDNER}/../python/bin" && pwd)/python3"
+    unset PYTHONPATH PYTHONHOME
+    export PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1
+fi
+readonly PY
 
 if [[ ! -x "${PY}" ]]; then
     # Ohne Umgebung, etwa auf einem Linux-Server ohne MLX: --datei holt den Ton vom Mac aus
@@ -36,7 +46,9 @@ if [[ ! -x "${PY}" ]]; then
 fi
 # Modelle sind öffentlich; ohne das mahnt Hugging Face bei jedem Lauf einen Token an
 export HF_HUB_VERBOSITY=error
-# Über ssh fehlt Homebrew im PATH. Ein so gestarteter Dienst fände ffmpeg nicht und spräche
-# ohne Tempo und Anhebung; er erbt den PATH dieses Aufrufs
-[[ -d /opt/homebrew/bin && ":${PATH}:" != *":/opt/homebrew/bin:"* ]] && PATH="/opt/homebrew/bin:${PATH}"
+# Über ssh und aus der App fehlt Homebrew im PATH. Ein so gestarteter Dienst fände ffmpeg nicht
+# und spräche mit Tempo 1; er erbt den PATH dieses Aufrufs. Auch im Bundle: Klon und App teilen
+# sich den Dienst, und wer ihn startet, soll nicht bestimmen, wie er für alle klingt
+[[ -d /opt/homebrew/bin && ":${PATH}:" != *":/opt/homebrew/bin:"* ]] \
+    && PATH="/opt/homebrew/bin:${PATH}"
 exec "${PY}" "${ORDNER}/werkzeuge/sprechdienst.py" "$@"
