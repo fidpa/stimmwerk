@@ -5,7 +5,8 @@ Wird von vorlesen.sh aufgerufen und laeuft im venv .venv dieses Ordners
 (mlx-audio, Apple-Silicon-GPU).
 
 Usage:
-    .venv/bin/python werkzeuge/qwen.py [--voice NAME] [--stuecke ORDNER] EINGABE.txt AUSGABE.wav
+    .venv/bin/python werkzeuge/qwen.py [--voice NAME] [--stuecke ORDNER] [--zeiten DATEI.json]
+        EINGABE.txt AUSGABE.wav
 
 Was passiert:
     - Stimme: Klon einer Referenzaufnahme stimmen/NAME.wav (gesprochener Text in
@@ -34,11 +35,17 @@ Was passiert:
       Neustart uebernimmt passende Stuecke und erzeugt nur die fehlenden; Dateien,
       die nicht mehr passen, werden geloescht. vorlesen.sh loescht den Ordner nach
       der fertigen MP3.
+    - Zeitmarken: Mit --zeiten DATEI.json steht dort für jedes Stück, bei welchem Sample
+      es beginnt und endet (ohne die Pause danach), dazu die Gesamtzahl der Samples.
+      Das Tempo kennt qwen.py nicht; in Sekunden rechnet zeiten.py um, aufgerufen von
+      vorlesen.sh nach der fertigen MP3. Daraus entstehen Videos mit dem gerade
+      gesprochenen Text im Bild.
     - Das Modell laedt beim ersten Lauf nach ~/.cache/huggingface (rund 3 GB).
 """
 
 import argparse
 import hashlib
+import json
 import logging
 import os
 import re
@@ -160,6 +167,8 @@ def main() -> int:
                         help="Atemgeraeusche nicht absenken")
     parser.add_argument("--stuecke", type=Path, metavar="ORDNER",
                         help="fertige Stuecke hier ablegen und beim Neustart uebernehmen")
+    parser.add_argument("--zeiten", type=Path, metavar="DATEI",
+                        help="Beginn und Ende jedes Stücks in Samples als JSON schreiben")
     parser.add_argument("input", type=Path, help="Textdatei (UTF-8)")
     parser.add_argument("output", type=Path, help="Ausgabe-WAV")
     args = parser.parse_args()
@@ -222,6 +231,7 @@ def main() -> int:
     samples = 0
     breaths = 0
     n = 0
+    zeiten: list[dict] = []
     start = time.time()
     try:
         with sf.SoundFile(args.output, "w", SAMPLE_RATE, 1, subtype="PCM_16") as out:
@@ -246,6 +256,8 @@ def main() -> int:
                         save_chunk(path, audio)
                     log.info("Stück %d/%d (%.0f s)", n, total, time.time() - start)
                 pause = pause_paragraph if ends_paragraph else pause_chunk
+                zeiten.append({"text": chunk, "absatzende": ends_paragraph,
+                               "beginn": samples, "ende": samples + len(audio)})
                 out.write(audio)
                 out.write(pause)
                 samples += len(audio) + len(pause)
@@ -256,6 +268,14 @@ def main() -> int:
         else:
             log.info("Abgebrochen bei Stück %d/%d.", max(n, 1), total)
         return 130
+
+    if args.zeiten:
+        # Erst nach dem letzten Stück: Ein abgebrochener Lauf hinterlässt keine Zeitmarken,
+        # die zu einer halben WAV gehören.
+        tmp = args.zeiten.with_name(args.zeiten.name + ".tmp")
+        tmp.write_text(json.dumps({"abtastrate": SAMPLE_RATE, "gesamt": samples, "stuecke": zeiten},
+                                  ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp, args.zeiten)
 
     reused = total - sum(missing)
     summary = [f"Audio {samples / SAMPLE_RATE:.0f} s", f"Rechenzeit {time.time() - start:.0f} s"]

@@ -1,24 +1,58 @@
+# Release als Kette: Entwurf aus dem Changelog, DMG der Mac-App daran (app.yml), veröffentlichen,
+# Cask im Tap fidpa/homebrew-stimmwerk nachziehen und aus dem Tap installieren.
+#
+# Öffentlich wird die Release erst nach dem DMG. Scheitert der Bau, bleibt sie Entwurf; ein Fehler
+# in app/ braucht dann einen neuen Patch-Tag, den alten Entwurf löscht der Betreiber. Für den
+# Notfall: workflow_dispatch mit dem Tag und ohne_app, dann wird die Release ohne DMG
+# veröffentlicht, und die Cask bleibt auf der letzten App.
+#
+# Secrets: die der Environment "signieren" (siehe app.yml) und dort TAP_GITHUB_TOKEN
+# (fein granuliert, nur contents: write auf fidpa/homebrew-stimmwerk).
+
 name: release
 
 on:
   push:
     tags:
       - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Bestehender Tag (vX.Y.Z)'
+        required: true
+        type: string
+      ohne_app:
+        description: 'Notfall: ohne DMG veröffentlichen, Cask bleibt'
+        type: boolean
+        default: false
 
 permissions:
-  contents: write
+  contents: read
+
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+env:
+  TAG: ${{ inputs.tag || github.ref_name }}
 
 jobs:
-  release:
-    name: GitHub-Release veröffentlichen
+  entwurf:
+    name: Entwurf aus dem Changelog
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          ref: ${{ env.TAG }}
+          persist-credentials: false
 
       - name: Abschnitt aus dem Changelog holen
         id: changelog
         run: |
-          VERSION="${GITHUB_REF#refs/tags/v}"
+          VERSION="${TAG#v}"
           HEADING="## [${VERSION}]"
 
           # Genau ein Abschnitt darf diese Version tragen. Zwei entstehen, wenn eine
@@ -51,14 +85,144 @@ jobs:
             }
           ' CHANGELOG.md)
           if [ -n "$HEADLINE" ]; then
-            echo "title=v${VERSION}: ${HEADLINE}" >> "$GITHUB_OUTPUT"
+            echo "title=${TAG}: ${HEADLINE}" >> "$GITHUB_OUTPUT"
           else
             echo "::warning::Keine Schlagzeile in der Überschrift von ${VERSION}; Titel ist nur die Versionsnummer"
-            echo "title=v${VERSION}" >> "$GITHUB_OUTPUT"
+            echo "title=${TAG}" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: GitHub-Release anlegen
-        uses: softprops/action-gh-release@v2
-        with:
-          name: ${{ steps.changelog.outputs.title }}
-          body_path: release-notes.md
+      - name: Entwurf anlegen
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TITEL: ${{ steps.changelog.outputs.title }}
+        # Ein zweiter Lauf für denselben Tag (workflow_dispatch) findet den Entwurf schon vor;
+        # eine veröffentlichte Release fasst er nicht an
+        run: |
+          set -euo pipefail
+          if entwurf=$(gh release view "${TAG}" --json isDraft --jq .isDraft 2>/dev/null); then
+            [ "${entwurf}" = true ] || { echo "::error::${TAG} ist schon veröffentlicht"; exit 1; }
+            gh release edit "${TAG}" --title "${TITEL}" --notes-file release-notes.md
+          else
+            gh release create "${TAG}" --verify-tag --draft --title "${TITEL}" \
+              --notes-file release-notes.md
+          fi
+
+  app:
+    name: Mac-App
+    needs: entwurf
+    if: ${{ !inputs.ohne_app }}
+    uses: ./.github/workflows/app.yml
+    with:
+      tag: ${{ inputs.tag || github.ref_name }}
+    # inherit statt einzelner Secrets: Sie liegen in der Environment "signieren", die nur der
+    # aufgerufene Job trägt; hier wären sie leer
+    secrets: inherit  # zizmor: ignore[secrets-inherit]
+    permissions:
+      contents: write
+
+  veroeffentlichen:
+    name: Veröffentlichen
+    needs: [entwurf, app]
+    # Nach dem DMG; ohne App nur im Notfall, dann ist app übersprungen
+    if: >-
+      always() && needs.entwurf.result == 'success'
+      && (needs.app.result == 'success' || (inputs.ohne_app && needs.app.result == 'skipped'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Entwurf veröffentlichen
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          OHNE_APP: ${{ inputs.ohne_app }}
+        run: |
+          set -euo pipefail
+          if [ "${OHNE_APP}" != true ]; then
+            n=$(gh release view "${TAG}" --json assets --jq '[.assets[] | select(.name | endswith(".dmg") or endswith(".dmg.sha256"))] | length')
+            [ "${n}" = 2 ] || { echo "::error::Erwartet DMG und Prüfsumme am Entwurf, gefunden ${n}"; exit 1; }
+          fi
+          gh release edit "${TAG}" --draft=false
+          # Öffentlich heißt: die API antwortet ohne Token. Die HTML-Seite antwortet auch ohne
+          # Release mit 200, und mit Token sieht man auch Entwürfe
+          for _ in 1 2 3 4 5 6; do
+            code=$(env -u GH_TOKEN curl -s -o /dev/null -w '%{http_code}' \
+              "https://api.github.com/repos/${GH_REPO}/releases/tags/${TAG}")
+            [ "${code}" = 200 ] && exit 0
+            sleep 10
+          done
+          echo "::error::${TAG} ist ohne Anmeldung nicht erreichbar (HTTP ${code})"; exit 1
+
+  cask:
+    name: Cask im Tap nachziehen
+    needs: veroeffentlichen
+    if: ${{ !inputs.ohne_app }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: signieren
+    steps:
+      - name: Secrets prüfen
+        env:
+          TAP_GITHUB_TOKEN: ${{ secrets.TAP_GITHUB_TOKEN }}
+        run: |
+          [ -n "${TAP_GITHUB_TOKEN}" ] || { echo "::error::Secret TAP_GITHUB_TOKEN fehlt oder ist leer"; exit 1; }
+
+      - name: Version und Prüfsumme setzen
+        env:
+          GH_TOKEN: ${{ secrets.TAP_GITHUB_TOKEN }}
+          QUELLE: ${{ github.repository }}
+          TAP: fidpa/homebrew-stimmwerk
+        # Über die Contents-API statt eines Checkouts: kein git, keine persönliche Identität im
+        # Runner. Die url-Zeile ändert die CI nie; sie muss zum Namen des Assets passen
+        run: |
+          set -euo pipefail
+          VERSION="${TAG#v}"
+          DMG="Stimmwerk-${VERSION}.dmg"
+          URL="https://github.com/${QUELLE}/releases/download/${TAG}/${DMG}"
+          curl -fsSL -o "${RUNNER_TEMP}/${DMG}" "${URL}"
+          curl -fsSL -o "${RUNNER_TEMP}/${DMG}.sha256" "${URL}.sha256"
+          SHA256=$(shasum -a 256 "${RUNNER_TEMP}/${DMG}" | cut -d' ' -f1)
+          grep -q "^${SHA256} " "${RUNNER_TEMP}/${DMG}.sha256" \
+            || { echo "::error::Prüfsumme des DMG passt nicht zur Datei .sha256"; exit 1; }
+
+          ANTWORT=$(gh api "repos/${TAP}/contents/Casks/stimmwerk.rb")
+          DATEI_SHA=$(printf '%s' "${ANTWORT}" | jq -r .sha)
+          ALT=$(printf '%s' "${ANTWORT}" | jq -r .content | base64 -d)
+          NEU=$(printf '%s\n' "${ALT}" \
+            | sed -E "s/(^[[:space:]]*version )\"[^\"]*\"/\1\"${VERSION}\"/" \
+            | sed -E "s/(^[[:space:]]*sha256 )\"[^\"]*\"/\1\"${SHA256}\"/")
+          CASK_URL=$(printf '%s\n' "${NEU}" | sed -nE 's/^[[:space:]]*url "([^"]*)".*/\1/p' \
+            | sed -e "s/#{version}/${VERSION}/g")
+          [ "${CASK_URL}" = "${URL}" ] \
+            || { echo "::error::url der Cask (${CASK_URL}) zeigt nicht auf ${URL}"; exit 1; }
+          if [ "${ALT}" = "${NEU}" ]; then echo "Cask steht schon auf ${VERSION}"; exit 0; fi
+          # printf setzt den Zeilenumbruch am Ende wieder, den $( ) abschneidet
+          gh api "repos/${TAP}/contents/Casks/stimmwerk.rb" --method PUT --silent \
+            --field message="stimmwerk ${VERSION}" \
+            --field content="$(printf '%s\n' "${NEU}" | base64 | tr -d '\n')" \
+            --field sha="${DATEI_SHA}"
+
+  cask-pruefen:
+    name: Aus dem Tap installieren
+    needs: cask
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - name: Installieren, Signatur und Gatekeeper
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: '1'
+        run: |
+          set -euo pipefail
+          brew tap fidpa/stimmwerk
+          # Homebrew 7 lädt Casks fremder Taps erst nach brew trust (gemessen mit 7.0.17)
+          brew trust --tap fidpa/stimmwerk
+          brew style --cask fidpa/stimmwerk/stimmwerk
+          brew audit --cask --strict --online fidpa/stimmwerk/stimmwerk
+          brew install --cask fidpa/stimmwerk/stimmwerk
+          codesign --verify --deep --strict /Applications/Stimmwerk.app
+          spctl -a -vv /Applications/Stimmwerk.app
+          [ "$(cat /Applications/Stimmwerk.app/Contents/Resources/stimmwerk/VERSION)" = "${TAG}" ] \
+            || { echo "::error::Installiert ist nicht ${TAG}"; exit 1; }
+          brew uninstall --cask stimmwerk

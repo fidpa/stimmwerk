@@ -96,6 +96,8 @@ uv pip install -q --python "${PY}" --python-platform aarch64-apple-darwin --no-d
 find "${LIB}/site-packages" -type d -name tests -prune -exec rm -rf {} + \
     || fehler "Testmodule nicht löschbar"
 rm -f "${LIB}/site-packages/numpy/_core/"_*_tests*.so
+# sounddevice bringt PortAudio für alle Plattformen mit; auf dem Mac gilt nur die .dylib
+rm -f "${LIB}/site-packages/_sounddevice_data/portaudio-binaries/"*.dll
 
 schritt "Kern"
 readonly ZIEL="${RES}/${KERN}"

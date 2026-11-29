@@ -5,9 +5,111 @@ import Foundation
 
 enum Texte {
     static let symbolBeschreibung = "Stimmwerk"
-    static let probeSprechen = "Probe sprechen"
-    static let probeSatz = "Die Menüleisten-App von Stimmwerk spricht."
-    static let dienstBeenden = "Dienst beenden"
-    static let appBeenden = "Stimmwerk beenden"
     static let startFehlgeschlagen = "Stimmwerk: Start fehlgeschlagen"
+
+    // Menü
+    static let dienstAus = "Dienst aus, startet mit der ersten Antwort"
+    static let dienstLaedt = "Dienst lädt das Modell"
+    static let dienstBereit = "Dienst bereit"
+    static let dienstSpricht = "Dienst spricht"
+    static let dienstFehler = "Dienst meldet einen Fehler"
+    static let ausDerApp = "aus der App"
+    static let ausDemKlon = "aus dem Klon"
+    static let stumm = "Stumm"
+    static let stopp = "Stopp"
+    static let nochmal = "Nochmal"
+    static let stimme = "Stimme"
+    static let probeSprechen = "Probe sprechen"
+    static let probeSatz = "So klingt Stimmwerk, wenn Claude antwortet."
+    static let gespraechsmodus = "Gesprächsmodus"
+    static let einrichten = "Einrichten …"
+    static let pruefen = "Prüfen"
+    static let entfernen = "Entfernen …"
+    static let dienstBeenden = "Dienst beenden"
+    static let beiAnmeldung = "Bei Anmeldung starten"
+    static let protokollOeffnen = "Protokoll öffnen"
+    static let ueber = "Über Stimmwerk"
+    static let updates = "Nach Updates suchen …"
+    static let appBeenden = "Stimmwerk beenden"
+
+    // Meldungen
+    static let ok = "OK"
+    static let abbrechen = "Abbrechen"
+    static let ueberstimmt = "Gespeichert, gilt aber noch nicht"
+    static func ueberstimmtText(_ quellen: [String]) -> String {
+        "Die Stimme steht in der Einstellungsdatei. Vorrang hat \(quellen.joined(separator: ", "))."
+    }
+    static let pruefenTitel = "Prüfung des Gesprächsmodus"
+    static let pruefenAllesDa = "Alles da."
+    static func pruefenProbleme(_ n: Int) -> String { "\(n) Problem(e) gefunden." }
+    static let entfernenTitel = "Gesprächsmodus entfernen?"
+    static let entfernenText = "Stimmwerk nimmt seine Einträge aus den Einstellungen von Claude "
+        + "Code heraus. Deine anderen Einträge bleiben."
+    static let entfernenNichts = "Es gibt nichts zu entfernen: Die Einstellungen von Claude Code "
+        + "enthalten keinen Eintrag dieser App."
+    static let entfernt = "Entfernt. Claude spricht nicht mehr."
+    static let fehlerTitel = "Das hat nicht geklappt"
+    static let ueberText = "Lokale deutsche Sprachausgabe für Claude Code, unter der AGPL-3.0. "
+        + "Hörbücher aus Texten und PDFs macht der Klon des Repos (vorlesen.sh)."
+    static let quelltext = "Quelltext"
+    static let aktuell = "Stimmwerk ist aktuell."
+    static func neuer(_ version: String) -> String { "Stimmwerk \(version) ist erschienen." }
+    static let neuerBrew = "Aktualisieren im Terminal mit:"
+    static let neuerLaden = "Die neue Fassung liegt auf GitHub."
+    static let zurRelease = "Zur Release"
+    static let updatesFehler = "GitHub antwortet nicht. Später erneut versuchen."
+
+    // Einrichtung
+    static let fensterTitel = "Stimmwerk einrichten"
+    static let schritte = ["Mac prüfen", "Modelle", "Hörprobe", "Gesprächsmodus", "Fertig"]
+    static let weiter = "Weiter"
+    static let zurueck = "Zurück"
+    static let schliessen = "Schließen"
+    static let erneut = "Erneut versuchen"
+
+    static let ortFalsch = "Stimmwerk läuft aus dem Disk-Image oder einem Übergangsordner von "
+        + "macOS. Zieh die App in den Ordner Programme und starte sie von dort."
+    static let ortGut = "Stimmwerk liegt im Ordner Programme."
+    static func platz(_ frei: Double) -> String {
+        String(format: "%.1f GB frei, die Modelle brauchen rund 3 GB.", frei)
+    }
+    static let platzZuWenig = "Zu wenig Platz. Gib rund 4 GB frei und prüfe erneut."
+    static let claudeDa = "Claude Code ist eingerichtet."
+    static let claudeFehlt = "Claude Code fehlt. Stimmwerk liest seine Antworten vor; ohne "
+        + "Claude Code gibt es nichts zu sprechen."
+    static let claudeAnleitung = "Claude Code installieren"
+
+    static let modelleDa = "Die Sprachmodelle liegen schon auf diesem Mac."
+    static let modelleFehlen = "Stimmwerk lädt einmal rund 3 GB Sprachmodelle von Hugging Face. "
+        + "Danach spricht es ohne Netz."
+    static let modelleLaden = "Laden"
+    static let modelleAbbruch = "Abbrechen verwirft die Datei, die gerade lädt; fertige bleiben."
+    static func modelleStand(_ geladen: Double, _ gesamt: Double) -> String {
+        String(format: "%.2f von %.2f GB", geladen, gesamt)
+    }
+
+    static let probeText = "Wähle eine Stimme und hör sie dir an. Die erste Probe dauert einige "
+        + "Sekunden länger, weil das Modell lädt."
+    static let probeLaeuft = "Spricht …"
+
+    static let zustimmung = "Stimmwerk liest Claudes Antworten vor. Dafür trägt es sich in die "
+        + "Einstellungen von Claude Code ein. Deine anderen Einträge bleiben."
+    static let immerAn = "Jede Sitzung spricht von Anfang an"
+    static let immerAnHinweis = "Kostet rund 1 000 Tokens je Sitzung, auch in Sitzungen, die im "
+        + "Hintergrund arbeiten. Ohne das schaltet /sprechen den Modus je Sitzung ein."
+    static let ansageWarten = "Ansage, wenn Claude auf eine Freigabe wartet"
+    static let aenderungZeigen = "Änderung zeigen"
+    static let eintragen = "Eintragen"
+    static let andereInstallation = "Claude Code spricht schon über eine andere Installation von "
+        + "Stimmwerk, etwa einen Klon des Repos. Beide zugleich sprächen jede Antwort doppelt."
+    static let behalten = "Behalten"
+    static let umstellen = "Auf die App umstellen"
+    static let behaltenText = "Die App benutzt die eingetragene Installation für Probe, Stumm "
+        + "und Nochmal."
+    static let eingetragen = "Eingetragen."
+
+    static let fertigImmerAn = "Öffne Claude Code und stelle eine Frage. Die erste Antwort "
+        + "braucht einige Sekunden länger."
+    static let fertigSprechen = "Öffne Claude Code und schalte den Gesprächsmodus mit /sprechen "
+        + "ein. Die erste Antwort braucht einige Sekunden länger."
 }

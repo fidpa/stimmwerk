@@ -11,6 +11,7 @@ Usage:
 """
 
 import importlib.util
+import json
 import os
 import shutil
 import subprocess
@@ -121,12 +122,31 @@ class Nachbearbeitung(unittest.TestCase):
         self.assertLessEqual(np.max(np.abs(laut)), 10 ** (self.s.LIMIT_DB / 20) + 1e-6)
         self.assertAlmostEqual(float(laut[rate]), 0.1 * 10 ** (6 / 20), places=4)
 
-    def test_tempo_ohne_ffmpeg_bleibt_und_meldet_es(self):
+    def test_tempo_ohne_ffmpeg_ueber_wsola_und_meldet_es(self):
         import numpy as np
         ton = np.zeros(2400, dtype=np.float32)
         with unittest.mock.patch.dict(os.environ, {"PATH": ""}), \
+                unittest.mock.patch.object(self.s, "_tempo_gemeldet", False), \
                 self.assertLogs("sprechdienst", "WARNING"):
-            self.assertEqual(len(self.s.nachbearbeiten(ton, 1.2, 0.0)), len(ton))
+            self.assertEqual(len(self.s.nachbearbeiten(ton, 1.2, 0.0)), 2000)
+
+    def test_wsola_haelt_tonhoehe_und_pegel(self):
+        # Ein Sinus von 180 Hz bleibt 180 Hz und so laut wie vorher, die Länge folgt dem Tempo
+        import numpy as np
+        rate = self.s.qwen.SAMPLE_RATE
+        t = np.arange(3 * rate) / rate
+        ton = (0.5 * np.sin(2 * np.pi * 180 * t)).astype(np.float32)
+        for tempo in (0.8, 1.1, 1.2, 1.5):
+            schnell = self.s.wsola(ton, tempo)
+            self.assertEqual(len(schnell), round(len(ton) / tempo))
+            spektrum = np.abs(np.fft.rfft(schnell))
+            frequenz = np.fft.rfftfreq(len(schnell), 1 / rate)[np.argmax(spektrum)]
+            self.assertAlmostEqual(frequenz, 180, delta=1)
+            mitte = schnell[rate // 2:-rate // 2]
+            self.assertAlmostEqual(float(np.sqrt(np.mean(mitte ** 2))), 0.5 / np.sqrt(2),
+                                   delta=0.01)
+        self.assertIs(self.s.wsola(ton, 1.0), ton)
+        self.assertEqual(len(self.s.wsola(ton[:10], 1.2)), 8)  # kürzer als ein Rahmen
 
 
 @unittest.skipUnless(ABHAENGIG, "numpy und soundfile fehlen")
@@ -1022,6 +1042,20 @@ class Protokoll(unittest.TestCase):
         self.assertEqual(zweiter.laufen(), 0)
         self.assertTrue(self.s._erreichbar(self.pfad))
 
+    def test_zustandsdatei_fuer_die_app(self):
+        # Die Mac-App zeigt den Zustand am Symbol, ohne den Dienst im Takt zu fragen
+        datei = self.pfad.with_suffix(".zustand")
+        inhalt = json.loads(datei.read_text(encoding="utf-8"))
+        self.assertEqual(inhalt["pid"], os.getpid())
+        self.assertIn(inhalt["zustand"], ("lädt", "bereit"))
+        self.dienst.zustand, self.dienst.spricht = "bereit", True
+        self.dienst._zustand_melden()
+        self.assertEqual(json.loads(datei.read_text(encoding="utf-8"))["zustand"], "spricht")
+        self.assertEqual([p.name for p in Path(self.tmp).iterdir() if p.name.startswith(".")], [])
+        self.assertTrue(self.s.senden({"cmd": "beenden"})["ok"])
+        self.thread.join(timeout=5)
+        self.assertFalse(datei.exists())
+
     def test_beenden_raeumt_den_socket_weg(self):
         # Solange der Dienst läuft, hält er die Sperre
         self.assertFalse(self.s.ende_abwarten(self.pfad, frist=0.3))
@@ -1071,6 +1105,16 @@ class Bundle(unittest.TestCase):
                 self.assertLogs("sprechdienst", "WARNING"):
             self.assertIsNone(self.dienst._atem_laden())
         self.assertEqual(self.dienst.atem, "fehlt")
+
+    def test_ohne_modell_bleibt_der_atem_ungeprueft(self):
+        # atem.py lädt erst nach dem Modell; „fehlt“ behauptete etwas, das keiner geprüft hat
+        tmp = tempfile.mkdtemp(prefix="ohnemodell")
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        self.dienst.pfad = Path(tmp) / "s.sock"  # Zustandsdatei dorthin, nicht nach /tmp
+        with unittest.mock.patch.dict(sys.modules, {"mlx_audio.tts.audio_player": None}), \
+                self.assertLogs("sprechdienst", "ERROR"):
+            self.dienst._sprecher()
+        self.assertEqual((self.dienst.zustand, self.dienst.atem), ("fehler", "ungeprüft"))
 
     def test_im_klon_kein_neustart_wegen_des_kerns(self):
         # Ohne VERSION (Klon) bleibt version leer, und der Dienst endet nie deswegen

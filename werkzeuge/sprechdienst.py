@@ -29,7 +29,7 @@ Aufbau:
       die Ausgabe abgehackt. Erzeugung, Kontrolle je Stück und Stimmklon kommen aus
       qwen.py, damit es nur einen Qwen-Weg gibt.
     - Tempo wie in vorlesen.sh über ffmpeg atempo (Tonhöhe bleibt gleich); ohne ffmpeg
-      bleibt es bei Tempo 1. Atem wie dort über atem.py abgesenkt; --mit-atem lässt ihn
+      rechnet es wsola in numpy. Atem wie dort über atem.py abgesenkt; --mit-atem lässt ihn
       unverändert. Fehlt atem.py oder sein Modell (etwa ohne PyTorch im Bundle der App),
       spricht der Dienst mit Atem, und der Status meldet "atem": "fehlt" oder "fehler".
     - --lauter DB hebt die Stimme an, etwa gegen Musik im Hintergrund; ein Limiter in numpy
@@ -62,7 +62,11 @@ Protokoll: eine JSON-Zeile je Verbindung, eine JSON-Zeile als Antwort.
     {"cmd": "stopp", "quelle": "", "sonst_aktuell": false} | {"cmd": "status"} | {"cmd": "beenden"}
     Die Antwort auf status nennt zustand, fehler, ladezeit_s, spricht, warteschlange,
     letzter_auftrag, dazu version (VERSION im Bundle, im Klon leer), kern (Pfad dieser Datei)
-    und atem ("lädt", "an", "fehlt", "fehler").
+    und atem ("lädt", "an", "fehlt", "fehler"; "ungeprüft", wenn schon das Modell nicht lud).
+    Neben dem Socket liegt, solange der Dienst läuft, sprechdienst.zustand mit einer JSON-Zeile
+    {"zustand": "lädt" | "bereit" | "spricht" | "fehler", "pid": ..., "version": ..., "kern": ...},
+    ersetzt bei jedem Wechsel und beim Ende gelöscht. Die Mac-App beobachtet sie; nach einem
+    Absturz bleibt sie liegen, die pid zeigt dann auf keinen Prozess mehr.
     Ein stopp mit quelle bricht nur die Aufträge mit derselben quelle ab, ohne quelle alle.
     Mit sonst_aktuell trifft er, wenn die quelle nichts hat, den Auftrag einer anderen, den
     der Dienst gerade selbst abspielt. Die Antwort nennt in "getroffen", was er traf: eigene,
@@ -121,6 +125,8 @@ MAX_LAUTER = 15.0
 LIMIT_DB = -1.5  # Obergrenze des Limiters, Abstand zu 0 dBFS fuer Spitzen zwischen den Samples
 LIMIT_VORAUS = 0.005  # Sekunden, die der Limiter vor einer Spitze absenkt (attack von alimiter)
 LIMIT_RUECKGANG = 120.0  # dB je Sekunde, um die die Absenkung danach zurückgeht
+WSOLA_RAHMEN = 0.04  # Sekunden je Rahmen von wsola, rund zwei Perioden einer tiefen Stimme
+WSOLA_SUCHE = 0.01  # Sekunden, um die wsola einen Rahmen verschieben darf
 LIEFERN_TIMEOUT = 120.0  # Sekunden, die sendall bei --liefern auf einen lesenden Aufrufer wartet
 # --datei: fester Ordner, damit ein Aufruf als Ausnahme einer Sandbox nirgendwo sonst schreibt
 DATEI_ORDNER = Path.home() / "Library" / "Caches" / "stimmwerk" / "dateien"
@@ -318,10 +324,45 @@ def anheben(audio: np.ndarray, db: float) -> np.ndarray:
     return (x * (10 ** (-mittel / 20))).astype(np.float32)
 
 
+def wsola(audio: np.ndarray, tempo: float) -> np.ndarray:
+    """Tempo ändern, ohne die Tonhöhe zu ändern: WSOLA (Waveform Similarity Overlap-Add) in
+    numpy, für die Mac-App ohne ffmpeg.
+
+    Rahmen von WSOLA_RAHMEN Sekunden mit Hann-Fenster werden im Abstand eines halben Rahmens
+    hingelegt und im Abstand tempo mal so weit aus dem Original genommen. Jeden Rahmen darf
+    WSOLA_SUCHE Sekunden um seine Stelle verschoben werden, dorthin, wo er der natürlichen
+    Fortsetzung des vorigen am ähnlichsten ist (Kreuzkorrelation); das hält die Perioden der
+    Stimme in Phase und vermeidet das Schnarren einfachen Überlappens."""
+    if abs(tempo - 1.0) < 0.01 or len(audio) == 0:
+        return audio
+    rahmen = int(WSOLA_RAHMEN * qwen.SAMPLE_RATE)
+    rahmen += rahmen % 2
+    halb = rahmen // 2
+    suche = int(WSOLA_SUCHE * qwen.SAMPLE_RATE)
+    x = np.nan_to_num(audio.astype(np.float32))
+    # Ränder auffüllen, damit Suche und letzter Rahmen nie über das Ende hinausgreifen
+    x = np.pad(x, (suche, rahmen + 2 * suche + int(tempo * halb) + halb + 1))
+    fenster = np.hanning(rahmen + 1)[:-1].astype(np.float32)  # periodisch: Summe bei halb = 1
+    laenge = round(len(audio) / tempo)
+    anzahl = laenge // halb + 2
+    y = np.zeros(anzahl * halb + rahmen, dtype=np.float32)
+    versatz = vorige = 0
+    for k in range(anzahl):
+        stelle = suche + round(k * halb * tempo)
+        if k:
+            # Natürliche Fortsetzung des vorigen Rahmens, wie er gelegt wurde
+            vorbild = x[vorige + halb:vorige + halb + rahmen]
+            bereich = x[stelle - suche:stelle + suche + rahmen]
+            versatz = int(np.argmax(np.correlate(bereich, vorbild, "valid"))) - suche
+        vorige = stelle + versatz
+        y[k * halb:k * halb + rahmen] += x[vorige:vorige + rahmen] * fenster
+    return y[:laenge]
+
+
 def nachbearbeiten(audio: np.ndarray, tempo: float, db: float) -> np.ndarray:
     """Tempo per ffmpeg atempo (wie vorlesen.sh), danach Verstärkung um DB mit Limiter
-    (anheben). Ohne ffmpeg bleibt das Tempo, wie erzeugt; das steht einmal je Dienst im
-    Protokoll, nicht bei jedem Satz."""
+    (anheben). Ohne ffmpeg rechnet wsola das Tempo; das steht einmal je Dienst im Protokoll,
+    nicht bei jedem Satz."""
     global _tempo_gemeldet
     kette = filterkette(tempo)
     if kette:
@@ -333,8 +374,9 @@ def nachbearbeiten(audio: np.ndarray, tempo: float, db: float) -> np.ndarray:
             audio = np.frombuffer(out.stdout, dtype=np.float32)
         except (OSError, subprocess.CalledProcessError) as e:
             if not _tempo_gemeldet:
-                log.warning("Tempo nicht anwendbar (%s), spreche mit Tempo 1", e)
+                log.warning("Tempo ohne ffmpeg (%s), über WSOLA", e)
                 _tempo_gemeldet = True
+            audio = wsola(audio, tempo)
     return anheben(audio, db)
 
 
@@ -413,7 +455,7 @@ class Dienst:
         self._player_sperre = threading.Lock()
         # Stand des Kerns beim Start; ändert er sich (die App wurde ersetzt), endet der Dienst
         self.version = kern_version()
-        self.atem = "lädt"  # "an", "fehlt" oder nach einem Fehler "fehler"
+        self.atem = "lädt"  # "an", "fehlt", nach einem Fehler "fehler", ohne Modell "ungeprüft"
         self.attenuate = None  # aus atem.py, gesetzt nach dem Laden des Modells
 
     # Netz
@@ -449,6 +491,7 @@ class Dienst:
                 signal.signal(signal.SIGTERM, lambda *_: self.ende.set())
             log.info("Dienst lauscht auf %s, endet nach %g s ohne Auftrag", self.pfad,
                      self.leerlauf)
+            self._zustand_melden()
 
             threading.Thread(target=self._sprecher, daemon=True).start()
             while not self.ende.is_set():
@@ -468,12 +511,33 @@ class Dienst:
             if server is not None:
                 server.close()
             self.pfad.unlink(missing_ok=True)
+            self.zustand_datei().unlink(missing_ok=True)
             if self.player is not None:
                 self.player.flush()
             # Erst nach dem Entfernen des Sockets: Solange die Sperre gilt, startet kein
             # zweiter Dienst, der den Socket noch vorfaende
             self._sperre.close()
         return 0
+
+    def zustand_datei(self) -> Path:
+        """Datei neben dem Socket mit dem Zustand als JSON-Zeile, für die Mac-App: Sie beobachtet
+        den Ordner und zeigt den Zustand am Symbol, ohne den Dienst im Takt zu fragen."""
+        return self.pfad.with_suffix(".zustand")
+
+    def _zustand_melden(self) -> None:
+        """Zustand in die Datei schreiben, atomar über eine Zwischendatei; ohne Folgen, wenn
+        das scheitert (der Status über den Socket bleibt die Quelle)."""
+        zustand = "spricht" if self.spricht and self.zustand == "bereit" else self.zustand
+        ziel = self.zustand_datei()
+        neu = ziel.with_name(f".{ziel.name}.{os.getpid()}")
+        try:
+            neu.write_text(json.dumps({"zustand": zustand, "pid": os.getpid(),
+                                       "version": self.version, "kern": str(SCRIPT)},
+                                      ensure_ascii=False) + "\n", encoding="utf-8")
+            os.replace(neu, ziel)
+        except OSError as e:
+            log.warning("Zustandsdatei nicht geschrieben: %s", e)
+            neu.unlink(missing_ok=True)
 
     def _leerlauf_vorbei(self) -> bool:
         return (not self.spricht and self.auftraege.empty()
@@ -674,14 +738,17 @@ class Dienst:
             model = load_model(qwen.MODEL)
         except Exception as e:  # jeder Ladefehler soll beim Aufrufer ankommen
             self.zustand, self.fehler = "fehler", f"Modell nicht ladbar: {e}"
-            self.atem = "fehlt"
+            # atem.py lädt erst nach dem Modell; ob es da ist, weiß der Dienst hier nicht
+            self.atem = "ungeprüft"
             log.error("%s", self.fehler)
+            self._zustand_melden()
             self._stoppen()
             return
         self.attenuate = self._atem_laden()
         self.ladezeit = time.monotonic() - start
         self.player = AudioPlayer(sample_rate=qwen.SAMPLE_RATE)
         self.zustand = "bereit"
+        self._zustand_melden()
         log.info("Modell geladen in %.1f s", self.ladezeit)
 
         refs: dict[str, tuple] = {}
@@ -693,6 +760,7 @@ class Dienst:
             if not self._uebernehmen(auftrag):
                 continue
             self.spricht = True
+            self._zustand_melden()
             try:
                 if auftrag.stimme not in refs:
                     refs[auftrag.stimme] = (
@@ -720,6 +788,7 @@ class Dienst:
                 self.spricht = False
                 self.aktiv = time.monotonic()
                 auftrag.fertig.set()
+                self._zustand_melden()
 
     def _atem_laden(self):
         """attenuate aus atem.py, oder None, wenn die Erkennung fehlt (etwa ohne PyTorch im Bundle

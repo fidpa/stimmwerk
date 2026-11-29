@@ -78,3 +78,35 @@ Paketdaten der getesteten Versionen (24.10.2026, sounddevice 26.11.2026).
 
 `ffmpeg` (LGPL oder GPL, je nach Build), `pandoc` (GPL-2.0 oder neuer), optional
 `tesseract` (Apache 2.0). Stimmwerk ruft sie als eigene Programme auf.
+
+## In der Mac-App enthalten
+
+Das DMG der Mac-App (`app/`) gibt weiter, was oben nur geholt wird: ein eigenes Python und die
+Pakete aus `app/pakete.lock`, ohne PyTorch, torchaudio, librosa und PyMuPDF. Die
+Lizenzdateien aller Pakete legt `app/bauen.sh` in `Stimmwerk.app/Contents/Resources/Lizenzen/`
+ab. Die Modelle lädt auch die App erst beim ersten Start. Der Quelltext der App ist der Tag
+der jeweiligen Release, samt `app/bauen.sh`, `app/signieren.sh` und `app/pakete.lock`.
+
+| Bestandteil | Lizenz |
+|-------------|--------|
+| Python 3.12 ([python-build-standalone](https://github.com/astral-sh/python-build-standalone)), samt den Bibliotheken des Builds (unter anderem OpenSSL, SQLite, libffi, zlib, xz, bzip2, mpdecimal) | PSF-2.0; die Bibliotheken unter ihren eigenen freien Lizenzen, aufgeführt im Python-Ordner des Bundles |
+| MLX, mlx-metal, mlx-audio, miniaudio, sounddevice mit PortAudio, cffi, pydantic, PyYAML, rich, typer, anyio, h11, filelock, truststore, markdown-it-py, mdurl, annotated-types, annotated-doc, typing-inspection | MIT (cffi MIT-0) |
+| transformers, tokenizers, safetensors, huggingface-hub, hf-xet, sentencepiece, packaging | Apache 2.0 (packaging wahlweise BSD-2-Clause) |
+| NumPy, SciPy, soundfile, click, fsspec, idna, pycparser, httpx2, httpcore2, Pygments | BSD (NumPy mit Teilen unter 0BSD, MIT, Zlib und CC0) |
+| regex | Apache 2.0 und CNRI-Python |
+| tqdm | MPL-2.0 und MIT |
+| typing_extensions | PSF-2.0 |
+| shellingham | ISC |
+| libsndfile 1.2.2 mit LAME und mpg123 (in soundfile, für WAV und MP3) | LGPL-2.1 oder neuer |
+| libgfortran und libgcc_s (in SciPy) | GPL-3.0 mit GCC Runtime Library Exception |
+| libquadmath (in SciPy) | LGPL-2.1 oder neuer |
+
+**LGPL-Bibliotheken:** Sie liegen als eigene, dynamisch geladene Dateien im Bundle
+(`site-packages/_soundfile_data/libsndfile_arm64.dylib`, `site-packages/scipy/.dylibs/libquadmath.0.dylib`) und lassen
+sich gegen eine eigene Fassung tauschen; danach muss das Bundle neu signiert werden, sonst
+startet macOS es nicht. Quelltext: [libsndfile 1.2.2](https://github.com/libsndfile/libsndfile/releases/tag/1.2.2),
+gebaut mit LAME und mpg123 über [libsndfile-binaries](https://github.com/bastibe/libsndfile-binaries);
+libquadmath gehört zu [GCC](https://gcc.gnu.org/). Auf Anfrage über die Issues dieses Repos
+nennen wir die genauen Quellstände.
+
+Die Paketliste stammt aus dem Bundle selbst (`importlib.metadata`, 29.11.2026).

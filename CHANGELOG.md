@@ -6,6 +6,52 @@ dokumentiert.
 Das Format orientiert sich an [Keep a Changelog](https://keepachangelog.com/de/1.1.0/),
 und dieses Projekt folgt [Semantic Versioning](https://semver.org/lang/de/).
 
+## [0.22.0] - 2026-11-29: Mac-App für die Menüleiste
+
+### Hinzugefügt
+
+- **Mac-App für den Gesprächsmodus.** Stimmwerk.app bringt ein eigenes Python mit, braucht
+  weder Homebrew noch ffmpeg und liegt als signiertes, notarisiertes DMG an der Release und als
+  Cask im Tap `fidpa/stimmwerk` (`brew trust --tap fidpa/stimmwerk`, dann
+  `brew install --cask stimmwerk`). Ein Fenster führt durch die Einrichtung: Mac prüfen, Modelle
+  laden (rund 3 GB, mit Fortschritt), Hörprobe mit Wahl der Stimme, Gesprächsmodus nach einer
+  Rückfrage eintragen. Das Menü hat Stumm, Stopp, Nochmal, Stimme, Probe, Prüfen, Entfernen,
+  Dienst beenden, Start bei der Anmeldung und eine Suche nach Updates auf Klick. Das Symbol, vier
+  Orgelpfeifen, zeigt den Zustand des Dienstes. Zeigen die Hooks auf einen Klon, benutzt die App
+  dessen Kern. Aus dem DMG oder einem Übergangsordner von macOS richtet sie nichts ein. Nur Apple
+  Silicon, ab macOS 15; geprüft in virtuellen Maschinen mit macOS 15.8 und 26.7, auf einem M1
+  noch ungeprüft.
+- **Tempo ohne ffmpeg.** Fehlt ffmpeg, rechnet der Sprechdienst das Tempo selbst (WSOLA in numpy,
+  die Tonhöhe bleibt). In einem blinden Hörvergleich bei Tempo 1,1 klang es in drei von drei
+  Paaren wie ffmpeg atempo.
+- **Zustandsdatei des Dienstes.** Neben dem Socket liegt `sprechdienst.zustand` mit Zustand
+  (lädt, bereit, spricht, Fehler) und Prozess, ersetzt bei jedem Wechsel; die App beobachtet sie.
+- **Zeitmarken für Hörbücher.** `./vorlesen.sh -z text.json text.txt` schreibt neben der MP3 je
+  Stück Text, Beginn und Ende in Sekunden, dazu Stimme, Tempo, Dauer und eine Prüfsumme des Texts
+  (`werkzeuge/zeiten.py`).
+- **`pruefen` meldet voicemill daneben.** Sind die Hooks von Stimmwerk und voicemill zugleich
+  eingetragen, spräche jede Antwort zweimal; das ist jetzt ein Fehler.
+- **`SPRECHEN_VORSTART=0`** schaltet den Vorstart des Dienstes aus Prompt- und SessionStart-Hook
+  ab.
+
+### Geändert
+
+- **Release als Kette.** Der Tag legt die Release als Entwurf an, `app.yml` baut, signiert und
+  notarisiert das DMG und hängt es an, erst dann wird veröffentlicht; danach setzt die CI Version
+  und Prüfsumme im Tap und installiert die App von dort. Eine Release wird so erst nach dem DMG
+  öffentlich. Bei Pull Requests baut `app.yml` ohne Signatur.
+- **Atem nach einem Ladefehler „ungeprüft“** statt „fehlt“: Lädt schon das Modell nicht, hat der
+  Dienst `atem.py` nie versucht.
+- **`modelle.py`:** Die Meldung nach einem Abbruch sagt, dass fertige Dateien übernommen werden;
+  `/dev/null` für die Fortschrittsleisten wird nach dem Download geschlossen.
+
+### Behoben
+
+- **Tests starteten echte Dienste.** Seit v0.21.0 lösten die Tests des Hook-Skripts auf einem
+  Mac mit `.venv` den Vorstart aus und starteten den Dienst samt Modell mit dem Temp-HOME des
+  Tests. Die Tests schalten den Vorstart jetzt ab.
+- **Leeres `SPRECHDIENST_SOCKET`** gilt im Dienst wie im Hook-Skript als Vorgabe, nicht als Pfad.
+
 ## [0.21.0] - 2026-11-29: Gesprächsmodus mit einem Befehl einrichten
 
 ### Hinzugefügt
@@ -591,6 +637,7 @@ und dieses Projekt folgt [Semantic Versioning](https://semver.org/lang/de/).
 - **Test der Hörfassung** mit einem selbst erzeugten Test-PDF und erwarteter Ausgabe von
   `hoerfassung.py` und `pruefen.py`, als eigener Job in der CI
 
+[0.22.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.22.0
 [0.21.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.21.0
 [0.20.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.20.0
 [0.19.1]: https://github.com/fidpa/stimmwerk/releases/tag/v0.19.1

@@ -79,6 +79,18 @@ Den Ordner ablegen, wohin du willst. Dann Claude Code öffnen, egal in welchem O
 
 Claude prüft deinen Mac, richtet alles ein, fragt nach deinen Texten und macht zuerst eine Hörprobe. Erst wenn sie dir gefällt, wird der ganze Text vertont.
 
+### Mac-App für den Gesprächsmodus
+
+Wer nur will, dass Claude Code seine Antworten vorliest, braucht den Klon nicht. Die App für die Menüleiste bringt ein eigenes Python mit, braucht weder Homebrew noch ffmpeg, lädt die Modelle beim ersten Start und trägt die Hooks in Claude Code nach einer Rückfrage ein. Im Menü stehen Stumm, Stopp, Nochmal, Stimme und Probe. Hörbücher macht weiter der Klon.
+
+```bash
+brew tap fidpa/stimmwerk
+brew trust --tap fidpa/stimmwerk               # Homebrew ab 7 lädt fremde Taps erst danach
+brew install --cask stimmwerk
+```
+
+Ohne Homebrew: das DMG der [neuesten Release](https://github.com/fidpa/stimmwerk/releases/latest) laden und die App in den Ordner Programme ziehen; aus dem DMG heraus richtet sie nichts ein. Voraussetzungen: Apple Silicon, macOS 15 oder neuer, rund 3 GB für die Modelle. Liegen Klon und App auf einem Mac, nutzt die App den Kern, auf den die Hooks zeigen. Einzelheiten stehen in [app/README.md](app/README.md).
+
 ## Verwendung
 
 ```bash
@@ -88,6 +100,7 @@ Claude prüft deinen Mac, richtet alles ein, fragt nach deinen Texten und macht 
 ./vorlesen.sh --mit-atem text.txt                # Atemgeräusche nicht absenken
 ./vorlesen.sh -o hoerbuch.mp3 text.txt           # eigener Name (nur bei einer Datei)
 ./vorlesen.sh kapitel*.txt                       # mehrere Dateien, je eine MP3
+./vorlesen.sh -z text.json text.txt              # dazu Zeitmarken je Stück
 ./vorlesen.sh -l                                 # vorhandene Stimmen
 .venv/bin/python werkzeuge/pruefen.py text.txt   # Problemstellen und Dauer vorab
 ```
@@ -106,6 +119,8 @@ Lange Texte am besten über Nacht laufen lassen. `caffeinate -i ./vorlesen.sh la
 
 **Abbruch und Fortsetzen:** Jedes fertige Stück liegt sofort in einem Ordner neben der MP3, etwa `text.stuecke/` für `text.mp3`. Bricht der Lauf ab (Ctrl-C, Absturz, leerer Akku), setzt derselbe Aufruf beim ersten fehlenden Stück fort. Wer dazwischen die Stimme oder `--mit-atem` ändert, bekommt alle Stücke neu, damit sich keine zwei Stimmen mischen. Ist die MP3 fertig, löscht `vorlesen.sh` den Ordner. Bis dahin braucht er rund 170 MB je Stunde Audio.
 
+**Zeitmarken:** `./vorlesen.sh -z text.json text.txt` schreibt neben der MP3 für jedes Stück den Text und die Sekunden, in denen es zu hören ist, dazu Stimme, Tempo, Gesamtdauer und eine Prüfsumme des Eingabetexts. Die Werte sind gezählte Samples, keine Erkennung. Bei Tempo 1,0 sind sie exakt, sonst durch das Tempo geteilt; in einer Probe vom 29.11.2026 wich die Gesamtdauer bei 1,0 und 1,2 um 0,02 Sekunden von der MP3 ab. Geschrieben wird die Datei erst nach der fertigen MP3. Daraus lassen sich Videos mit dem gerade gesprochenen Text im Bild bauen.
+
 ### Befehlsübersicht
 
 Ausgabe von `./vorlesen.sh -h`:
@@ -114,12 +129,14 @@ Ausgabe von `./vorlesen.sh -h`:
 vorlesen.sh - Text zu Hörbuch (MP3) mit Qwen3-TTS
 
 Verwendung:
-  ./vorlesen.sh [-v STIMME] [-t TEMPO] [-o AUSGABE.mp3] [--mit-atem] DATEI [DATEI ...]
+  ./vorlesen.sh [-v STIMME] [-t TEMPO] [-o AUSGABE.mp3] [-z ZEITEN.json] [--mit-atem] DATEI [DATEI ...]
 
 Optionen:
   -v, --stimme NAME   Stimme aus stimmen/ (Standard: erzaehler; -l zeigt alle)
   -t, --tempo FAKTOR  Sprechtempo, 0.5 bis 2.0 (Standard: 1.20, rund 150 Wörter pro Minute)
   -o, --ausgabe DATEI Ausgabepfad (nur bei genau einer Eingabedatei)
+  -z, --zeiten DATEI  Beginn und Ende jedes gesprochenen Stücks als JSON, in Sekunden
+                      der MP3 (nur bei genau einer Eingabedatei)
       --mit-atem      Atemgeräusche nicht absenken
   -l, --liste         vorhandene Stimmen zeigen
   -h, --hilfe         diese Hilfe
@@ -142,7 +159,7 @@ echo "Text" | ./sprechen.sh -v dozent -t 1.1       # Text von stdin, andere Stim
 ./sprechen.sh --beenden
 ```
 
-Der erste Aufruf startet im Hintergrund einen Dienst (`werkzeuge/sprechdienst.py`), der das Modell geladen hält und über einen Unix-Socket Aufträge annimmt. Er teilt den Text in Sätze und erzeugt den nächsten, während der vorige klingt. Nach 20 Minuten ohne Auftrag beendet er sich und gibt den Speicher frei; `SPRECHDIENST_LEERLAUF` (Sekunden, in der Umgebung oder in `~/.config/stimmwerk/sprechen.conf`) setzt eine andere Zeit. Stimmen, Tempo und Atem-Absenkung sind dieselben wie bei `vorlesen.sh`, ebenso die Prüfung je Stück; ein Stück, das zweimal misslingt, wird übersprungen statt den Auftrag abzubrechen. Für das Tempo braucht der Dienst ffmpeg, ohne es spricht er mit Tempo 1,0. Fehlt die Atemerkennung, etwa ohne PyTorch, spricht er mit Atem; `--status` nennt dann `"atem": "fehlt"`, dazu `version` und `kern`, den Ort des Dienstes. Das Protokoll des Dienstes steht in `~/Library/Logs/stimmwerk/sprechdienst.log`.
+Der erste Aufruf startet im Hintergrund einen Dienst (`werkzeuge/sprechdienst.py`), der das Modell geladen hält und über einen Unix-Socket Aufträge annimmt. Er teilt den Text in Sätze und erzeugt den nächsten, während der vorige klingt. Nach 20 Minuten ohne Auftrag beendet er sich und gibt den Speicher frei; `SPRECHDIENST_LEERLAUF` (Sekunden, in der Umgebung oder in `~/.config/stimmwerk/sprechen.conf`) setzt eine andere Zeit. Stimmen, Tempo und Atem-Absenkung sind dieselben wie bei `vorlesen.sh`, ebenso die Prüfung je Stück; ein Stück, das zweimal misslingt, wird übersprungen statt den Auftrag abzubrechen. Das Tempo rechnet ffmpeg (atempo) wie bei `vorlesen.sh`; ohne ffmpeg, etwa in der Mac-App ohne Homebrew, rechnet es der Dienst selbst (WSOLA in numpy). Fehlt die Atemerkennung, etwa ohne PyTorch, spricht er mit Atem; `--status` nennt dann `"atem": "fehlt"`, dazu `version` und `kern`, den Ort des Dienstes. Das Protokoll des Dienstes steht in `~/Library/Logs/stimmwerk/sprechdienst.log`.
 
 **Lautstärke:** Die Stimmen liegen bei rund −21 LUFS (Lautheit nach EBU R 128), Musik bei Streamingdiensten bei rund −14 LUFS. Neben Musik geht die Stimme deshalb unter. `--lauter DB` hebt sie um 0 bis 15 dB an, ein Limiter hält die Spitzen bei −1,5 dBFS. Beides rechnet der Dienst selbst, ohne ffmpeg. Mit `--lauter 8` lag `marketing.wav` bei −14,0 LUFS und einer Spitze von −1,3 dBTP (gemessen am 29.11.2026 mit `ffmpeg -af ebur128`). Ohne die Option bleibt der Pegel wie erzeugt. Eine Kurzform gibt es nicht, weil `-l` bei `vorlesen.sh` die Stimmen auflistet.
 
@@ -217,11 +234,12 @@ werkzeuge/qwen.py           Vertonung in Stücken, mit Prüfung und zweitem Vers
 werkzeuge/sprechdienst.py   Dienst mit geladenem Modell: Satz für Satz in den Lautsprecher
 werkzeuge/modelle.py        Sprachmodelle vorab prüfen und laden, mit Fortschritt
 werkzeuge/atem.py           Atemzüge erkennen und absenken; auch einzeln für fertige Dateien
+werkzeuge/zeiten.py         Zeitmarken je Stück in Sekunden der MP3 (vorlesen.sh -z)
 werkzeuge/hoerfassung.py    PDF oder Text -> vorlesbarer Text
 werkzeuge/pdf_zu_text.py    Fließtext aus PDF (PyMuPDF, für Scans Tesseract)
 werkzeuge/pruefen.py        Problemstellen finden, Länge und Rechenzeit schätzen
 integrationen/claude-code/  Gesprächsmodus für Claude Code: Hook-Skript, /sprechen, Anleitung
-app/                        Mac-App für die Menüleiste, noch nicht veröffentlicht: Bau, Signatur, Hülle in Swift
+app/                        Mac-App für die Menüleiste: Bau, Signatur, Hülle in Swift
 tests/                      Test-PDF und erwartete Hörfassung; Sprechdienst, Hook-Skript und modelle.py ohne Modell
 ```
 
@@ -231,9 +249,11 @@ Geprüft wurde mit vier längeren Sachtexten (Skripte mit Fußnoten, Tabellen un
 
 Eine Spracherkennung schreibt aber oft die richtige Schreibweise zurück, auch wenn ein Wort nur ungefähr richtig klingt. Ein falsch betontes Wort findet nur, wer zuhört.
 
+Die Mac-App wurde am 29.11.2026 in zwei virtuellen Maschinen (Parallels) mit macOS 15.8 und 26.7 geprüft, die zweite ohne Homebrew und zunächst ohne Command Line Tools: Download der Modelle über die App, Einrichtung im Fenster, eine echte Sitzung von Claude Code, die über die App sprach, das notarisierte DMG mit dem Quarantäne-Attribut eines Downloads. Die virtuelle Grafik ist deutlich langsamer als ein echter Mac (rund 0,5 Sekunden Audio je Sekunde Rechenzeit statt 2,6); auf einem M1 mit macOS 15 ist die App noch ungeprüft.
+
 Auf einem MacBook Pro M1 mit macOS 15 liefen außerdem die Einrichtung ohne uv (mit Python 3.12 aus Homebrew), eine Hörprobe und ein Text mit 5 100 Wörtern, der nach der Hälfte abgebrochen und fortgesetzt wurde. Nicht ausprobiert sind Macs mit M2 und M3, echte Scans und erzählende Texte wie Romane.
 
-Die Hörfassung prüft zusätzlich ein automatischer Test bei jeder Änderung. Ein selbst erzeugtes Test-PDF läuft durch `hoerfassung.py` und `pruefen.py`. Beide Ausgaben müssen Zeichen für Zeichen den Dateien in `tests/erwartet/` entsprechen. Die Vertonung prüft der Test nicht, weil sie nur auf Apple Silicon läuft.
+Die Hörfassung prüft zusätzlich ein automatischer Test bei jeder Änderung. Ein selbst erzeugtes Test-PDF läuft durch `hoerfassung.py` und `pruefen.py`. Beide Ausgaben müssen Zeichen für Zeichen den Dateien in `tests/erwartet/` entsprechen. Die Vertonung prüft der Test nicht, weil sie nur auf Apple Silicon läuft. Die Zeitmarken prüft er trotzdem an einem echten Lauf von `qwen.py`: Liegen alle Stücke schon fertig im Stückordner, lädt `qwen.py` kein Modell, und der Test vergleicht jede Marke samt Pausen.
 
 Für den Sprechdienst prüfen die Tests alles außer der Sprache selbst: wie der Text in Stücke zerfällt, wie der Dienst über den Socket antwortet und falsche Anfragen abweist, dass ein Stopp nur die eigene Quelle trifft und dass das Hook-Skript für Claude Code nie mit einem Fehlercode endet, der eine Eingabe sperren würde. Sie laufen ohne Modell und bis auf einen, der mlx-audio braucht, auch in der CI. Gesprochen hat der Dienst bisher nur auf dem Mac mini M4 Pro; auf dem MacBook Pro M1 ist er nicht ausprobiert.
 

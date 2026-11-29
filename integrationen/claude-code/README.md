@@ -294,7 +294,8 @@ Ohne längeren Leerlauf hilft der **Vorstart**: Ist eine Sitzung im Modus an ode
 SessionStart- und der Prompt-Hook den Dienst, wenn er auf diesem Mac aus ist
 (`./sprechen.sh --vorstart`, kehrt sofort zurück). Das Modell lädt dann, während Claude schreibt,
 statt erst mit der Antwort. Ohne Auftrag endet der Dienst wie sonst nach dem Leerlauf. Im
-Fernbetrieb und auf einem stummen Gerät startet der Hook nichts vor.
+Fernbetrieb und auf einem stummen Gerät startet der Hook nichts vor; `SPRECHEN_VORSTART=0` in der
+Umgebung schaltet den Vorstart ganz ab.
 
 **Lautstärke:** Die Stimmen liegen bei rund −21 LUFS, Musik bei Streamingdiensten bei rund
 −14 LUFS. Mit 8 dB lag `marketing.wav` bei −14,0 LUFS (gemessen am 26.11.2026). Geht die Stimme
@@ -501,7 +502,7 @@ unter `env`, darüber die vor dem Befehl des Stop-Hooks. Je Zeile meldet er:
 
 | Bereich | Inhalt |
 |---|---|
-| `Hooks` | welche Ereignisse dieses Skript aufrufen, Stop und UserPromptSubmit sind Pflicht; dazu Variablen, die zwischen den Hooks abweichen (siehe unten), Hooks, deren Python oder Skript es nicht gibt, und mehrere eingetragene Installationen (dann spräche jede Antwort doppelt) |
+| `Hooks` | welche Ereignisse dieses Skript aufrufen, Stop und UserPromptSubmit sind Pflicht; dazu Variablen, die zwischen den Hooks abweichen (siehe unten), Hooks, deren Python oder Skript es nicht gibt, mehrere eingetragene Installationen, doppelte Einträge und Hooks von voicemill daneben (dann spräche jede Antwort doppelt) |
 | `Variable` | die Einstellungen, mit denen der Stop-Hook läuft |
 | `Version` | Stand dieses Klons (`git describe`), in der Mac-App aus der Datei `VERSION` |
 | `Rechnen` | mit `SPRECHEN_ENTFERNT`: ob ssh antwortet, Stand des Klons dort und Zustand des Dienstes; sonst der Dienst hier. `aus` ist kein Fehler, der erste Auftrag startet ihn |

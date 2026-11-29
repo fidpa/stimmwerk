@@ -1,0 +1,366 @@
+// Einrichtung.swift - Fenster „Stimmwerk einrichten“ in fünf Schritten
+//
+// Mac prüfen, Modelle laden, Hörprobe, Gesprächsmodus eintragen, fertig (Plan, Abschnitt 9).
+// Was geprüft und geschrieben wird, entscheidet der Kern im Bundle: modelle.py pruefen und
+// laden, claude_sprechen.py einstellen und eintragen, je mit --json. Das Fenster zeigt nur an.
+import AppKit
+import SwiftUI
+
+final class EinrichtungsModell: ObservableObject {
+    let kern = Kern.bundle
+    /// Nach dem Eintragen oder Behalten: Das Menü bestimmt den Kern neu
+    var erledigt: (() -> Void)?
+
+    @Published var schritt = 0
+
+    // Mac prüfen
+    @Published var ortGut = true
+    @Published var freiGB = 0.0
+    @Published var platzGut = true
+    @Published var claudeDa = true
+
+    // Modelle
+    @Published var modelleDa: Bool?
+    @Published var laedt = false
+    @Published var geladen = 0.0
+    @Published var gesamt = 0.0
+    @Published var modellFehler = ""
+    private var ladeProzess: Process?
+
+    // Hörprobe
+    @Published var stimme = Kennung.standardStimme
+    @Published var probeLaeuft = false
+    var stimmen: [String] { kern.stimmen }
+
+    // Gesprächsmodus
+    @Published var immerAn = true
+    @Published var ansageWarten = false
+    @Published var plan: [String] = []
+    @Published var planUmstellen: [String] = []
+    @Published var konflikt = false
+    @Published var meldung = ""
+    @Published var arbeitet = false
+    @Published var behalten = false
+    private var pruefwert = ""
+    private var pruefwertUmstellen = ""
+
+    func macPruefen() {
+        let pfad = Bundle.main.bundlePath
+        ortGut = !pfad.contains("/AppTranslocation/") && !pfad.hasPrefix("/Volumes/")
+        let werte = try? FileManager.default.homeDirectoryForCurrentUser.resourceValues(
+            forKeys: [.volumeAvailableCapacityForImportantUsageKey])
+        let frei = werte?.volumeAvailableCapacityForImportantUsage ?? 0
+        freiGB = Double(frei) / 1e9
+        claudeDa = FileManager.default.fileExists(atPath: Kennung.claudeOrdner.path)
+            || Kennung.claudeOrte.contains { FileManager.default.isExecutableFile(atPath: $0) }
+        Aufruf.starten(kern.prozess(kern.modelleSkript, ["pruefen", "--json"])) { lauf in
+            self.modelleDa = lauf.json["vollstaendig"] as? Bool ?? false
+            self.platzGut = self.modelleDa == true || frei >= Kennung.platzNoetig
+        }
+    }
+
+    var macGut: Bool { ortGut && platzGut && modelleDa != nil }
+
+    func modelleLaden() {
+        laedt = true
+        modellFehler = ""
+        let p = kern.prozess(kern.modelleSkript, ["laden", "--json"])
+        ladeProzess = p
+        Aufruf.zeilenweise(p, zeile: { ereignis in
+            switch ereignis["ereignis"] as? String {
+            case "start", "fortschritt":
+                self.gesamt = (ereignis["gesamt"] as? Double) ?? self.gesamt
+                self.geladen = (ereignis["geladen"] as? Double) ?? 0
+            case "fehler":
+                self.modellFehler = ereignis["meldung"] as? String ?? ""
+            default:
+                break
+            }
+        }, fertig: { lauf in
+            self.laedt = false
+            self.ladeProzess = nil
+            if lauf.rc == 0 {
+                self.modelleDa = true
+            } else if self.modellFehler.isEmpty && lauf.rc != 130 {
+                self.modellFehler = lauf.meldung
+            }
+        })
+    }
+
+    /// Wie Strg-C im Terminal: modelle.py endet mit 130, die angefangene Datei verfällt
+    func ladenAbbrechen() { ladeProzess?.interrupt() }
+
+    func probe() {
+        probeLaeuft = true
+        let p = kern.sprechen(["--warten", "-v", stimme, "-t", Kennung.probeTempo,
+                               "--lauter", Kennung.probeLauter, Texte.probeSatz])
+        Aufruf.starten(p) { _ in self.probeLaeuft = false }
+    }
+
+    func stimmeSpeichern() {
+        Aufruf.starten(kern.prozess(kern.hookSkript,
+                                    ["einstellen", "SPRECHEN_STIMME=\(stimme)", "--json"])) { _ in }
+    }
+
+    private var optionen: [String] {
+        (immerAn ? ["--immer-an"] : []) + (ansageWarten ? ["--ansage-warten"] : [])
+    }
+
+    /// Plan holen, ohne zu schreiben; bei einer anderen Installation auch den Plan mit
+    /// --umstellen, damit der Nutzer sieht, was das ändert
+    func planHolen() {
+        meldung = ""
+        Aufruf.starten(kern.prozess(kern.hookSkript, ["eintragen"] + optionen + ["--json"])) { lauf in
+            let json = lauf.json
+            self.pruefwert = json["pruefwert"] as? String ?? ""
+            self.plan = Self.zeilen(json)
+            let konflikte = json["konflikte"] as? [String] ?? []
+            self.konflikt = konflikte.contains { $0.contains("andere Installation") }
+            if !self.konflikt && !konflikte.isEmpty {
+                self.meldung = konflikte.joined(separator: "\n")
+            } else if json.isEmpty {
+                self.meldung = lauf.meldung
+            }
+            if self.konflikt {
+                let p = self.kern.prozess(self.kern.hookSkript,
+                                          ["eintragen"] + self.optionen + ["--umstellen", "--json"])
+                Aufruf.starten(p) { lauf in
+                    self.pruefwertUmstellen = lauf.json["pruefwert"] as? String ?? ""
+                    self.planUmstellen = Self.zeilen(lauf.json)
+                }
+            }
+        }
+    }
+
+    private static func zeilen(_ json: [String: Any]) -> [String] {
+        let schritte = (json["schritte"] as? [[String: Any]] ?? []).map {
+            "\($0["ereignis"] ?? ""): \($0["aktion"] ?? "")"
+        }
+        let link = (json["link"] as? [String: Any]).map { ["Command /sprechen: \($0["aktion"] ?? "")"] }
+        return schritte + (link ?? [])
+    }
+
+    func eintragen(umstellen: Bool) {
+        arbeitet = true
+        meldung = ""
+        let argumente = ["eintragen"] + optionen + (umstellen ? ["--umstellen"] : [])
+            + ["--anwenden", umstellen ? pruefwertUmstellen : pruefwert, "--json"]
+        Aufruf.starten(kern.prozess(kern.hookSkript, argumente)) { lauf in
+            self.arbeitet = false
+            let json = lauf.json
+            if lauf.rc == 0 {
+                self.behalten = false
+                self.schritt = 4
+                self.erledigt?()
+            } else {
+                let konflikte = json["konflikte"] as? [String] ?? []
+                self.meldung = konflikte.isEmpty ? lauf.meldung : konflikte.joined(separator: "\n")
+                self.planHolen()
+            }
+        }
+    }
+
+    func behaltenWaehlen() {
+        behalten = true
+        schritt = 4
+        erledigt?()
+    }
+}
+
+struct EinrichtungsAnsicht: View {
+    @ObservedObject var modell: EinrichtungsModell
+    let schliessen: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            HStack(spacing: 12) {
+                ForEach(Texte.schritte.indices, id: \.self) { i in
+                    Text(Texte.schritte[i])
+                        .fontWeight(i == modell.schritt ? .bold : .regular)
+                        .foregroundColor(i == modell.schritt ? .primary : .secondary)
+                }
+            }
+            Divider()
+            Group {
+                switch modell.schritt {
+                case 0: macPruefen
+                case 1: modelle
+                case 2: hoerprobe
+                case 3: gespraechsmodus
+                default: fertig
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            Divider()
+            HStack {
+                if modell.schritt > 0 && modell.schritt < 4 {
+                    Button(Texte.zurueck) { modell.schritt -= 1 }
+                }
+                Spacer()
+                if modell.schritt == 4 {
+                    Button(Texte.schliessen, action: schliessen).keyboardShortcut(.defaultAction)
+                } else if modell.schritt < 3 {
+                    Button(Texte.weiter) { weiter() }
+                        .keyboardShortcut(.defaultAction)
+                        .disabled(!weiterMoeglich)
+                }
+            }
+        }
+        .padding(20)
+        .frame(width: 560, height: 400)
+        .onAppear { modell.macPruefen() }
+    }
+
+    private var weiterMoeglich: Bool {
+        switch modell.schritt {
+        case 0: return modell.macGut
+        case 1: return modell.modelleDa == true
+        default: return !modell.probeLaeuft
+        }
+    }
+
+    private func weiter() {
+        if modell.schritt == 2 {
+            modell.stimmeSpeichern()
+            modell.planHolen()
+        }
+        modell.schritt += 1
+    }
+
+    private func zeile(_ gut: Bool, _ text: String) -> some View {
+        HStack(alignment: .top) {
+            Image(systemName: gut ? "checkmark.circle" : "exclamationmark.triangle")
+            Text(text).fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private var macPruefen: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            zeile(modell.ortGut, modell.ortGut ? Texte.ortGut : Texte.ortFalsch)
+            zeile(modell.platzGut, modell.platzGut ? Texte.platz(modell.freiGB) : Texte.platzZuWenig)
+            zeile(modell.claudeDa, modell.claudeDa ? Texte.claudeDa : Texte.claudeFehlt)
+            if !modell.claudeDa {
+                Link(Texte.claudeAnleitung, destination: URL(string: Kennung.claudeCodeAnleitung)!)
+            }
+            if !modell.macGut && modell.modelleDa != nil {
+                Button(Texte.erneut) { modell.macPruefen() }
+            }
+        }
+    }
+
+    private var modelle: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if modell.modelleDa == true {
+                zeile(true, Texte.modelleDa)
+            } else {
+                Text(Texte.modelleFehlen).fixedSize(horizontal: false, vertical: true)
+                if modell.laedt {
+                    ProgressView(value: modell.geladen, total: max(modell.gesamt, 1))
+                    Text(Texte.modelleStand(modell.geladen / 1e9, modell.gesamt / 1e9))
+                        .foregroundColor(.secondary)
+                    Text(Texte.modelleAbbruch).font(.footnote).foregroundColor(.secondary)
+                    Button(Texte.abbrechen) { modell.ladenAbbrechen() }
+                } else {
+                    Button(modell.modellFehler.isEmpty ? Texte.modelleLaden : Texte.erneut) {
+                        modell.modelleLaden()
+                    }
+                }
+                if !modell.modellFehler.isEmpty {
+                    zeile(false, modell.modellFehler)
+                }
+            }
+        }
+    }
+
+    private var hoerprobe: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(Texte.probeText).fixedSize(horizontal: false, vertical: true)
+            Picker(Texte.stimme, selection: $modell.stimme) {
+                ForEach(modell.stimmen, id: \.self) { Text($0).tag($0) }
+            }
+            .frame(maxWidth: 260)
+            HStack {
+                Button(Texte.probeSprechen) { modell.probe() }.disabled(modell.probeLaeuft)
+                if modell.probeLaeuft { Text(Texte.probeLaeuft).foregroundColor(.secondary) }
+            }
+        }
+    }
+
+    private var gespraechsmodus: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(Texte.zustimmung).fixedSize(horizontal: false, vertical: true)
+            Toggle(Texte.immerAn, isOn: $modell.immerAn)
+                .onChange(of: modell.immerAn) { modell.planHolen() }
+            Text(Texte.immerAnHinweis).font(.footnote).foregroundColor(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Toggle(Texte.ansageWarten, isOn: $modell.ansageWarten)
+                .onChange(of: modell.ansageWarten) { modell.planHolen() }
+            DisclosureGroup(Texte.aenderungZeigen) {
+                VStack(alignment: .leading) {
+                    ForEach(modell.konflikt ? modell.planUmstellen : modell.plan, id: \.self) {
+                        Text($0).font(.system(.footnote, design: .monospaced))
+                    }
+                }
+            }
+            if !modell.meldung.isEmpty {
+                zeile(false, modell.meldung)
+            }
+            if modell.konflikt {
+                Text(Texte.andereInstallation).fixedSize(horizontal: false, vertical: true)
+                HStack {
+                    Button(Texte.behalten) { modell.behaltenWaehlen() }
+                    Button(Texte.umstellen) { modell.eintragen(umstellen: true) }
+                        .disabled(modell.arbeitet)
+                }
+            } else {
+                Button(Texte.eintragen) { modell.eintragen(umstellen: false) }
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(modell.arbeitet || !modell.meldung.isEmpty && modell.plan.isEmpty)
+            }
+        }
+    }
+
+    private var fertig: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if modell.behalten {
+                Text(Texte.behaltenText).fixedSize(horizontal: false, vertical: true)
+            } else {
+                zeile(true, Texte.eingetragen)
+            }
+            Text(modell.immerAn ? Texte.fertigImmerAn : Texte.fertigSprechen)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
+/// Das Fenster dazu; eines je App, beim zweiten Aufruf kommt es nach vorn
+final class EinrichtungsFenster {
+    private var fenster: NSWindow?
+
+    func zeigen(erledigt: @escaping () -> Void) {
+        if let fenster {
+            NSApp.activate(ignoringOtherApps: true)
+            fenster.makeKeyAndOrderFront(nil)
+            return
+        }
+        let modell = EinrichtungsModell()
+        modell.erledigt = erledigt
+        let fenster = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 560, height: 400),
+                               styleMask: [.titled, .closable], backing: .buffered, defer: false)
+        fenster.title = Texte.fensterTitel
+        fenster.isReleasedWhenClosed = false
+        fenster.contentViewController = NSHostingController(
+            rootView: EinrichtungsAnsicht(modell: modell) { [weak self] in self?.schliessen() })
+        fenster.center()
+        NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification,
+                                               object: fenster, queue: .main) { [weak self] _ in
+            modell.ladenAbbrechen()
+            self?.fenster = nil
+        }
+        self.fenster = fenster
+        NSApp.activate(ignoringOtherApps: true)
+        fenster.makeKeyAndOrderFront(nil)
+    }
+
+    private func schliessen() { fenster?.close() }
+}

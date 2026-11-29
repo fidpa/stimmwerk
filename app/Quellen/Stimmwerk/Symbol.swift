@@ -3,7 +3,8 @@
 // „Stimme“ ist an der Orgel ein Register, „Werk“ ein Teil der Orgel wie das Hauptwerk; vier
 // Pfeifen stehen für die vier Stimmen. Gezeichnet als Template-Bild (nur Schwarz und
 // Transparenz), damit macOS es in hellem und dunklem Modus selbst einfärbt. 18 × 18 Punkte,
-// Koordinaten von oben nach unten.
+// Koordinaten von oben nach unten. Zustände ohne Farbe: Umriss (Dienst aus oder Fehler),
+// gefüllt (bereit), Punkt links oben (lädt oder spricht), Schrägstrich (stumm).
 import AppKit
 
 enum Symbol {
@@ -16,31 +17,79 @@ enum Symbol {
     private static let fussUnten: CGFloat = 16.5  // Spitze des Fußes
     private static let labium = (oben: CGFloat(10.3), hoehe: CGFloat(1.1))  // ausgesparter Mund
 
-    static func orgelpfeifen() -> NSImage {
-        let bild = NSImage(size: NSSize(width: 18, height: 18), flipped: true) { _ in
-            NSColor.black.setFill()
+    static func orgelpfeifen(_ lage: Lage = .bereit, stumm: Bool = false) -> NSImage {
+        let gefuellt = lage == .bereit || lage == .spricht
+        let punkt = lage == .laedt || lage == .spricht
+        let bild = NSImage(size: NSSize(width: 18, height: 18), flipped: true) { rahmen in
+            NSColor.black.set()
+            NSGraphicsContext.saveGraphicsState()
+            if stumm {
+                // Die Pfeifen sparen ein Band um den Strich aus; so bleibt er auch auf gefüllten
+                // Pfeifen sichtbar
+                let maske = NSBezierPath(rect: rahmen)
+                maske.move(to: NSPoint(x: 0.2, y: 20.2))
+                maske.line(to: NSPoint(x: 20.2, y: 0.2))
+                maske.line(to: NSPoint(x: 17.8, y: -2.2))
+                maske.line(to: NSPoint(x: -2.2, y: 17.8))
+                maske.close()
+                maske.windingRule = .evenOdd
+                maske.addClip()
+            }
             for pfeife in pfeifen {
-                let koerper = NSRect(x: pfeife.x, y: pfeife.oben, width: breite,
-                                     height: fussOben - pfeife.oben)
-                NSBezierPath(roundedRect: koerper, xRadius: 0.4, yRadius: 0.4).fill()
-                let fuss = NSBezierPath()
-                fuss.move(to: NSPoint(x: pfeife.x, y: fussOben))
-                fuss.line(to: NSPoint(x: pfeife.x + breite, y: fussOben))
-                fuss.line(to: NSPoint(x: pfeife.x + breite / 2 + 0.5, y: fussUnten))
-                fuss.line(to: NSPoint(x: pfeife.x + breite / 2 - 0.5, y: fussUnten))
-                fuss.close()
-                fuss.fill()
-                // Das Labium ist schmaler als die Pfeife; über die ganze Breite läse es sich wie
-                // ein Band, und die Pfeifen sähen aus wie Stifte
-                NSColor.clear.setFill()
-                NSRect(x: pfeife.x + 0.6, y: labium.oben, width: breite - 1.2, height: labium.hoehe)
-                    .fill(using: .copy)
-                NSColor.black.setFill()
+                if gefuellt {
+                    umriss(pfeife.x, pfeife.oben, innen: 0).fill()
+                    // Das Labium ist schmaler als die Pfeife; über die ganze Breite läse es
+                    // sich wie ein Band, und die Pfeifen sähen aus wie Stifte
+                    NSColor.clear.setFill()
+                    NSRect(x: pfeife.x + 0.6, y: labium.oben, width: breite - 1.2,
+                           height: labium.hoehe).fill(using: .copy)
+                    NSColor.black.set()
+                } else {
+                    // Um die halbe Strichbreite nach innen, sonst berühren sich die Pfeifen;
+                    // das Labium als Strich, sonst sähen sie aus wie Buntstifte
+                    let form = umriss(pfeife.x, pfeife.oben, innen: 0.45)
+                    form.lineWidth = 0.9
+                    form.stroke()
+                    NSRect(x: pfeife.x + 0.9, y: labium.oben, width: breite - 1.8,
+                           height: 0.9).fill()
+                }
+            }
+            if punkt {
+                NSBezierPath(ovalIn: NSRect(x: 1.2, y: 1.2, width: 3.2, height: 3.2)).fill()
+            }
+            NSGraphicsContext.restoreGraphicsState()
+            if stumm {
+                let strich = NSBezierPath()
+                strich.move(to: NSPoint(x: 1.5, y: 16.5))
+                strich.line(to: NSPoint(x: 16.5, y: 1.5))
+                strich.lineCapStyle = .round
+                strich.lineWidth = 1.4
+                strich.stroke()
             }
             return true
         }
         bild.isTemplate = true
         bild.accessibilityDescription = Texte.symbolBeschreibung
         return bild
+    }
+
+    /// Körper und Fuß einer Pfeife als ein Pfad, um innen nach innen versetzt
+    private static func umriss(_ x0: CGFloat, _ oben0: CGFloat, innen: CGFloat) -> NSBezierPath {
+        let x = x0 + innen, oben = oben0 + innen, breite = breite - 2 * innen
+        let fussUnten = fussUnten - innen
+        let r: CGFloat = 0.4
+        let form = NSBezierPath()
+        form.move(to: NSPoint(x: x, y: fussOben))
+        form.line(to: NSPoint(x: x, y: oben + r))
+        form.appendArc(withCenter: NSPoint(x: x + r, y: oben + r), radius: r,
+                       startAngle: 180, endAngle: 270)
+        form.line(to: NSPoint(x: x + breite - r, y: oben))
+        form.appendArc(withCenter: NSPoint(x: x + breite - r, y: oben + r), radius: r,
+                       startAngle: 270, endAngle: 360)
+        form.line(to: NSPoint(x: x + breite, y: fussOben))
+        form.line(to: NSPoint(x: x + breite / 2 + 0.5, y: fussUnten))
+        form.line(to: NSPoint(x: x + breite / 2 - 0.5, y: fussUnten))
+        form.close()
+        return form
     }
 }

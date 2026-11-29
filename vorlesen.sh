@@ -7,6 +7,7 @@
 #   ./vorlesen.sh -v dozent text.txt       # andere Stimme aus stimmen/
 #   ./vorlesen.sh -t 1.0 text.txt          # ohne Beschleunigung
 #   ./vorlesen.sh kapitel*.txt             # mehrere Dateien, je eine MP3
+#   ./vorlesen.sh -z text.json text.txt    # dazu Beginn und Ende jedes Stücks in Sekunden
 #
 # Einmalig vorher: ./einrichten.sh
 
@@ -37,12 +38,14 @@ hilfe() {
 vorlesen.sh - Text zu Hörbuch (MP3) mit Qwen3-TTS
 
 Verwendung:
-  ./vorlesen.sh [-v STIMME] [-t TEMPO] [-o AUSGABE.mp3] [--mit-atem] DATEI [DATEI ...]
+  ./vorlesen.sh [-v STIMME] [-t TEMPO] [-o AUSGABE.mp3] [-z ZEITEN.json] [--mit-atem] DATEI [DATEI ...]
 
 Optionen:
   -v, --stimme NAME   Stimme aus stimmen/ (Standard: erzaehler; -l zeigt alle)
   -t, --tempo FAKTOR  Sprechtempo, 0.5 bis 2.0 (Standard: 1.20, rund 150 Wörter pro Minute)
   -o, --ausgabe DATEI Ausgabepfad (nur bei genau einer Eingabedatei)
+  -z, --zeiten DATEI  Beginn und Ende jedes gesprochenen Stücks als JSON, in Sekunden
+                      der MP3 (nur bei genau einer Eingabedatei)
       --mit-atem      Atemgeräusche nicht absenken
   -l, --liste         vorhandene Stimmen zeigen
   -h, --hilfe         diese Hilfe
@@ -87,7 +90,7 @@ text_aus() {
 }
 
 vertonen() {
-    local src="$1" ziel="$2" stimme="$3" tempo="$4" atem="$5" text
+    local src="$1" ziel="$2" stimme="$3" tempo="$4" atem="$5" zeiten="$6" text
     [[ -s "${src}" ]] || { fehler "Datei fehlt oder ist leer: ${src}"; return 1; }
     text="$(text_aus "${src}")" || return 1
 
@@ -96,6 +99,7 @@ vertonen() {
     local stuecke="${ziel%.*}.stuecke"
     local -a opts=(--voice "${stimme}" --stuecke "${stuecke}")
     [[ "${atem}" == "1" ]] && opts+=(--keep-breath)
+    [[ -n "${zeiten}" ]] && opts+=(--zeiten "${TMP_DIR}/zeiten.json")
     info "Vertonung: ${src} (Stimme ${stimme}, Tempo ${tempo})"
     "${PY}" "${ORDNER}/werkzeuge/qwen.py" "${opts[@]}" "${text}" "${TMP_DIR}/audio.wav" || { fehler "Vertonung scheiterte: ${src}"; return 1; }
 
@@ -103,19 +107,25 @@ vertonen() {
     [[ "${tempo}" != "1" && "${tempo}" != "1.0" && "${tempo}" != "1.00" ]] && filter=(-af "atempo=${tempo}")
     ffmpeg -v error -y -i "${TMP_DIR}/audio.wav" "${filter[@]+"${filter[@]}"}" -codec:a libmp3lame -q:a 2 "${ziel}" \
         || { fehler "MP3 scheiterte: ${src}"; return 1; }
-    rm -f "${TMP_DIR}/audio.wav" "${TMP_DIR}/text.txt"
+    # Erst nach der fertigen MP3, damit keine neue Zeitdatei neben einer alten MP3 liegt
+    if [[ -n "${zeiten}" ]]; then
+        "${PY}" "${ORDNER}/werkzeuge/zeiten.py" --stimme "${stimme}" --tempo "${tempo}" \
+            "${TMP_DIR}/zeiten.json" "${text}" "${zeiten}" || { fehler "Zeitmarken scheiterten: ${src}"; return 1; }
+    fi
+    rm -f "${TMP_DIR}/audio.wav" "${TMP_DIR}/text.txt" "${TMP_DIR}/zeiten.json"
     rm -rf "${stuecke}"
     info "Fertig: ${ziel} ($(du -h "${ziel}" | cut -f1))"
 }
 
 main() {
-    local stimme="${STANDARD_STIMME}" tempo="${STANDARD_TEMPO}" ausgabe="" atem=0
+    local stimme="${STANDARD_STIMME}" tempo="${STANDARD_TEMPO}" ausgabe="" atem=0 zeiten=""
     local -a eingaben=()
     while [[ $# -gt 0 ]]; do
         case "$1" in
             -v|--stimme)  stimme="${2:?Stimme fehlt nach $1}"; shift 2 ;;
             -t|--tempo)   tempo="${2:?Tempo fehlt nach $1}"; shift 2 ;;
             -o|--ausgabe) ausgabe="${2:?Ausgabepfad fehlt nach $1}"; shift 2 ;;
+            -z|--zeiten)  zeiten="${2:?Pfad fehlt nach $1}"; shift 2 ;;
             --mit-atem)   atem=1; shift ;;
             -l|--liste)   stimmen_liste; exit 0 ;;
             -h|--hilfe)   hilfe; exit 0 ;;
@@ -126,6 +136,7 @@ main() {
 
     [[ ${#eingaben[@]} -gt 0 ]] || { hilfe; exit 1; }
     [[ -z "${ausgabe}" || ${#eingaben[@]} -eq 1 ]] || { fehler "-o geht nur bei genau einer Eingabedatei"; exit 1; }
+    [[ -z "${zeiten}" || ${#eingaben[@]} -eq 1 ]] || { fehler "-z geht nur bei genau einer Eingabedatei"; exit 1; }
     [[ -x "${PY}" ]] || { fehler "Umgebung fehlt, zuerst ./einrichten.sh ausführen"; exit 1; }
     command -v ffmpeg >/dev/null 2>&1 || { fehler "ffmpeg fehlt (brew install ffmpeg)"; exit 1; }
     [[ -f "${ORDNER}/stimmen/${stimme}.wav" ]] || { fehler "Stimme '${stimme}' fehlt; vorhanden: $(stimmen_liste | tr '\n' ' ')"; exit 1; }
@@ -137,7 +148,7 @@ main() {
 
     local rc=0 src
     for src in "${eingaben[@]}"; do
-        vertonen "${src}" "${ausgabe:-${src%.*}.mp3}" "${stimme}" "${tempo}" "${atem}" || rc=1
+        vertonen "${src}" "${ausgabe:-${src%.*}.mp3}" "${stimme}" "${tempo}" "${atem}" "${zeiten}" || rc=1
     done
     exit "${rc}"
 }

@@ -1723,6 +1723,10 @@ def pruefen(als_json: bool = False) -> int:
                 if anzahl > 1:
                     melden("Hooks", f"{ereignis} ist {anzahl}-mal eingetragen und liefe doppelt "
                            "(eintragen räumt auf)", True)
+        port = sorted({h[0] for h in _alle_befehle(daten) if PORT_SKRIPT in h[1]})
+        if port and alle:
+            melden("Hooks", f"auch voicemill ist eingetragen ({', '.join(port)}); beide lesen "
+                   "beide Marken, jede Antwort spräche doppelt. Eines austragen", True)
     else:
         installationen = []
     # Wie beim Stop-Hook: Claude Code gibt ihm seine Umgebung samt env aus settings.json, das
@@ -1851,6 +1855,10 @@ ZUWEISUNG = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=.*", re.DOTALL)
 SKRIPT_ENDUNG = "integrationen/claude-code/claude_sprechen.py"
 PYTHON_NAME = re.compile(r"python[0-9.]*")
 OPERATOREN = {"&&", "||", ";", "|", "&", "(", ")"}
+# Hook-Skript von voicemill, dem englischen Port. Es liest auch die Marke dieses Skripts (und
+# dieses die seine); sind beide eingetragen, spräche jede Antwort zweimal. Im Port steht hier
+# umgekehrt der Pfad dieses Skripts
+PORT_SKRIPT = "integrations/claude-code/claude_speak.py"
 SICHERUNGEN = 5  # so viele Sicherungen von settings.json behält die Einrichtung
 
 
@@ -1986,9 +1994,9 @@ def eintrag_zerlegen(ereignis: str, gruppe: int, hook: int, befehl: str,
                    exec_form=exec_form)
 
 
-def eintraege(daten: dict) -> list[Eintrag]:
-    """Alle Hook-Einträge dieses Skripts in settings.json, gleich welcher Installation."""
-    gefunden = []
+def _alle_befehle(daten: dict):
+    """Je Hook vom Typ command in settings.json: Ereignis, Befehl als eine Zeile, Gruppe,
+    Stelle in der Gruppe und ob er in der Exec-Form steht."""
     hooks = daten.get("hooks")
     for ereignis, gruppen in hooks.items() if isinstance(hooks, dict) else ():
         for g, gruppe in enumerate(gruppen) if isinstance(gruppen, list) else ():
@@ -2001,10 +2009,17 @@ def eintraege(daten: dict) -> list[Eintrag]:
                 exec_form = isinstance(argumente, list)
                 if exec_form:  # ohne Shell: command ist das Programm, args seine Argumente
                     befehl = shlex.join([befehl, *(str(a) for a in argumente)])
-                if "claude_sprechen.py" in befehl:
-                    eintrag = eintrag_zerlegen(ereignis, g, h, befehl, exec_form)
-                    if eintrag is not None:
-                        gefunden.append(eintrag)
+                yield ereignis, befehl, g, h, exec_form
+
+
+def eintraege(daten: dict) -> list[Eintrag]:
+    """Alle Hook-Einträge dieses Skripts in settings.json, gleich welcher Installation."""
+    gefunden = []
+    for ereignis, befehl, g, h, exec_form in _alle_befehle(daten):
+        if "claude_sprechen.py" in befehl:
+            eintrag = eintrag_zerlegen(ereignis, g, h, befehl, exec_form)
+            if eintrag is not None:
+                gefunden.append(eintrag)
     return gefunden
 
 
@@ -2431,7 +2446,8 @@ def vorstarten() -> None:
     während Claude schreibt, und die erste Antwort kommt schneller. Kehrt sofort zurück, der
     Prompt-Hook hat nur wenige Sekunden. Im Fernbetrieb nicht, dort rechnet ein anderer Mac,
     und nicht, wenn das Gerät stumm ist: Dann belegte das Modell Speicher, ohne zu sprechen."""
-    if os.environ.get("SPRECHEN_ENTFERNT") or kern_python() is None or stumm_seit() is not None:
+    if (os.environ.get("SPRECHEN_ENTFERNT") or os.environ.get("SPRECHEN_VORSTART") == "0"
+            or kern_python() is None or stumm_seit() is not None):
         return
     pfad = Path(os.environ.get("SPRECHDIENST_SOCKET") or DIENST_SOCKET)
     try:

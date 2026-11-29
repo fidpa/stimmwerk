@@ -16,7 +16,7 @@ Beide nutzen denselben Sprechdienst über `~/Library/Caches/stimmwerk/sprechdien
 immer nur einer; wer zuerst spricht, startet ihn aus seinem Kern, und er bedient danach alle.
 `sprechen.sh --status` nennt ihn im Feld `kern`. Der Dienst aus der App kennt keine Stimmen, die nur
 im `stimmen/` des Klons liegen, und senkt ohne PyTorch den Atem nicht ab; `pruefen` meldet das.
-Ffmpeg nutzt er wie der Klon, wenn es unter `/opt/homebrew/bin` liegt, sonst spricht er mit Tempo 1.
+Ffmpeg nutzt er wie der Klon, wenn es unter `/opt/homebrew/bin` liegt, sonst rechnet er das Tempo selbst (WSOLA in numpy).
 
 ## Bauen
 
@@ -40,6 +40,59 @@ mitlesen.
 | `pakete.lock` | alle Pakete samt Abhängigkeiten und Prüfsummen, erzeugt von `bauen.sh --lock` |
 | `Info.plist` | Vorlage, `bauen.sh` setzt Name, Version und Mindest-macOS ein |
 | `Quellen/Stimmwerk/` | Hülle in Swift |
+
+## Die Hülle in Swift
+
+Die Hülle hat keine eigene Logik für Hooks, Einstellungen oder Modelle. Jeder Menüpunkt und jeder
+Schritt der Einrichtung ruft einen Befehl des Kerns auf und liest dessen JSON:
+
+| Hülle | Befehl des Kerns |
+|---|---|
+| Einrichtung, Modelle | `werkzeuge/modelle.py pruefen --json`, `laden --json` |
+| Einrichtung, Hörprobe; Menü „Probe sprechen“, „Dienst beenden“ | `sprechen.sh` |
+| Einrichtung, Gesprächsmodus; Menü „Entfernen …“ | `claude_sprechen.py eintragen`, `austragen`, je mit `--json` |
+| Menü „Stimme“ | `claude_sprechen.py einstellen SPRECHEN_STIMME=… --json` |
+| Menü „Stumm“, „Stopp“, „Nochmal“ | `claude_sprechen.py taste-stumm`, `taste-stopp`, `nochmal` |
+| Menü „Prüfen“, Wahl des Kerns beim Start | `claude_sprechen.py pruefen --json` |
+
+**Welcher Kern spricht:** Zeigen die Hooks auf einen Klon (`hooks_kern` aus `pruefen --json`),
+ruft die App für Probe, Stumm, Stopp, Nochmal und Stimme diesen auf, sonst den Kern im Bundle.
+Einrichten und Entfernen betreffen immer die Einträge der App. Den Kern startet sie mit einem
+`PATH` ohne Homebrew (`/usr/bin:/bin:/usr/sbin:/sbin`) und nur den Variablen, die er braucht.
+
+**Zustand am Symbol:** Der Dienst schreibt bei jedem Wechsel `sprechdienst.zustand` neben seinen
+Socket (Docstring von `werkzeuge/sprechdienst.py`); die App beobachtet diesen Ordner und
+`~/.cache/stimmwerk/stumm`, statt im Takt zu fragen. Die vier Pfeifen stehen als Umriss für
+„aus“, gefüllt für „bereit“, mit Punkt für „lädt“ oder „spricht“, mit Schrägstrich für „stumm“.
+
+Aus dem DMG oder einem Übergangsordner von macOS (App Translocation) richtet die App nichts ein:
+Der Pfad verschwindet nach dem Auswerfen, und die Hooks endeten dann still. `eintragen` lehnt
+solche Pfade ebenfalls ab.
+
+| Datei | Inhalt |
+|---|---|
+| `main.swift` | Start |
+| `Menue.swift` | Symbol, Menü, Wahl des Kerns |
+| `Einrichtung.swift` | Fenster in fünf Schritten (SwiftUI) |
+| `Kern.swift` | Aufrufe des Kerns, Umgebung |
+| `Zustand.swift` | Zustandsdatei, Stummschalter, Status über den Socket |
+| `Symbol.swift` | Orgelpfeifen als Template-Bild |
+| `Texte.swift`, `Kennung.swift` | sichtbare Texte; Namen und Pfade, für den Port nach voicemill an einer Stelle |
+
+## CI und Release
+
+`.github/workflows/app.yml` baut bei Pull Requests und Pushes auf `main` ohne Signatur und prüft
+das Bundle. Per `workflow_dispatch` auf `main` baut es mit Signatur und Notarisierung und legt das
+DMG als Artefakt ab, als Testbau vor einem Tag. `release.yml` ruft es für jeden Tag auf: Entwurf
+aus dem Changelog, DMG und `.sha256` an den Entwurf, veröffentlichen, dann Version und Prüfsumme
+im Tap `fidpa/homebrew-stimmwerk` setzen und die App aus dem Tap installieren. Scheitert der Bau,
+bleibt die Release Entwurf.
+
+Die Secrets liegen in der Environment `signieren` (erlaubt für `main` und Tags `v*`):
+`DEVELOPER_ID_CERT_BASE64`, `DEVELOPER_ID_CERT_PASSWORD`, `ASC_API_KEY_ID`, `ASC_API_ISSUER_ID`,
+`ASC_API_PRIVATE_KEY_BASE64` und `TAP_GITHUB_TOKEN` (fein granuliert, nur `Contents: write` auf
+den Tap). Zertifikat und API-Schlüssel landen nur unter `RUNNER_TEMP` und werden am Ende des Jobs
+gelöscht, auch nach einem Fehler.
 
 ## Mindest-macOS 15
 

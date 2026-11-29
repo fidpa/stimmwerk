@@ -172,7 +172,7 @@ class Ausgabe:
             print(f"\nFEHLER: {felder['meldung']}", file=sys.stderr, flush=True)
 
 
-def zaehler_klasse(stand: dict[str, int]):
+def zaehler_klasse(stand: dict[str, int], stumm):
     """tqdm-Klasse für snapshot_download, die mitzählt statt anzuzeigen.
 
     Die Größe der Dateien im Cache taugt nicht als Fortschritt: Mit hf_xet erscheint eine Datei
@@ -180,10 +180,10 @@ def zaehler_klasse(stand: dict[str, int]):
     snapshot_download meldet die Bytes über zwei Leisten, „Reconstructing“ für das, was auf die
     Platte geschrieben ist, und „Downloading bytes“ für das, was aus dem Netz kam. Eine Unterklasse
     des echten tqdm, nicht der von huggingface_hub: Einer solchen gibt huggingface_hub die
-    Argumente unverändert weiter, ohne disable und name."""
+    Argumente unverändert weiter, ohne disable und name. Die Leisten schreiben nach stumm
+    (/dev/null, vom Aufrufer geöffnet und geschlossen)."""
     from tqdm import tqdm
 
-    stumm = open(os.devnull, "w")  # lebt so lange wie der Prozess
     sperre = threading.Lock()  # snapshot_download lädt mit mehreren Fäden
 
     class Zaehler(tqdm):
@@ -225,7 +225,9 @@ def laden_eines(repo: str, muster: list[str], ausgabe: Ausgabe) -> str | None:
     def holen() -> None:
         try:
             from huggingface_hub import snapshot_download
-            snapshot_download(repo, allow_patterns=muster, tqdm_class=zaehler_klasse(stand))
+            with open(os.devnull, "w") as stumm:  # dorthin statt ins Terminal
+                snapshot_download(repo, allow_patterns=muster,
+                                  tqdm_class=zaehler_klasse(stand, stumm))
         except BaseException as e:  # im Faden gefangen, im Hauptfaden gemeldet
             fehler.append(e)
 
@@ -240,8 +242,8 @@ def laden_eines(repo: str, muster: list[str], ausgabe: Ausgabe) -> str | None:
         faden.join(TAKT)
     if fehler:
         if not hub_erreichbar():
-            return "Verbindung zu Hugging Face abgebrochen. Erneut versuchen setzt die fertigen " \
-                   "Dateien fort, die angefangene lädt neu."
+            return ("Verbindung zu Hugging Face abgebrochen. Erneut versuchen übernimmt die "
+                    "fertigen Dateien, die angefangene lädt neu.")
         return f"Download von {repo} gescheitert: {fehler[0]}"
     ausgabe.melden("fortschritt", modell=repo, geladen=ziel, gesamt=ziel)
     return None

@@ -74,7 +74,7 @@ class Modelle(unittest.TestCase):
         stand: dict = {}
         with unittest.mock.patch.dict(sys.modules, {"tqdm": type(sys)("tqdm")}):
             sys.modules["tqdm"].tqdm = Leiste
-            zaehler = self.m.zaehler_klasse(stand)
+            zaehler = self.m.zaehler_klasse(stand, io.StringIO())
         zaehler(total=100, unit="B", desc="Reconstructing (1 file)").update(30)
         zaehler(total=100, unit="B", desc="Downloading bytes").update(20)
         zaehler(total=3, desc="Fetching 3 files").update(1)  # Dateien, keine Bytes
@@ -116,7 +116,7 @@ class Modelle(unittest.TestCase):
         hub = type(sys)("huggingface_hub")
         hub.snapshot_download = snapshot_download
         with unittest.mock.patch.dict(sys.modules, {"huggingface_hub": hub}):
-            return self._laden(zaehler_klasse=lambda stand: None, **ersatz)
+            return self._laden(zaehler_klasse=lambda stand, stumm: None, **ersatz)
 
     def test_fortschritt_beginnt_bei_dem_was_schon_da_ist(self):
         # Kurz warten, damit die erste Meldung kommt, solange der Download noch läuft

@@ -23,6 +23,10 @@ from unittest import mock
 
 SKRIPT = Path(__file__).resolve().parent.parent / "integrationen" / "claude-code" / "claude_sprechen.py"
 sys.path.insert(0, str(SKRIPT.parent))
+# Kein Vorstart aus Prompt- und SessionStart-Hook: Ohne STIMMWERK_DIR startete er den echten
+# Dienst samt Modell, mit dem HOME des Tests (am 29.11.2026 liefen so zwei Dienste je
+# 20 Minuten weiter). Die Klasse Vorstart schaltet ihn für sich wieder ein
+os.environ["SPRECHEN_VORSTART"] = "0"
 
 from claude_sprechen import ansage, gesprochener_text  # noqa: E402
 
@@ -2335,6 +2339,18 @@ class Einrichtung(unittest.TestCase):
         self.assertIn("doppelt", texte)
         self.assertEqual(len(ergebnis["hooks_kern"]), 2)
 
+    def test_pruefen_meldet_voicemill_daneben(self):
+        # Beide Hook-Skripte lesen beide Marken: eingetragen nebeneinander spräche jede Antwort
+        # zweimal, einmal deutsch und einmal englisch
+        eigen = f"{sys.executable} {SKRIPT} stop"
+        port = "/v/.venv/bin/python /v/integrations/claude-code/claude_speak.py stop"
+        self._schreiben({"hooks": {"Stop": [{"hooks": [{"type": "command", "command": eigen},
+                                                       {"type": "command", "command": port}]}]}})
+        ergebnis = json.loads(self._lauf("pruefen", "--json").stdout)
+        texte = " | ".join(z["text"] for z in ergebnis["zeilen"] if z["stufe"] == "fehler")
+        self.assertIn("auch voicemill ist eingetragen (Stop)", texte)
+        self.assertEqual(len(ergebnis["hooks_kern"]), 1)  # voicemill ist keine Installation hiervon
+
     def test_symlink_bleibt_und_rechte_bleiben(self):
         # settings.json aus einem Repo mit Dotfiles: geschrieben wird das Ziel, der Link bleibt
         dotfiles = self.tmp / "dotfiles"
@@ -2494,7 +2510,8 @@ class Vorstart(unittest.TestCase):
     def _vorstarten(self, warten: float = 5.0, **env: str) -> str:
         import claude_sprechen
         umgebung = {"STIMMWERK_DIR": str(self.tmp), "HOME": str(self.tmp),
-                    "SPRECHDIENST_SOCKET": str(self.tmp / "kein.sock"), **env}
+                    "SPRECHDIENST_SOCKET": str(self.tmp / "kein.sock"), "SPRECHEN_VORSTART": "1",
+                    **env}
         with mock.patch.dict(os.environ, umgebung):
             if "SPRECHEN_ENTFERNT" not in env:
                 os.environ.pop("SPRECHEN_ENTFERNT", None)
@@ -2511,6 +2528,9 @@ class Vorstart(unittest.TestCase):
     # nach weniger als 0,2 s
     def test_im_fernbetrieb_nicht(self):
         self.assertEqual(self._vorstarten(1.0, SPRECHEN_ENTFERNT="mac"), "")
+
+    def test_abgeschaltet_nicht(self):
+        self.assertEqual(self._vorstarten(1.0, SPRECHEN_VORSTART="0"), "")
 
     def test_stumm_nicht(self):
         stumm = self.tmp / ".cache" / "stimmwerk" / "stumm"
