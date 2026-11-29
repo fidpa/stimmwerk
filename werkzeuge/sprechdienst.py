@@ -12,7 +12,7 @@ Usage:
 
 Aufbau:
     - Ein Dienst haelt das Modell geladen und lauscht auf einem Unix-Socket
-      (SPRECHDIENST_SOCKET, Vorgabe ~/Library/Caches/hoerbuch-generator/sprechdienst.sock).
+      (SPRECHDIENST_SOCKET, Vorgabe ~/Library/Caches/stimmwerk/sprechdienst.sock).
       Der erste Aufruf startet ihn im Hintergrund; nach LEERLAUF Sekunden ohne Auftrag
       beendet er sich und gibt die rund 2 GB Speicher wieder frei. Als Auftrag zaehlt nur
       sprich, nicht stopp oder status. SPRECHDIENST_LEERLAUF in der Umgebung oder in der
@@ -86,8 +86,8 @@ import numpy as np
 import qwen
 
 SCRIPT = Path(__file__).resolve()
-DEFAULT_SOCKET = Path.home() / "Library" / "Caches" / "hoerbuch-generator" / "sprechdienst.sock"
-DEFAULT_LOG = Path.home() / "Library" / "Logs" / "hoerbuch-generator" / "sprechdienst.log"
+DEFAULT_SOCKET = Path.home() / "Library" / "Caches" / "stimmwerk" / "sprechdienst.sock"
+DEFAULT_LOG = Path.home() / "Library" / "Logs" / "stimmwerk" / "sprechdienst.log"
 DEFAULT_TEMPO = 1.20  # wie vorlesen.sh: rund 150 Woerter pro Minute
 LEERLAUF = 20 * 60  # Sekunden ohne Auftrag, danach beendet sich der Dienst
 # Abweichende Leerlaufzeit (leerlauf_vorgabe): aus der Umgebung oder aus der Einstellungsdatei
@@ -107,11 +107,11 @@ MAX_LAUTER = 15.0
 LIMIT_DB = -1.5  # Obergrenze des Limiters, Abstand zu 0 dBFS fuer Spitzen zwischen den Samples
 LIEFERN_TIMEOUT = 120.0  # Sekunden, die sendall bei --liefern auf einen lesenden Aufrufer wartet
 # --datei: fester Ordner, damit ein Aufruf als Ausnahme einer Sandbox nirgendwo sonst schreibt
-DATEI_ORDNER = Path.home() / "Library" / "Caches" / "hoerbuch-generator" / "dateien"
+DATEI_ORDNER = Path.home() / "Library" / "Caches" / "stimmwerk" / "dateien"
 DATEI_ALTER = 7 * 24 * 3600  # Sekunden; ältere Dateien löscht der nächste Aufruf
 # Ton der letzten eigenen Ausgabe, für „Nochmal“ (claude_sprechen.py nochmal). Derselbe Ort, an
 # dem ein Player unter der Sperre des Hook-Skripts mitschreibt, deshalb ~/.cache
-LETZTE_PCM = Path.home() / ".cache" / "hoerbuch-generator" / "letzte.pcm"
+LETZTE_PCM = Path.home() / ".cache" / "stimmwerk" / "letzte.pcm"
 # Stummschalter des Hook-Skripts (/sprechen stumm), im selben Ordner wie LETZTE_PCM: Solange
 # die Datei liegt, spielt der Dienst nichts selbst ab. Geliefert wird weiter, über den Ton
 # entscheidet dann das Gerät, das spielt
@@ -137,7 +137,7 @@ def socket_pfad() -> Path:
 def konfig_pfad() -> Path:
     """Einstellungsdatei des Hook-Skripts (integrationen/claude-code), derselbe Ort wie dort."""
     basis = os.environ.get("XDG_CONFIG_HOME") or str(Path.home() / ".config")
-    return Path(basis) / "hoerbuch-generator" / "sprechen.conf"
+    return Path(basis) / "stimmwerk" / "sprechen.conf"
 
 
 def _aus_konfig(name: str) -> str | None:

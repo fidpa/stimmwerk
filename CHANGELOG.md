@@ -6,6 +6,23 @@ dokumentiert.
 Das Format orientiert sich an [Keep a Changelog](https://keepachangelog.com/de/1.1.0/),
 und dieses Projekt folgt [Semantic Versioning](https://semver.org/lang/de/).
 
+## [0.19.0] - 2026-11-29: Ordner und Variable heißen stimmwerk
+
+### Geändert
+
+- **Ordner heißen `stimmwerk`.** Einstellungen, Zwischenspeicher, Zustand und Protokolle liegen
+  jetzt unter `~/.config/stimmwerk`, `~/.cache/stimmwerk`, `$XDG_RUNTIME_DIR/stimmwerk`,
+  `~/Library/Caches/stimmwerk` und `~/Library/Logs/stimmwerk` statt unter `hoerbuch-generator`.
+  Die Variable für einen abweichenden Ort des Repos heißt `STIMMWERK_DIR` statt
+  `HOERBUCH_GENERATOR`. Damit ist die Umbenennung aus v0.16.1 abgeschlossen. Eine bestehende
+  Einrichtung zieht von Hand um, auf jedem Gerät, bevor dort der neue Stand läuft:
+  `./sprechen.sh --beenden`, danach je vorhandenen Ordner
+  `mv ~/.config/hoerbuch-generator ~/.config/stimmwerk`, ebenso für `~/.cache` und unter macOS
+  für `~/Library/Caches` und `~/Library/Logs`. Der Stummschalter wirkt über ssh auf den anderen
+  Geräten; er greift erst wieder, wenn alle Geräte umgezogen sind.
+- **README:** Ein Clip oben zeigt den Gesprächsmodus mit Ton, der Sprachhinweis verweist auf
+  voicemill, den englischen Port.
+
 ## [0.18.1] - 2026-11-28: README beginnt mit dem Gesprächsmodus für Claude Code
 
 ### Geändert
@@ -489,6 +506,7 @@ und dieses Projekt folgt [Semantic Versioning](https://semver.org/lang/de/).
 - **Test der Hörfassung** mit einem selbst erzeugten Test-PDF und erwarteter Ausgabe von
   `hoerfassung.py` und `pruefen.py`, als eigener Job in der CI
 
+[0.19.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.19.0
 [0.18.1]: https://github.com/fidpa/stimmwerk/releases/tag/v0.18.1
 [0.18.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.18.0
 [0.17.1]: https://github.com/fidpa/stimmwerk/releases/tag/v0.17.1
@@ -496,23 +514,23 @@ und dieses Projekt folgt [Semantic Versioning](https://semver.org/lang/de/).
 [0.16.3]: https://github.com/fidpa/stimmwerk/releases/tag/v0.16.3
 [0.16.2]: https://github.com/fidpa/stimmwerk/releases/tag/v0.16.2
 [0.16.1]: https://github.com/fidpa/stimmwerk/releases/tag/v0.16.1
-[0.16.0]: https://github.com/fidpa/hoerbuch-generator/releases/tag/v0.16.0
-[0.15.0]: https://github.com/fidpa/hoerbuch-generator/releases/tag/v0.15.0
-[0.14.0]: https://github.com/fidpa/hoerbuch-generator/releases/tag/v0.14.0
-[0.13.0]: https://github.com/fidpa/hoerbuch-generator/releases/tag/v0.13.0
-[0.12.0]: https://github.com/fidpa/hoerbuch-generator/releases/tag/v0.12.0
-[0.11.0]: https://github.com/fidpa/hoerbuch-generator/releases/tag/v0.11.0
-[0.10.0]: https://github.com/fidpa/hoerbuch-generator/releases/tag/v0.10.0
-[0.9.0]: https://github.com/fidpa/hoerbuch-generator/releases/tag/v0.9.0
-[0.8.0]: https://github.com/fidpa/hoerbuch-generator/releases/tag/v0.8.0
-[0.7.1]: https://github.com/fidpa/hoerbuch-generator/releases/tag/v0.7.1
-[0.7.0]: https://github.com/fidpa/hoerbuch-generator/releases/tag/v0.7.0
-[0.6.1]: https://github.com/fidpa/hoerbuch-generator/releases/tag/v0.6.1
-[0.6.0]: https://github.com/fidpa/hoerbuch-generator/releases/tag/v0.6.0
-[0.5.0]: https://github.com/fidpa/hoerbuch-generator/releases/tag/v0.5.0
-[0.4.0]: https://github.com/fidpa/hoerbuch-generator/releases/tag/v0.4.0
-[0.3.0]: https://github.com/fidpa/hoerbuch-generator/releases/tag/v0.3.0
-[0.2.0]: https://github.com/fidpa/hoerbuch-generator/releases/tag/v0.2.0
-[0.1.2]: https://github.com/fidpa/hoerbuch-generator/releases/tag/v0.1.2
-[0.1.1]: https://github.com/fidpa/hoerbuch-generator/releases/tag/v0.1.1
-[0.1.0]: https://github.com/fidpa/hoerbuch-generator/releases/tag/v0.1.0
+[0.16.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.16.0
+[0.15.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.15.0
+[0.14.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.14.0
+[0.13.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.13.0
+[0.12.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.12.0
+[0.11.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.11.0
+[0.10.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.10.0
+[0.9.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.9.0
+[0.8.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.8.0
+[0.7.1]: https://github.com/fidpa/stimmwerk/releases/tag/v0.7.1
+[0.7.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.7.0
+[0.6.1]: https://github.com/fidpa/stimmwerk/releases/tag/v0.6.1
+[0.6.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.6.0
+[0.5.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.5.0
+[0.4.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.4.0
+[0.3.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.3.0
+[0.2.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.2.0
+[0.1.2]: https://github.com/fidpa/stimmwerk/releases/tag/v0.1.2
+[0.1.1]: https://github.com/fidpa/stimmwerk/releases/tag/v0.1.1
+[0.1.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.1.0

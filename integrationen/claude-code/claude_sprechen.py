@@ -44,7 +44,7 @@ steht in README.md daneben; hier nur das Nötigste zum Lesen des Codes:
   sie. Wo sie liegt, spielt nichts (SPERRE_PY, FERN_PLAYER, abspielen, sprechen_lassen, dazu
   der Dienst selbst, sprechdienst.py); der Modus der Sitzungen bleibt, wie er war.
 
-Einstellungen über Umgebungsvariablen oder je Gerät in ~/.config/hoerbuch-generator/sprechen.conf
+Einstellungen über Umgebungsvariablen oder je Gerät in ~/.config/stimmwerk/sprechen.conf
 (XDG_CONFIG_HOME, eine Zeile NAME=WERT je Variable, außer SPRECHEN_AUS); die Umgebung gilt vor
 der Datei (konfig_anwenden):
     SPRECHEN_STIMME  Stimme aus stimmen/ (Standard: marketing, ein ruhiger Gesprächston)
@@ -233,7 +233,7 @@ SPIELER_WAHL = (
 # Halter und Pipe aus, länger als einst mit exec
 # Liegt STUMM neben der Sperrdatei, endet der Halter mit STUMM_RC, sobald er die Sperre hat,
 # und der Player startet nicht (Stummschalter, stumm_schalten)
-SPERRE_DATEI = "$HOME/.cache/hoerbuch-generator/player.lock"
+SPERRE_DATEI = "$HOME/.cache/stimmwerk/player.lock"
 LETZTE_PCM = "letzte.pcm"
 STUMM = "stumm"
 STUMM_RC = 75  # kein Fehler des Players, abspielen meldet es als stumm
@@ -329,7 +329,7 @@ SPERRE_PY = (
 SPERRE_DA = ('{ [ "$(uname)" != Darwin ] || [ "$(command -v python3)" != /usr/bin/python3 ] '
              "|| xcode-select -p >/dev/null 2>&1; } && python3 -c 'import fcntl' >/dev/null 2>&1")
 # Ohne python3 spielt der Player ohne Sperre; den Stummschalter prüft dann die Shell
-FERN_STUMM = f'"$HOME/.cache/hoerbuch-generator/{STUMM}"'
+FERN_STUMM = f'"$HOME/.cache/stimmwerk/{STUMM}"'
 FERN_PLAYER = (
     f'{FERN_PATH}S="{SPERRE_DATEI}"; '
     f"if {SPERRE_DA}; then exec python3 -c {shlex.quote(SPERRE_PY)} \"$S\" "
@@ -350,7 +350,7 @@ STOPP_PY = (
 FERN_STOPP = (f'{FERN_PATH}S="{SPERRE_DATEI}"; if [ -f "$S" ] && {SPERRE_DA}; then '
               f'python3 -c {shlex.quote(STOPP_PY)} "$S"; fi; true')
 # Stummschalter auf einem anderen Gerät: Exit 0 nur, wenn die Datei angelegt oder fort ist
-FERN_STUMM_AN = (f'mkdir -p "$HOME/.cache/hoerbuch-generator" && date +%s > {FERN_STUMM} '
+FERN_STUMM_AN = (f'mkdir -p "$HOME/.cache/stimmwerk" && date +%s > {FERN_STUMM} '
                  f"|| exit 1; {FERN_STOPP}")
 FERN_STUMM_AUS = f"rm -f {FERN_STUMM}"
 FERN_STUMM_LESEN = f'if [ -e {FERN_STUMM} ]; then echo "stumm $(head -c 20 {FERN_STUMM})"; fi'
@@ -586,8 +586,8 @@ def projekt_stimme(eingabe: dict) -> str:
 
 
 def sprechen_sh() -> Path:
-    # HOERBUCH_GENERATOR nur für Tests und abweichende Aufstellungen; sonst dieses Repo
-    return Path(os.environ.get("HOERBUCH_GENERATOR", REPO)) / "sprechen.sh"
+    # STIMMWERK_DIR nur für Tests und abweichende Aufstellungen; sonst dieses Repo
+    return Path(os.environ.get("STIMMWERK_DIR", REPO)) / "sprechen.sh"
 
 
 def aufrufen(args: list[str], text: str | None = None) -> int:
@@ -691,13 +691,13 @@ def geraet_waehlen(kandidaten: list[str]) -> str | None:
 
 def zustand_ordner() -> Path:
     basis = os.environ.get("XDG_RUNTIME_DIR") or str(Path.home() / ".cache")
-    return Path(basis) / "hoerbuch-generator"
+    return Path(basis) / "stimmwerk"
 
 
 def player_sperre() -> Path:
     """SPERRE_DATEI auf diesem Gerät. Nicht unter XDG_RUNTIME_DIR: FERN_PLAYER kommt über
     ssh, und dort fehlt die Variable oft."""
-    return Path.home() / ".cache" / "hoerbuch-generator" / "player.lock"
+    return Path.home() / ".cache" / "stimmwerk" / "player.lock"
 
 
 def _kennung(quelle: str) -> str:
@@ -1038,9 +1038,9 @@ def nochmal() -> int:
 def datei_ordner() -> Path:
     """Ablage wie DATEI_ORDNER im Dienst (sprechdienst.py); unter Linux im Cache nach XDG."""
     if sys.platform == "darwin":
-        return Path.home() / "Library" / "Caches" / "hoerbuch-generator" / "dateien"
+        return Path.home() / "Library" / "Caches" / "stimmwerk" / "dateien"
     basis = os.environ.get("XDG_CACHE_HOME") or str(Path.home() / ".cache")
-    return Path(basis) / "hoerbuch-generator" / "dateien"
+    return Path(basis) / "stimmwerk" / "dateien"
 
 
 def _aus_settings() -> None:
@@ -1376,7 +1376,7 @@ def offene_marke(eingabe: dict) -> str:
 
 def konfig_pfad() -> Path:
     basis = os.environ.get("XDG_CONFIG_HOME") or str(Path.home() / ".config")
-    return Path(basis) / "hoerbuch-generator" / "sprechen.conf"
+    return Path(basis) / "stimmwerk" / "sprechen.conf"
 
 
 def konfig_lesen(pfad: Path) -> tuple[dict[str, str], list[str]]:

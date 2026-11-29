@@ -1,7 +1,7 @@
 """
 test_claude_code.py - Hook-Skript für Claude Code: Sprechmarke finden, Aufruf von sprechen.sh
 
-Der Sprechdienst wird nicht gestartet. HOERBUCH_GENERATOR zeigt auf ein Verzeichnis mit
+Der Sprechdienst wird nicht gestartet. STIMMWERK_DIR zeigt auf ein Verzeichnis mit
 einem falschen sprechen.sh, das seine Argumente und stdin mitschreibt. Nur Standardbibliothek,
 läuft deshalb auch in der CI ohne MLX.
 
@@ -63,9 +63,9 @@ class Marke(unittest.TestCase):
 
 class Ansage(unittest.TestCase):
     def test_projektordner_und_geglaetteter_name(self):
-        with mock.patch.dict(os.environ, {"CLAUDE_PROJECT_DIR": "/x/repos/hoerbuch-generator"}):
-            self.assertEqual(ansage({"cwd": "/x/repos/hoerbuch-generator/tests"}),
-                             "Aus Hoerbuch generator.")
+        with mock.patch.dict(os.environ, {"CLAUDE_PROJECT_DIR": "/x/repos/cc-telegram-bot"}):
+            self.assertEqual(ansage({"cwd": "/x/repos/cc-telegram-bot/tests"}),
+                             "Aus Cc telegram bot.")
 
     def test_ohne_ordner_keine_ansage(self):
         with mock.patch.dict(os.environ, {}, clear=True):
@@ -93,7 +93,7 @@ class Hook(unittest.TestCase):
         # XDG_RUNTIME_DIR im Testordner: Die Modus-Dateien echter Sitzungen bleiben unberührt.
         # HOME ebenso: Das Stoppwort liest settings.json und beendet den Player, der die
         # Sperre unter ~/.cache hält
-        return {"HOERBUCH_GENERATOR": str(self.tmp), "PATH": "/usr/bin:/bin",
+        return {"STIMMWERK_DIR": str(self.tmp), "PATH": "/usr/bin:/bin",
                 "HOME": str(self.tmp), "XDG_RUNTIME_DIR": str(self.tmp / "run"), **(env or {})}
 
     def _lauf(self, ereignis: str, eingabe: dict, env: dict | None = None) -> tuple[int, str]:
@@ -124,7 +124,7 @@ class Hook(unittest.TestCase):
                 ("prompt", {"prompt": "Psst", "session_id": "abc"})):
             lauf = subprocess.run([sys.executable, str(SKRIPT), ereignis],
                                   input=json.dumps(eingabe), text=True, capture_output=True,
-                                  env={"HOERBUCH_GENERATOR": str(self.tmp),
+                                  env={"STIMMWERK_DIR": str(self.tmp),
                                        "PATH": "/usr/bin:/bin", "HOME": str(self.tmp), **aus})
             self.assertEqual((lauf.returncode, lauf.stdout), (0, ""), ereignis)
             self.assertFalse(self.protokoll.exists(), ereignis)
@@ -223,14 +223,14 @@ class Hook(unittest.TestCase):
         for argumente in ([], ["Stop"], ["prompt", "zuviel"]):
             lauf = subprocess.run([sys.executable, str(SKRIPT), *argumente], input="{}",
                                   text=True, capture_output=True,
-                                  env={"HOERBUCH_GENERATOR": str(self.tmp), "PATH": "/usr/bin:/bin",
+                                  env={"STIMMWERK_DIR": str(self.tmp), "PATH": "/usr/bin:/bin",
                                        "HOME": str(self.tmp)})
             self.assertEqual(lauf.returncode, 0, argumente)
 
     def test_kaputte_eingabe_bricht_nicht_ab(self):
         lauf = subprocess.run([sys.executable, str(SKRIPT), "stop"], input="[1, 2]", text=True,
                               capture_output=True,
-                              env={"HOERBUCH_GENERATOR": str(self.tmp), "PATH": "/usr/bin:/bin",
+                              env={"STIMMWERK_DIR": str(self.tmp), "PATH": "/usr/bin:/bin",
                                    "HOME": str(self.tmp)})
         self.assertEqual(lauf.returncode, 0)
 
@@ -392,7 +392,7 @@ class Hook(unittest.TestCase):
     # --- Modus je Sitzung in einer Datei ------------------------------------------------
 
     def _modus(self) -> str | None:
-        ordner = self.tmp / "run" / "hoerbuch-generator" / "modus"
+        ordner = self.tmp / "run" / "stimmwerk" / "modus"
         dateien = list(ordner.iterdir()) if ordner.exists() else []
         return dateien[0].read_text(encoding="utf-8").strip() if len(dateien) == 1 else None
 
@@ -422,7 +422,7 @@ class Hook(unittest.TestCase):
         self.assertNotEqual(self._hinweis(START, self._command("laut")), "")
 
     def test_stumm_haelt_den_dienst_hier_an(self):
-        stumm = self.tmp / ".cache" / "hoerbuch-generator" / "stumm"
+        stumm = self.tmp / ".cache" / "stimmwerk" / "stumm"
         stumm.parent.mkdir(parents=True)
         stumm.write_text("1700000000\n", encoding="utf-8")
         antwort = {"last_assistant_message": "<!-- sprechen: Hallo. -->"}
@@ -493,7 +493,7 @@ class Hook(unittest.TestCase):
         self.assertIn("Modus nicht festgehalten", lauf.stderr)
 
     def test_alte_modus_dateien_werden_geraeumt(self):
-        ordner = self.tmp / "run" / "hoerbuch-generator" / "modus"
+        ordner = self.tmp / "run" / "stimmwerk" / "modus"
         ordner.mkdir(parents=True)
         alt = ordner / "0123456789abcdef"
         alt.write_text("aus\n", encoding="utf-8")
@@ -532,7 +532,7 @@ class Hook(unittest.TestCase):
     # --- Ersatzsatz, wenn die Sprechmarke fehlt -------------------------------------------
 
     def _log(self) -> str:
-        datei = self.tmp / "run" / "hoerbuch-generator" / "wiedergabe.log"
+        datei = self.tmp / "run" / "stimmwerk" / "wiedergabe.log"
         return datei.read_text(encoding="utf-8") if datei.exists() else ""
 
     def test_ohne_marke_im_gespraechsmodus_spricht_der_ersatzsatz(self):
@@ -584,7 +584,7 @@ class Hook(unittest.TestCase):
 
     def test_ersatzsatz_ohne_schreibrecht_fuer_das_protokoll(self):
         self._start("abc", "startup")
-        log = self.tmp / "run" / "hoerbuch-generator" / "wiedergabe.log"
+        log = self.tmp / "run" / "stimmwerk" / "wiedergabe.log"
         log.mkdir()  # ein Ordner statt der Datei: open scheitert
         rc, aufruf = self._lauf("stop", {"session_id": "abc", "last_assistant_message": "Text."})
         self.assertEqual(rc, 0)
@@ -594,7 +594,7 @@ class Hook(unittest.TestCase):
         lauf = subprocess.run([sys.executable, str(SKRIPT), "stop"],
                               input=json.dumps({"last_assistant_message": "<!-- sprechen: x -->"}),
                               text=True, capture_output=True,
-                              env={"HOERBUCH_GENERATOR": str(self.tmp / "fehlt"),
+                              env={"STIMMWERK_DIR": str(self.tmp / "fehlt"),
                                    "PATH": "/usr/bin:/bin", "HOME": str(self.tmp)})
         # HOME im Testordner: Sonst gölte die Einstellungsdatei des Geräts, auf dem der Test
         # läuft, und mit deren Gerätewahl ginge der Auftrag per ssh hinaus
@@ -620,9 +620,9 @@ class DateiOhneMlx(unittest.TestCase):
                     "XDG_CONFIG_HOME": str(self.tmp / "config"),
                     "XDG_RUNTIME_DIR": str(self.tmp / "run"), "SPRECHEN_ENTFERNT": "mac",
                     "PROTOKOLL": str(self.protokoll), "EINGABE": str(self.eingabe)}
-        self.ordner = (self.tmp / "Library" / "Caches" / "hoerbuch-generator" / "dateien"
+        self.ordner = (self.tmp / "Library" / "Caches" / "stimmwerk" / "dateien"
                        if sys.platform == "darwin"
-                       else self.tmp / "cache" / "hoerbuch-generator" / "dateien")
+                       else self.tmp / "cache" / "stimmwerk" / "dateien")
 
     def tearDown(self):
         shutil.rmtree(self.tmp, ignore_errors=True)
@@ -803,7 +803,7 @@ class Fernbetrieb(unittest.TestCase):
 
     def test_prompt_beendet_nur_die_eigene_wiedergabe_und_stoppt_dort(self):
         import claude_sprechen
-        run = self.tmp / "run" / "hoerbuch-generator"
+        run = self.tmp / "run" / "stimmwerk"
         run.mkdir(parents=True)
         # "claude_sprechen" im Aufruf: Unter Linux prüft der Hook das per /proc
         laufend = {q: subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)",
@@ -871,9 +871,9 @@ class Fernbetrieb(unittest.TestCase):
 
     def test_stoppwort_trifft_den_player_hier_und_keine_wartende_sitzung(self):
         import claude_sprechen
-        ordner = self.tmp / "run" / "hoerbuch-generator"
+        ordner = self.tmp / "run" / "stimmwerk"
         ordner.mkdir(parents=True)
-        sperre = self.tmp / ".cache" / "hoerbuch-generator" / "player.lock"
+        sperre = self.tmp / ".cache" / "stimmwerk" / "player.lock"
         # Hält die Sperre wie ein Player, der Ton bekommt: eine andere Sitzung oder ein
         # anderer Rechner über ssh
         halter = subprocess.Popen([sys.executable, "-c", claude_sprechen.SPERRE_PY, str(sperre),
@@ -950,7 +950,7 @@ class Fernbetrieb(unittest.TestCase):
                                             "quelle": "abc"})
             dauer = time.monotonic() - beginn
         self.assertEqual(rc, 0)
-        self.assertEqual(list((self.tmp / "run" / "hoerbuch-generator").glob("laeuft-*")), [])
+        self.assertEqual(list((self.tmp / "run" / "stimmwerk").glob("laeuft-*")), [])
         return dauer, protokoll.output
 
     def test_protokoll_mit_uhrzeit_auch_fuer_fremde_meldungen(self):
@@ -958,7 +958,7 @@ class Fernbetrieb(unittest.TestCase):
         self.env["SPRECHEN_PLAYER"] = "/bin/sh -c 'cat > /dev/null; echo kaputt >&2; exit 3'"
         self.assertEqual(self._lauf("stop", {"session_id": "abc", "last_assistant_message":
                                              "<!-- sprechen: Hallo. -->"}), 0)
-        log = self.tmp / "run" / "hoerbuch-generator" / "wiedergabe.log"
+        log = self.tmp / "run" / "stimmwerk" / "wiedergabe.log"
         import time
         frist = time.monotonic() + 10
         while time.monotonic() < frist and not all(t in (
@@ -1111,7 +1111,7 @@ class SperreAmPlayer(unittest.TestCase):
             (bin_ / name).write_text(f"#!/bin/sh\n{inhalt}\n", encoding="utf-8")
             (bin_ / name).chmod(0o755)
         umgebung = {"HOME": str(self.tmp), "PATH": f"{bin_}:/usr/bin:/bin"}
-        stumm = self.tmp / ".cache" / "hoerbuch-generator" / "stumm"
+        stumm = self.tmp / ".cache" / "stimmwerk" / "stumm"
         stumm.parent.mkdir(parents=True)
         stumm.write_text("1700000000\n", encoding="utf-8")
         lauf = subprocess.run(["/bin/sh", "-c", self.c.FERN_PLAYER], input=b"PCM", env=umgebung,
@@ -1309,11 +1309,11 @@ class SperreAmPlayer(unittest.TestCase):
 
 
 class Einstellungsdatei(unittest.TestCase):
-    """~/.config/hoerbuch-generator/sprechen.conf: Vorgaben je Gerät, die Umgebung gilt davor."""
+    """~/.config/stimmwerk/sprechen.conf: Vorgaben je Gerät, die Umgebung gilt davor."""
 
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="konfig"))
-        self.datei = self.tmp / ".config" / "hoerbuch-generator" / "sprechen.conf"
+        self.datei = self.tmp / ".config" / "stimmwerk" / "sprechen.conf"
         self.datei.parent.mkdir(parents=True)
         self.protokoll = self.tmp / "aufruf.txt"
         (self.tmp / "sprechen.sh").write_text(
@@ -1328,7 +1328,7 @@ class Einstellungsdatei(unittest.TestCase):
                               input=json.dumps({"last_assistant_message": "<!-- sprechen: Ja. -->"}),
                               text=True, capture_output=True, timeout=30,
                               env={"HOME": str(self.tmp), "PATH": "/usr/bin:/bin",
-                                   "HOERBUCH_GENERATOR": str(self.tmp), **(env or {})})
+                                   "STIMMWERK_DIR": str(self.tmp), **(env or {})})
 
     def test_datei_setzt_vorgaben_und_die_umgebung_gilt_davor(self):
         self.datei.write_text("# Stimme dieses Geräts\nSPRECHEN_STIMME=dozent\n"
@@ -1344,13 +1344,13 @@ class Einstellungsdatei(unittest.TestCase):
         import claude_sprechen
         self.datei.write_text(
             "SPRECHEN_GERAETE='hier notebook'\n"
-            'SPRECHEN_ENTFERNT_REPO="~/repos/hoerbuch-generator"\n'
+            'SPRECHEN_ENTFERNT_REPO="~/repos/stimmwerk"\n'
             "SPRECHEN_PLAYER=sh -c 'cat > /dev/null'\n"
             "SPRECHEN_UNTERBRECHEN=\n", encoding="utf-8")
         werte, meldungen = claude_sprechen.konfig_lesen(self.datei)
         self.assertEqual(meldungen, [])
         self.assertEqual(werte["SPRECHEN_GERAETE"], "hier notebook")
-        self.assertEqual(werte["SPRECHEN_ENTFERNT_REPO"], "~/repos/hoerbuch-generator")
+        self.assertEqual(werte["SPRECHEN_ENTFERNT_REPO"], "~/repos/stimmwerk")
         self.assertEqual(werte["SPRECHEN_UNTERBRECHEN"], "")
         import shlex
         self.assertEqual(shlex.split(werte["SPRECHEN_PLAYER"]), ["sh", "-c", "cat > /dev/null"])
@@ -1445,7 +1445,7 @@ class Tastenkuerzel(unittest.TestCase):
 
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="taste"))
-        self.ordner = self.tmp / ".cache" / "hoerbuch-generator"
+        self.ordner = self.tmp / ".cache" / "stimmwerk"
         self.ordner.mkdir(parents=True)
         self.protokoll = self.tmp / "aufruf.txt"
         (self.tmp / "sprechen.sh").write_text(f'printf "%s\\n" "$*" >> "{self.protokoll}"\n',
@@ -1458,7 +1458,7 @@ class Tastenkuerzel(unittest.TestCase):
         return subprocess.run([sys.executable, str(SKRIPT), befehl], stdin=subprocess.DEVNULL,
                               capture_output=True, text=True, timeout=30,
                               env={"HOME": str(self.tmp), "PATH": "/usr/bin:/bin",
-                                   "HOERBUCH_GENERATOR": str(self.tmp), **(env or {})})
+                                   "STIMMWERK_DIR": str(self.tmp), **(env or {})})
 
     def test_nochmal_spielt_die_letzte_antwort_unter_der_sperre(self):
         (self.ordner / "letzte.pcm").write_bytes(b"PCM-letzte")
@@ -1582,7 +1582,7 @@ class Stummschalter(unittest.TestCase):
             datei.chmod(0o755)
         self.env = {"PATH": f"{self.bin}:/usr/bin:/bin", "HOME": str(self.tmp),
                     "XDG_RUNTIME_DIR": str(self.tmp / "run"),
-                    "HOERBUCH_GENERATOR": str(self.tmp / "generator"),
+                    "STIMMWERK_DIR": str(self.tmp / "generator"),
                     "SPRECHEN_ENTFERNT": "mac", "SPRECHEN_ENTFERNT_REPO": str(self.tmp / "fern"),
                     "SPRECHEN_GERAETE": "hier buero schlaeft",
                     "PROTOKOLL": str(self.protokoll), "WURZEL": str(self.tmp)}
@@ -1601,7 +1601,7 @@ class Stummschalter(unittest.TestCase):
 
     def _stumm(self, ort: str = "") -> Path:
         basis = self.tmp / f"geraet.{ort}" if ort else self.tmp
-        return basis / ".cache" / "hoerbuch-generator" / "stumm"
+        return basis / ".cache" / "stimmwerk" / "stumm"
 
     def test_stumm_und_laut_auf_allen_geraeten(self):
         self.assertEqual(self._prompt("/sprechen stumm"),
@@ -1614,7 +1614,7 @@ class Stummschalter(unittest.TestCase):
         self.assertIn("hier --stopp\n", aufrufe)
         self.assertIn("fern --stopp\n", aufrufe)
         self.assertIn("Stummschalter an",
-                      (self.tmp / "run" / "hoerbuch-generator" / "wiedergabe.log").read_text())
+                      (self.tmp / "run" / "stimmwerk" / "wiedergabe.log").read_text())
         self.protokoll.unlink()
         self.assertEqual(self._prompt("/sprechen laut"),
                          "Gesprächsmodus: wieder laut hier und auf buero, mac. Nicht erreicht: "
@@ -1623,7 +1623,7 @@ class Stummschalter(unittest.TestCase):
             self.assertFalse(self._stumm(ort).exists(), ort)
         self.assertNotIn("--stopp", self.protokoll.read_text(encoding="utf-8"))
         # Den Modus der Sitzung fasst der Stummschalter nicht an
-        self.assertFalse((self.tmp / "run" / "hoerbuch-generator" / "modus").exists())
+        self.assertFalse((self.tmp / "run" / "stimmwerk" / "modus").exists())
 
     def test_jedes_geraet_nur_einmal(self):
         # Der Mac steht oft auch in der Gerätewahl
@@ -1688,7 +1688,7 @@ class Geraetewahl(unittest.TestCase):
         self.bin = self.tmp / "bin"
         self.bin.mkdir()
         self.protokoll = self.tmp / "aufrufe.txt"
-        self.log = self.tmp / "run" / "hoerbuch-generator" / "wiedergabe.log"
+        self.log = self.tmp / "run" / "stimmwerk" / "wiedergabe.log"
         dateien = {
             "bin/ssh": '#!/bin/sh\nprintf "ssh %s\\n" "$*" >> "$PROTOKOLL"\n'
                        'vorletztes=""; letztes=""\n'
@@ -1710,7 +1710,7 @@ class Geraetewahl(unittest.TestCase):
             datei.chmod(0o755)
         self.env = {"PATH": f"{self.bin}:/usr/bin:/bin", "HOME": str(self.tmp),
                     "XDG_RUNTIME_DIR": str(self.tmp / "run"),
-                    "HOERBUCH_GENERATOR": str(self.tmp / "generator"),
+                    "STIMMWERK_DIR": str(self.tmp / "generator"),
                     "PROTOKOLL": str(self.protokoll), "TON": str(self.tmp / "ton")}
 
     def tearDown(self):
@@ -1779,7 +1779,7 @@ class Geraetewahl(unittest.TestCase):
 
     def test_prompt_beendet_die_wiedergabe_auch_ohne_fernziel(self):
         import claude_sprechen
-        run = self.tmp / "run" / "hoerbuch-generator"
+        run = self.tmp / "run" / "stimmwerk"
         run.mkdir(parents=True)
         laufend = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)",
                                     "claude_sprechen"], start_new_session=True)
@@ -1879,7 +1879,7 @@ class Pruefen(unittest.TestCase):
         skript = "python3 $HOME/hg/integrationen/claude-code/claude_sprechen.py"
         self._settings({"Stop": self._hook(f"{skript} stop"),
                         "UserPromptSubmit": self._hook(f"{skript} prompt")})
-        lokal = {"HOERBUCH_GENERATOR": str(hg)}
+        lokal = {"STIMMWERK_DIR": str(hg)}
         rc, aus = self._pruefen(SPRECHEN_STIMMEN="notizen=dozent", **lokal)
         self.assertEqual(rc, 0, aus)
         self.assertIn("Variable  SPRECHEN_STIMMEN=notizen=dozent", aus)
@@ -1906,7 +1906,7 @@ class Pruefen(unittest.TestCase):
 
     def test_stumm_ist_ein_hinweis(self):
         self._standard("buero still")
-        stumm = self.tmp / ".cache" / "hoerbuch-generator" / "stumm"
+        stumm = self.tmp / ".cache" / "stimmwerk" / "stumm"
         stumm.parent.mkdir(parents=True)
         stumm.write_text("", encoding="utf-8")  # von Hand angelegt, ohne Zeit
         rc, aus = self._pruefen()
@@ -1945,7 +1945,7 @@ class Pruefen(unittest.TestCase):
         self._settings({"Stop": self._hook(f"{skript} stop"),
                         "UserPromptSubmit": self._hook(f"{skript} prompt"),
                         "Notification": self._hook(f"{skript} notification")})
-        datei = self.tmp / ".config" / "hoerbuch-generator" / "sprechen.conf"
+        datei = self.tmp / ".config" / "stimmwerk" / "sprechen.conf"
         datei.parent.mkdir(parents=True)
         datei.write_text("SPRECHEN_ENTFERNT=mac\nSPRECHEN_GERAETE='buero'\n", encoding="utf-8")
         rc, aus = self._pruefen()

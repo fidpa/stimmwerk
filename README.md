@@ -9,9 +9,11 @@
 
 Stimmwerk bringt Claude Code zum Sprechen. Im Gesprächsmodus schreibt Claude zu jeder Antwort eine kurze Fassung für das Ohr, und eine natürliche deutsche Stimme liest sie vor, während die geschriebene Antwort mit Code und Tabellen im Fenster stehen bleibt. Die Sprache entsteht lokal auf dem Mac mit Apple Silicon über Qwen3-TTS: keine Cloud-Stimme, kein Konto, keine Kosten. Dieselben Stimmen machen aus Büchern, Artikeln, Abschriften von Vorträgen, Skripten und eigenen Notizen Hörbücher als MP3.
 
-> **Sprachhinweis:** Diese Dokumentation ist durchgehend deutsch, weil Stimmwerk für deutsche Texte gebaut ist und sich an ein deutschsprachiges Publikum richtet.
+https://github.com/user-attachments/assets/be0cea4a-747c-4ea3-bbe7-90e152b978f6
 
-> **Früherer Name:** Bis v0.16.0 hieß das Projekt Hörbuch-Generator. Die Ordner für Einstellungen, Zwischenspeicher und Protokolle heißen weiter `hoerbuch-generator`, etwa `~/.config/hoerbuch-generator`. So läuft eine bestehende Einrichtung ohne Umzug weiter.
+*Mit Ton ansehen: Claude behebt einen fehlschlagenden Test. Im Fenster steht die ausführliche Antwort mit Ursache und Änderung, die Stimme sagt dazu zwei Sätze.*
+
+> **Sprachhinweis:** Diese Dokumentation ist durchgehend deutsch, weil Stimmwerk für deutsche Texte gebaut ist und sich an ein deutschsprachiges Publikum richtet. Für englische Texte gibt es [voicemill](https://github.com/fidpa/voicemill): Die Portierung folgt dem Code von Stimmwerk Datei für Datei und spricht mit englischen Stimmen.
 
 > **Hinweis an Claude:** Lies diese Datei ganz, bevor du etwas startest, und folge dem Abschnitt [Anleitung für Claude](#anleitung-für-claude) am Ende. Alles, was du über Entscheidungen und Fallstricke wissen musst, steht in dieser Datei.
 
@@ -139,7 +141,7 @@ echo "Text" | ./sprechen.sh -v dozent -t 1.1       # Text von stdin, andere Stim
 ./sprechen.sh --beenden
 ```
 
-Der erste Aufruf startet im Hintergrund einen Dienst (`werkzeuge/sprechdienst.py`), der das Modell geladen hält und über einen Unix-Socket Aufträge annimmt. Er teilt den Text in Sätze und erzeugt den nächsten, während der vorige klingt. Nach 20 Minuten ohne Auftrag beendet er sich und gibt den Speicher frei; `SPRECHDIENST_LEERLAUF` (Sekunden, in der Umgebung oder in `~/.config/hoerbuch-generator/sprechen.conf`) setzt eine andere Zeit. Stimmen, Tempo und Atem-Absenkung sind dieselben wie bei `vorlesen.sh`, ebenso die Prüfung je Stück; ein Stück, das zweimal misslingt, wird übersprungen statt den Auftrag abzubrechen. Das Protokoll des Dienstes steht in `~/Library/Logs/hoerbuch-generator/sprechdienst.log`.
+Der erste Aufruf startet im Hintergrund einen Dienst (`werkzeuge/sprechdienst.py`), der das Modell geladen hält und über einen Unix-Socket Aufträge annimmt. Er teilt den Text in Sätze und erzeugt den nächsten, während der vorige klingt. Nach 20 Minuten ohne Auftrag beendet er sich und gibt den Speicher frei; `SPRECHDIENST_LEERLAUF` (Sekunden, in der Umgebung oder in `~/.config/stimmwerk/sprechen.conf`) setzt eine andere Zeit. Stimmen, Tempo und Atem-Absenkung sind dieselben wie bei `vorlesen.sh`, ebenso die Prüfung je Stück; ein Stück, das zweimal misslingt, wird übersprungen statt den Auftrag abzubrechen. Das Protokoll des Dienstes steht in `~/Library/Logs/stimmwerk/sprechdienst.log`.
 
 **Lautstärke:** Die Stimmen liegen bei rund −21 LUFS (Lautheit nach EBU R 128), Musik bei Streamingdiensten bei rund −14 LUFS. Neben Musik geht die Stimme deshalb unter. `--lauter DB` hebt sie um 0 bis 15 dB an, ein Limiter hält die Spitzen bei −1,5 dBFS. Mit `--lauter 8` lag `marketing.wav` bei −14 LUFS (gemessen am 26.11.2026). Ohne die Option bleibt der Pegel wie erzeugt. Eine Kurzform gibt es nicht, weil `-l` bei `vorlesen.sh` die Stimmen auflistet.
 
@@ -151,7 +153,7 @@ Der erste Aufruf startet im Hintergrund einen Dienst (`werkzeuge/sprechdienst.py
 echo "Das ist ein Satz vom Mac." | ssh mac '~/stimmwerk/sprechen.sh --liefern -' | aplay -q -t raw -f S16_LE -r 24000 -c 1
 ```
 
-**Als Datei:** Mit `--datei` legt der Dienst die Sprache als MP3 unter `~/Library/Caches/hoerbuch-generator/dateien/` ab und gibt den Pfad aus, etwa zum Einbetten in eine Chat-Oberfläche. Dateien älter als sieben Tage löscht der nächste Aufruf. Auf einem Gerät ohne MLX holt `sprechen.sh --datei` den Ton seit v0.17.0 über ssh von einem Mac (`integrationen/claude-code/README.md`, „Ohne MLX“).
+**Als Datei:** Mit `--datei` legt der Dienst die Sprache als MP3 unter `~/Library/Caches/stimmwerk/dateien/` ab und gibt den Pfad aus, etwa zum Einbetten in eine Chat-Oberfläche. Dateien älter als sieben Tage löscht der nächste Aufruf. Auf einem Gerät ohne MLX holt `sprechen.sh --datei` den Ton seit v0.17.0 über ssh von einem Mac (`integrationen/claude-code/README.md`, „Ohne MLX“).
 
 **Claude Code:** Fertig angebunden ist der Dienst an Claude Code. Mit `/sprechen` hängt Claude jeder Antwort eine kurze, für das Ohr geschriebene Fassung an, und zwei Hooks geben sie an `sprechen.sh`. Zwei weitere sind optional: einer schaltet den Modus in jeder Sitzung von Anfang an ein, einer sagt an, wenn Claude auf eine Freigabe wartet. `claude_sprechen.py pruefen` meldet, ob auf einem Gerät alles dafür da ist. Hook-Skript, Command und Einrichtung: [integrationen/claude-code/](integrationen/claude-code/README.md).
 

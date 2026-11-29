@@ -287,7 +287,7 @@ class Leerlaufzeit(unittest.TestCase):
         import sprechdienst
         self.s = sprechdienst
         self.tmp = tempfile.TemporaryDirectory()
-        self.datei = Path(self.tmp.name) / "hoerbuch-generator" / "sprechen.conf"
+        self.datei = Path(self.tmp.name) / "stimmwerk" / "sprechen.conf"
         self.datei.parent.mkdir()
         umgebung = {k: v for k, v in os.environ.items() if k != "SPRECHDIENST_LEERLAUF"}
         self.env = unittest.mock.patch.dict(os.environ, {**umgebung,

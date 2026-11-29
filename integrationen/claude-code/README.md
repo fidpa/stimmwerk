@@ -62,7 +62,7 @@ nach `/clear` und nach dem Kompaktieren. Ohne Aufruf von `/sprechen` spricht des
 Sitzung, auch Sitzungen, die im Hintergrund arbeiten; der Hook erkennt sie nicht.
 
 Den Modus, den `/sprechen` setzt, hält der UserPromptSubmit-Hook je Sitzung in einer Datei fest
-(`hoerbuch-generator/modus/` unter `XDG_RUNTIME_DIR`, sonst `~/.cache`; Dateien älter als 30 Tage
+(`stimmwerk/modus/` unter `XDG_RUNTIME_DIR`, sonst `~/.cache`; Dateien älter als 30 Tage
 räumt das nächste Schreiben weg). Beim Kompaktieren und beim Fortsetzen bleibt die
 Sitzungskennung gleich, und der SessionStart-Hook gibt den gesetzten Modus aus: nach
 `/sprechen aus` keinen Kontext, nach `/sprechen datei` den Abschnitt „Bei datei“ samt den Regeln
@@ -166,7 +166,7 @@ Wechselt die sprechende Sitzung, beginnt die Antwort mit dem Namen des Projektor
 „Aus Notizen.“ für einen Ordner `notizen`.
 
 **Stummschalter für alle Sitzungen:** `/sprechen stumm` in irgendeiner Sitzung legt die Datei
-`~/.cache/hoerbuch-generator/stumm` an, und zwar auf diesem Gerät, auf jedem Gerät aus
+`~/.cache/stimmwerk/stumm` an, und zwar auf diesem Gerät, auf jedem Gerät aus
 `SPRECHEN_GERAETE` und auf dem Mac aus `SPRECHEN_ENTFERNT`. Was dort gerade klingt, bricht ab,
 und der Dienst leert seine Warteschlange. Solange die Datei liegt, spielt das Gerät nichts: Der
 Player unter der Sperre startet nicht, und der Dienst spielt selbst nichts ab, gleich aus
@@ -194,7 +194,7 @@ Ausgabe ab; `SPRECHEN_UNTERBRECHEN=1` stellt das wieder her.
 (`SPRECHEN_LAUTER=12 <REPO>/.venv/bin/python …`) oder unter `env` in den Einstellungen von
 Claude Code.
 
-**Einstellungsdatei:** `~/.config/hoerbuch-generator/sprechen.conf` (unter `XDG_CONFIG_HOME`, wenn
+**Einstellungsdatei:** `~/.config/stimmwerk/sprechen.conf` (unter `XDG_CONFIG_HOME`, wenn
 gesetzt), eine Zeile `NAME=WERT` je Variable, Werte wie in der Shell gequotet, `#` beginnt einen
 Kommentar:
 
@@ -302,7 +302,7 @@ Erwartet wird `Device(gpu, 0)`.
 
 **So verhält es sich:** Der Stop-Hook übergibt die Wiedergabe einem Hintergrundprozess und
 kehrt sofort zurück. Mehrere Sitzungen dieses Geräts sprechen nacheinander, eine Sperre unter
-`$XDG_RUNTIME_DIR/hoerbuch-generator/` (sonst `~/.cache/hoerbuch-generator/`) hält sie in der
+`$XDG_RUNTIME_DIR/stimmwerk/` (sonst `~/.cache/stimmwerk/`) hält sie in der
 Reihe. Ein Stoppwort beendet die Wiedergabe der eigenen Sitzung hier sofort und stoppt den
 Auftrag auf dem Mac. Läuft für die Sitzung nichts, stoppt es die Wiedergabe, die hier gerade
 klingt, was der Dienst auf dem Mac selbst abspielt, und, mit Gerätewahl, den Player auf jedem Gerät
@@ -344,7 +344,7 @@ den Player, sobald die Verbindung fort ist.
 
 **Mehrere Rechner, ein Gerät:** Landen Antworten von zwei Rechnern auf demselben Gerät, etwa vom
 Server und vom Mac auf dem Notebook, spielt das Gerät sie nacheinander. Der Player dort nimmt eine
-Sperre (`~/.cache/hoerbuch-generator/player.lock`), sobald der erste Ton ankommt, und gibt sie
+Sperre (`~/.cache/stimmwerk/player.lock`), sobald der erste Ton ankommt, und gibt sie
 mit seinem Ende frei. Genauer hält ein kleiner Python-Prozess die Sperre, startet den Player als
 Kind, reicht ihm den Ton weiter und schreibt ihn für das Tastenkürzel „Nochmal“ mit (unten).
 Ohne die Sperre klangen die Antworten übereinander: Der Mac rechnet sie
@@ -379,7 +379,7 @@ Drei Befehle für Tastenkürzel auf dem Gerät, das spielt. Sie lesen kein stdin
 | `python3 <REPO>/integrationen/claude-code/claude_sprechen.py taste-stumm` | legt den Stummschalter um wie `/sprechen stumm` und `/sprechen laut`, je nachdem, ob dieses Gerät gerade stumm ist, und gibt die Meldung aus. Die Geräte liest es aus der Einstellungsdatei und aus `settings.json`; ssh muss ohne Rückfrage durchgehen |
 
 Für „Nochmal“ schreibt der Player unter der Sperre den Ton mit
-(`~/.cache/hoerbuch-generator/letzte.pcm`, rund 50 KB je Sekunde), ebenso der Dienst, was er
+(`~/.cache/stimmwerk/letzte.pcm`, rund 50 KB je Sekunde), ebenso der Dienst, was er
 selbst abspielt. Eine abgebrochene Antwort liegt dort nur bis zur Stelle des Abbruchs; ein
 abgebrochenes „Nochmal“ kürzt sie nicht. Ohne `python3` auf dem Gerät gibt es weder Sperre noch
 Mitschnitt. Anders als ein Stoppwort muss das Kürzel nicht erst als Eingabe in einem Fenster
@@ -403,7 +403,7 @@ Ein Handy erreicht der Hook nicht, es hat kein ssh. Manche Oberflächen spielen 
 Audiodatei ab, die in der Antwort eingebettet ist; T3 Code zeigt eine Markdown-Einbettung auf
 eigener Zeile als Player, auf dem iPhone seit Version 2.2.0 (28.10.2026), gestartet per Tippen.
 `/sprechen datei` schaltet dafür um: Claude ruft vor jeder Antwort `sprechen.sh --datei` auf,
-das die gesprochene Fassung als MP3 unter `~/Library/Caches/hoerbuch-generator/dateien/` ablegt
+das die gesprochene Fassung als MP3 unter `~/Library/Caches/stimmwerk/dateien/` ablegt
 (auf einem Gerät ohne MLX siehe unten) und den Pfad ausgibt, und bettet die Datei am Ende der
 Antwort ein. Eine Sprechmarke gibt es in diesem Modus nicht, der Stop-Hook bleibt still, auch
 wenn doch eine Marke dasteht. Der Modus
@@ -420,7 +420,7 @@ Sekunden für zwei Sätze bei geladenem Modell.
 so auf jedem Gerät derselbe. `datei` holt den Ton wie der Fernbetrieb mit `sprechen.sh --liefern`
 über ssh vom Mac aus `SPRECHEN_ENTFERNT` und legt ihn hier ab: als MP3, wenn `ffmpeg` da ist,
 sonst als WAV (24 kHz, mono, 16 Bit). Die WAV spielt T3 Code auf dem Handy ebenso ab (geprüft am
-28.11.2026). Ablage unter `${XDG_CACHE_HOME:-~/.cache}/hoerbuch-generator/dateien/`, auf macOS
+28.11.2026). Ablage unter `${XDG_CACHE_HOME:-~/.cache}/stimmwerk/dateien/`, auf macOS
 wie beim Dienst, mit derselben Frist von sieben Tagen. Stimme, Tempo und Anhebung kommen aus den
 Optionen, sonst wie beim Stop-Hook aus `SPRECHEN_STIMME`, `SPRECHEN_TEMPO` und `SPRECHEN_LAUTER`.
 Diese Variablen, `SPRECHEN_ENTFERNT` und `SPRECHEN_ENTFERNT_REPO` gelten wie im Stop-Hook: eine
@@ -473,7 +473,7 @@ Exit-Code nicht. Grenze: Hooks in den Einstellungen eines Projekts (`.claude/set
 |---|---|---|
 | Keine Ansage, wenn Claude auf eine Freigabe wartet | Notification-Hook fehlt, die Sitzung ist nicht im Gesprächsmodus, oder die Freigabe kam vor Ablauf von rund sechs Sekunden | `pruefen`; den Grund nennt die Zeile `Hinweis … ohne Ton` auf stderr des Hooks. Im Fernbetrieb braucht der Hook dieselben Variablen wie der Stop-Hook |
 | Ein Bot oder ein zeitgesteuerter Lauf spricht, oder seine Antworten enden mit `<!-- sprechen: … -->` | Der Dienst lädt die Einstellungen des Nutzers, und der SessionStart-Hook schaltet den Modus ein | `SPRECHEN_AUS=1` in der Umgebung des Dienstes, etwa `Environment=` in seiner systemd-Unit; danach den Dienst neu starten |
-| Kein Ton, `./sprechen.sh --status` meldet `"zustand": "aus"` | Hooks fehlen oder greifen nicht | Hook-Einträge prüfen; Protokoll `~/Library/Logs/hoerbuch-generator/sprechdienst.log` |
+| Kein Ton, `./sprechen.sh --status` meldet `"zustand": "aus"` | Hooks fehlen oder greifen nicht | Hook-Einträge prüfen; Protokoll `~/Library/Logs/stimmwerk/sprechdienst.log` |
 | `Modell nicht ladbar: … No Metal device available` | Der Dienst wurde aus einer Sandbox gestartet | `./sprechen.sh --beenden` im Terminal; den nächsten Start übernimmt der Hook |
 | Kein Ton, obwohl der Dienst läuft | Die Antwort trägt keine Sprechmarke | `/sprechen` erneut aufrufen |
 | Ausgabe bricht mitten im Satz ab | Stoppwort, oder `SPRECHEN_UNTERBRECHEN=1` und eine neue Eingabe oder der Bericht eines Hintergrund-Agenten in derselben Sitzung | gewollt beim Stoppwort; sonst `SPRECHEN_UNTERBRECHEN` entfernen |
