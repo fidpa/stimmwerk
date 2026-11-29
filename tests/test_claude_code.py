@@ -56,6 +56,11 @@ class Marke(unittest.TestCase):
         antwort = "Tabelle …\n\n<!-- sprechen:\n  Erster Satz.\n  Zweiter Satz.\n-->"
         self.assertEqual(gesprochener_text(antwort), "Erster Satz. Zweiter Satz.")
 
+    def test_marke_von_voicemill_zaehlt_auch(self):
+        self.assertEqual(gesprochener_text("Text\n<!-- speak: Die Tests sind grün. -->"),
+                         "Die Tests sind grün.")
+        self.assertEqual(gesprochener_text("<!-- sprechen: alt -->\n<!-- Speak : neu -->"), "neu")
+
     def test_letzte_marke_gewinnt(self):
         self.assertEqual(gesprochener_text("<!-- sprechen: alt -->\nText\n<!-- Sprechen : neu -->"),
                          "neu")

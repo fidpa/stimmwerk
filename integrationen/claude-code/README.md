@@ -149,6 +149,11 @@ ihn beendet; den nächsten Start übernimmt der Hook.
 
 Der Modus gilt je Sitzung.
 
+**Marke von voicemill:** Der Stop-Hook liest auch `<!-- speak: … -->`, die Marke von
+[voicemill](https://github.com/fidpa/voicemill), dem englischen Port. Wer mit diesen Hooks am Code
+von voicemill arbeitet, liest sie dort in Doku, Command und Tests, und Claude übernimmt sie dann
+oft. Gesprochen wird weiter mit den Stimmen von Stimmwerk.
+
 **Antwort ohne Sprechmarke:** Vergisst Claude im Gesprächsmodus die Marke, etwa nach einer langen
 Kette von Werkzeugaufrufen, sagt der Stop-Hook „Fertig, die Antwort steht im Text.“ und schreibt
 eine Zeile `Antwort ohne Sprechmarke` in `wiedergabe.log` (im Zustandsordner wie die Modus-Datei).

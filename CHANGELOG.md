@@ -6,6 +6,15 @@ dokumentiert.
 Das Format orientiert sich an [Keep a Changelog](https://keepachangelog.com/de/1.1.0/),
 und dieses Projekt folgt [Semantic Versioning](https://semver.org/lang/de/).
 
+## [0.19.1] - 2026-11-29: Stop-Hook liest auch die Marke von voicemill
+
+### Behoben
+
+- **Marke von voicemill.** Der Stop-Hook liest jetzt auch `<!-- speak: … -->`. Wer mit den
+  Hooks von Stimmwerk am Code von voicemill arbeitet, liest diese Marke dort überall, und Claude
+  übernahm sie oft: In einer Sitzung trugen 20 von 52 Marken `speak`. Der Hook sprach dann nur
+  den Ersatzsatz „Fertig, die Antwort steht im Text.“
+
 ## [0.19.0] - 2026-11-29: Ordner und Variable heißen stimmwerk
 
 ### Geändert
@@ -506,6 +515,7 @@ und dieses Projekt folgt [Semantic Versioning](https://semver.org/lang/de/).
 - **Test der Hörfassung** mit einem selbst erzeugten Test-PDF und erwarteter Ausgabe von
   `hoerfassung.py` und `pruefen.py`, als eigener Job in der CI
 
+[0.19.1]: https://github.com/fidpa/stimmwerk/releases/tag/v0.19.1
 [0.19.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.19.0
 [0.18.1]: https://github.com/fidpa/stimmwerk/releases/tag/v0.18.1
 [0.18.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.18.0

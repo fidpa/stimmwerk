@@ -150,7 +150,9 @@ COMMAND_ARGS = re.compile(r"<command-args>(.*?)</command-args>", re.DOTALL)
 # Uhrzeit in jeder Zeile: wiedergabe.log sammelt Meldungen mehrerer Hintergrundprozesse
 LOG_FORMAT = "%(asctime)s claude_sprechen: %(message)s"
 LOG_ZEIT = "%Y-%m-%d %H:%M:%S"
-MARKE = re.compile(r"<!--\s*sprechen\s*:(.*?)-->", re.DOTALL | re.IGNORECASE)
+# "speak" ist die Marke von voicemill, dem englischen Port. Wer mit diesen Hooks an dessen Code
+# arbeitet, liest sie dort ueberall, und Claude uebernimmt sie dann oft (29.11.2026: 20 von 52).
+MARKE = re.compile(r"<!--\s*(?:sprechen|speak)\s*:(.*?)-->", re.DOTALL | re.IGNORECASE)
 STIMME = "marketing"
 TEMPO = "1.1"
 LAUTER = "8"
