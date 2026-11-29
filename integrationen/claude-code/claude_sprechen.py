@@ -47,7 +47,8 @@ steht in README.md daneben; hier nur das Nötigste zum Lesen des Codes:
   einem Prüfwert über Datei, Optionen und Link; --anwenden mit diesem Prüfwert schreibt nur, wenn
   alles noch so ist. Eingetragen werden das Python und das Skript, mit denen der Befehl läuft,
   hinter einem Schutz, der den Hook still enden lässt, wenn Python oder Skript fehlen (etwa nach
-  dem Löschen der App). Einträge anderer Installationen ändert nur --umstellen, und darin nur
+  dem Löschen der App); eigene Einträge ohne ihn bekommen ihn nachträglich (Aktion
+  „geschützt“). Einträge anderer Installationen ändert nur --umstellen, und darin nur
   Python und Skript; andere Hooks, Präfixe und Felder bleiben. Ein Befehl, der mehr aufruft als
   dieses Skript, bleibt unberührt und ist ein Konflikt. Vor dem Schreiben entsteht eine
   Sicherung; ein Symlink settings.json bleibt ein Symlink.
@@ -2049,6 +2050,27 @@ def hook_befehl(unterbefehl: str, praefix: str = "") -> str:
     return f"{_schutz_text()}{vor}{_aufruf()} {unterbefehl}"
 
 
+def mit_schutz(e: Eintrag) -> str | None:
+    """Befehl eines eigenen Eintrags mit dem Schutz vorn, für Python und Skript, die er schon
+    aufruft; der Rest bleibt Text, wie er war. None, wenn er ihn schon hat oder keiner möglich
+    ist (Exec-Form ohne Shell). Ein Schutz nur mit [ -x PYTHON ] aus früheren Fassungen wird
+    ersetzt: Fehlt nur das Skript, endete der Hook sonst mit Exit 2."""
+    woerter = _woerter(e.befehl)
+    n = _schutz(woerter)
+    if e.exec_form or (n and woerter[4][0] == "&&"):
+        return None
+    # Python und Skript als Rohtext, wie der Aufruf sie schreibt: Neu gequotet bliebe ein ~ oder
+    # $HOME ungeöffnet, der Schutz schlüge immer an, und der Hook endete jedes Mal still
+    roh: dict[str, str] = {}
+    for text, _, _ in woerter[n:]:
+        for name, wert in (("python", e.python), ("skript", e.skript)):
+            if wert and name not in roh and _wort(text) == wert:
+                roh[name] = text
+    pruefen = [f"[ -x {roh['python']} ]"] if "python" in roh else []
+    pruefen.append(f"[ -f {roh.get('skript', shlex.quote(e.skript))} ]")
+    return " && ".join(pruefen) + " || exit 0; " + e.befehl[e.anfang:]
+
+
 def umgestellt(e: Eintrag) -> str:
     """Befehl eines Eintrags auf diese Installation umgestellt: Schutz, Python und Skript werden
     ersetzt, alles andere bleibt Text, wie es war (env, cd x &&, das Präfix, der Unterbefehl)."""
@@ -2170,8 +2192,15 @@ def plan_eintragen(daten: dict, ereignisse: list[str],
         # Zwei Einträge hießen: jede Antwort doppelt. Einer bleibt oder wird umgestellt, die
         # übrigen fallen weg
         if eigene:
-            schritte.append({"ereignis": ereignis, "aktion": "vorhanden",
-                             "befehl": eigene[0].befehl})
+            # Ein eigener Eintrag ohne Schutz (von Hand oder vor v0.21.0 eingetragen) bekommt ihn
+            geschuetzt = mit_schutz(eigene[0])
+            if geschuetzt is None:
+                schritte.append({"ereignis": ereignis, "aktion": "vorhanden",
+                                 "befehl": eigene[0].befehl})
+            else:
+                hooks[ereignis][eigene[0].gruppe]["hooks"][eigene[0].hook]["command"] = geschuetzt
+                schritte.append({"ereignis": ereignis, "aktion": "geschützt",
+                                 "befehl": geschuetzt})
             ueberzaehlig = eigene[1:] + fremde
         elif fremde:
             erster = fremde[0]

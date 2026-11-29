@@ -79,12 +79,17 @@ jobs:
           ASC_API_ISSUER_ID: ${{ secrets.ASC_API_ISSUER_ID }}
           ASC_API_PRIVATE_KEY_BASE64: ${{ secrets.ASC_API_PRIVATE_KEY_BASE64 }}
         # Das Passwort des Zertifikats darf leer sein und wird nicht geprüft. gh secret list
-        # zeigt leere Werte nicht, deshalb hier
+        # zeigt leere Werte nicht, deshalb hier; dazu die Form der beiden IDs, sonst fiele ein
+        # falscher Wert erst nach dem Bau bei notarytool auf (v0.22.0: eine Issuer-ID ohne UUID)
         run: |
           fehlt=0
           for name in DEVELOPER_ID_CERT_BASE64 ASC_API_KEY_ID ASC_API_ISSUER_ID ASC_API_PRIVATE_KEY_BASE64; do
             if [ -z "${!name}" ]; then echo "::error::Secret ${name} fehlt oder ist leer"; fehlt=1; fi
           done
+          [[ "${ASC_API_ISSUER_ID}" =~ ^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$ ]] \
+            || { echo "::error::ASC_API_ISSUER_ID ist keine UUID"; fehlt=1; }
+          [[ "${ASC_API_KEY_ID}" =~ ^[A-Z0-9]{10}$ ]] \
+            || { echo "::error::ASC_API_KEY_ID hat nicht die Form von zehn Zeichen A-Z, 0-9"; fehlt=1; }
           exit "${fehlt}"
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1

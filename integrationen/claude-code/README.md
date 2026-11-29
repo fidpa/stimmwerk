@@ -62,7 +62,9 @@ Ziel, und der Link bleibt. Laufende Sitzungen übernehmen geänderte Hooks meist
 
 Eingetragen werden das Python und das Skript dieser Installation, mit einem Schutz davor: Fehlt
 eines von beiden, etwa nach dem Löschen oder Verschieben des Ordners, endet der Hook still, statt
-bei jeder Eingabe einen Fehler zu melden. Andere Hooks und Felder wie `async` bleiben, wie sie
+bei jeder Eingabe einen Fehler zu melden. Eigene Einträge ohne diesen Schutz, etwa von Hand
+eingetragen, bekommen ihn nachträglich; der Befehl dahinter bleibt, wie er ist. Andere Hooks und
+Felder wie `async` bleiben, wie sie
 sind. `--umstellen` ersetzt in einem fremden Eintrag nur Python und Skript; ein Präfix wie
 `SPRECHEN_GERAETE='hier macbook'`, ein `env` oder `cd x &&` davor und der Unterbefehl bleiben. Stehen
 zwei Einträge für dasselbe Ereignis da, bleibt einer, sonst spräche jede Antwort doppelt.

@@ -2429,6 +2429,40 @@ class Einrichtung(unittest.TestCase):
         self.assertTrue(e.eigen)
         self.assertFalse(e.einfach)
 
+    def test_eigener_eintrag_ohne_schutz_bekommt_ihn(self):
+        # Von Hand oder vor v0.21.0 eingetragen: eintragen setzt den Schutz davor, der Rest bleibt
+        alt = f"SPRECHEN_LAUTER=6 {sys.executable} {SKRIPT} stop"
+        self._schreiben({"hooks": {"Stop": [{"hooks": [
+            {"type": "command", "async": True, "command": alt}]}]}})
+        rc, plan = self._json("eintragen")
+        self.assertEqual(rc, 0, plan)
+        self.assertIn("geschützt", [s["aktion"] for s in plan["schritte"]])
+        self.assertEqual(self._json("eintragen", "--anwenden", plan["pruefwert"])[0], 0)
+        hook = json.loads(self.settings.read_text(encoding="utf-8"))["hooks"]["Stop"][0]["hooks"][0]
+        self.assertTrue(hook["command"].startswith(f"[ -x {sys.executable} ] && [ -f {SKRIPT} ]"))
+        self.assertTrue(hook["command"].endswith(alt))
+        self.assertTrue(hook["async"])
+        self.assertEqual(subprocess.run(["/bin/sh", "-n", "-c", hook["command"]]).returncode, 0)
+        _, zweiter = self._json("eintragen")
+        self.assertEqual([s["aktion"] for s in zweiter["schritte"] if s["ereignis"] == "Stop"],
+                         ["vorhanden"])
+
+    def test_schutz_nimmt_pfade_wie_geschrieben(self):
+        # ~ und $HOME bleiben ungequotet, sonst prüfte der Schutz einen Pfad, den es nie gibt
+        import claude_sprechen
+        skript = "~/r/integrationen/claude-code/claude_sprechen.py"
+        e = claude_sprechen.eintrag_zerlegen("Stop", 0, 0,
+                                             f'"$HOME/r/.venv/bin/python" {skript} stop')
+        neu = claude_sprechen.mit_schutz(e)
+        self.assertTrue(neu.startswith(f'[ -x "$HOME/r/.venv/bin/python" ] && [ -f {skript} ]'))
+        # Ein alter Schutz nur mit -x wird ersetzt, ein neuer bleibt
+        alt = claude_sprechen.eintrag_zerlegen(
+            "Stop", 0, 0, f"[ -x /p/python ] || exit 0; /p/python {skript} stop")
+        self.assertEqual(claude_sprechen.mit_schutz(alt),
+                         f"[ -x /p/python ] && [ -f {skript} ] || exit 0; /p/python {skript} stop")
+        self.assertIsNone(claude_sprechen.mit_schutz(
+            claude_sprechen.eintrag_zerlegen("Stop", 0, 0, claude_sprechen.mit_schutz(alt))))
+
     def test_exec_form_wird_erkannt(self):
         self._schreiben({"hooks": {"Stop": [{"hooks": [
             {"type": "command", "command": sys.executable, "args": [str(SKRIPT), "stop"]}]}]}})

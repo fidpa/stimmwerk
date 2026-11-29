@@ -6,6 +6,26 @@ dokumentiert.
 Das Format orientiert sich an [Keep a Changelog](https://keepachangelog.com/de/1.1.0/),
 und dieses Projekt folgt [Semantic Versioning](https://semver.org/lang/de/).
 
+## [0.22.1] - 2026-11-29: Schutz auch für ältere Hooks
+
+### Geändert
+
+- **`eintragen` schützt ältere eigene Einträge.** Hooks dieses Skripts, die ohne den Schutz
+  `[ -x PYTHON ] && [ -f SKRIPT ] || exit 0;` eingetragen sind (von Hand oder vor v0.21.0), bekommen
+  ihn vorn dazu; ein älterer Schutz, der nur das Python prüft, wird ersetzt. Python und Skript
+  übernimmt er so, wie der Befehl sie schreibt, damit `~` und `$HOME` aufgelöst werden; der Rest
+  des Befehls bleibt unverändert. Fehlt später das Skript, etwa nach dem Verschieben des Klons,
+  endet der Hook still, statt jede Eingabe in Claude Code zu blockieren.
+
+### Behoben
+
+- **Prüfung der Secrets für die Mac-App.** Der erste Schritt von `app.yml` prüft jetzt auch die
+  Form der Issuer-ID (UUID) und der Schlüssel-ID der App-Store-Connect-API. Ein falscher Wert fiel
+  sonst erst nach dem Bau bei der Notarisierung auf.
+- **Installation aus dem Tap in der Release-Kette.** `brew audit --online` lief auf dem Runner ohne
+  Token ins Rate-Limit der GitHub-API und machte den letzten Job von v0.22.0 rot; der Job setzt
+  jetzt `HOMEBREW_GITHUB_API_TOKEN`.
+
 ## [0.22.0] - 2026-11-29: Mac-App für die Menüleiste
 
 ### Hinzugefügt
@@ -637,6 +657,7 @@ und dieses Projekt folgt [Semantic Versioning](https://semver.org/lang/de/).
 - **Test der Hörfassung** mit einem selbst erzeugten Test-PDF und erwarteter Ausgabe von
   `hoerfassung.py` und `pruefen.py`, als eigener Job in der CI
 
+[0.22.1]: https://github.com/fidpa/stimmwerk/releases/tag/v0.22.1
 [0.22.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.22.0
 [0.21.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.21.0
 [0.20.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.20.0

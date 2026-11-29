@@ -209,10 +209,15 @@ jobs:
     needs: cask
     runs-on: macos-15
     timeout-minutes: 30
+    permissions:
+      contents: read
     steps:
       - name: Installieren, Signatur und Gatekeeper
         env:
           HOMEBREW_NO_AUTO_UPDATE: '1'
+          # brew audit --online fragt die GitHub-API; ohne Token teilt sich der Runner 60
+          # Anfragen je Stunde mit allen Läufen auf derselben Adresse (v0.22.0 scheiterte daran)
+          HOMEBREW_GITHUB_API_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           brew tap fidpa/stimmwerk
