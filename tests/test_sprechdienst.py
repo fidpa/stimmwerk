@@ -1,7 +1,7 @@
 """
 test_sprechdienst.py - Satzteilung und Protokoll des Sprechdienstes, ohne Modell
 
-Die Sprachausgabe selbst bleibt aussen vor: Sie braucht MLX, eine GPU und rund 2 GB
+Die Sprachausgabe selbst bleibt aussen vor: Sie braucht MLX, eine GPU und rund 3 GB
 Modelle. Geprueft wird, wie der Text in Stuecke zerfaellt und wie der Dienst ueber den
 Socket antwortet. Dafuer ersetzt der Test den Sprecher-Thread durch einen, der nichts
 laedt. Ohne numpy und soundfile (CI-Lauf nur mit PyMuPDF) wird der Test uebersprungen.

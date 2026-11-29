@@ -54,7 +54,7 @@ Stimmwerk verbindet eine natürliche Stimme, die vollständig auf dem Mac läuft
 ## Voraussetzungen
 
 - **Ein Mac mit Apple Silicon** (M1 oder neuer)
-- **Platz:** rund 1,5 GB für die Programme und 2 GB für die Sprachmodelle
+- **Platz:** rund 1,5 GB für die Programme und 3 GB für die Sprachmodelle
 - **Internet nur beim ersten Lauf,** für den Download der Modelle; danach läuft alles offline
 - [Homebrew](https://brew.sh) mit `ffmpeg` (`brew install ffmpeg`), für Word- und Markdown-Dateien zusätzlich `pandoc`
 - [uv](https://docs.astral.sh/uv/) (`brew install uv`, empfohlen, besorgt Python selbst) oder Python 3.10 bis 3.12 (`brew install python@3.12`)
@@ -138,6 +138,7 @@ echo "Text" | ./sprechen.sh -v dozent -t 1.1       # Text von stdin, andere Stim
 ./sprechen.sh --warten "Probe."                    # warten und Zeiten als JSON zeigen
 ./sprechen.sh --stopp                              # Ausgabe abbrechen, Warteschlange leeren
 ./sprechen.sh --status                             # Zustand, Ladezeit, letzter Auftrag
+./sprechen.sh --vorstart                           # Dienst starten, sofort zurück
 ./sprechen.sh --beenden
 ```
 
@@ -214,13 +215,14 @@ requirements.txt            getestete Paketversionen
 stimmen/<name>.wav, .txt    Stimmen: Aufnahme und gesprochener Text
 werkzeuge/qwen.py           Vertonung in Stücken, mit Prüfung und zweitem Versuch je Stück
 werkzeuge/sprechdienst.py   Dienst mit geladenem Modell: Satz für Satz in den Lautsprecher
+werkzeuge/modelle.py        Sprachmodelle vorab prüfen und laden, mit Fortschritt
 werkzeuge/atem.py           Atemzüge erkennen und absenken; auch einzeln für fertige Dateien
 werkzeuge/hoerfassung.py    PDF oder Text -> vorlesbarer Text
 werkzeuge/pdf_zu_text.py    Fließtext aus PDF (PyMuPDF, für Scans Tesseract)
 werkzeuge/pruefen.py        Problemstellen finden, Länge und Rechenzeit schätzen
 integrationen/claude-code/  Gesprächsmodus für Claude Code: Hook-Skript, /sprechen, Anleitung
 app/                        Mac-App für die Menüleiste, noch nicht veröffentlicht: Bau, Signatur, Hülle in Swift
-tests/                      Test-PDF und erwartete Hörfassung; Sprechdienst und Hook-Skript ohne Modell
+tests/                      Test-PDF und erwartete Hörfassung; Sprechdienst, Hook-Skript und modelle.py ohne Modell
 ```
 
 ## Wie geprüft wurde
@@ -294,7 +296,7 @@ Dann in einer Runde fragen, jeweils mit Empfehlung:
 
 1. **Einrichten:** `<ordner>/einrichten.sh`. Dauert einige Minuten.
 2. **Text vorbereiten:** Bei PDFs zuerst nur die Hörfassung erzeugen: `<ordner>/.venv/bin/python <ordner>/werkzeuge/hoerfassung.py <datei>.pdf` schreibt `<datei>_hoerfassung.txt`. Dann `<ordner>/.venv/bin/python <ordner>/werkzeuge/pruefen.py <datei>_hoerfassung.txt`, die Funde dem Nutzer zeigen und mit seinem Einverständnis in der Hörfassung korrigieren (Tabelle in [Hörfassung prüfen](#hörfassung-prüfen)). Bei Textdateien `pruefen.py` direkt auf die Datei anwenden.
-3. **Hörprobe:** einen typischen Absatz von etwa 1 000 Zeichen in eine eigene Datei im Arbeitsordner des Nutzers kopieren und mit dem Erzähler und einer zweiten, zum Zweck passenden Stimme vertonen (etwa `-v erzaehler -o probe_erzaehler.mp3`, `-v dozent -o probe_dozent.mp3`). Der allererste Aufruf lädt etwa 2 GB Modelle; das vorher ankündigen. Die Dateien mit `open <datei>` öffnen und fragen, was dem Nutzer gefällt. Für Tempo-Varianten die Probe einmal mit `-t 1.0` vertonen und daraus ohne Neuvertonung ableiten: `ffmpeg -i probe.mp3 -af atempo=1.1 probe_1.1.mp3`. Der gewählte Wert kommt als `-t` in den Aufruf; ohne `-t` gilt 1.20.
+3. **Hörprobe:** einen typischen Absatz von etwa 1 000 Zeichen in eine eigene Datei im Arbeitsordner des Nutzers kopieren und mit dem Erzähler und einer zweiten, zum Zweck passenden Stimme vertonen (etwa `-v erzaehler -o probe_erzaehler.mp3`, `-v dozent -o probe_dozent.mp3`). Der allererste Aufruf lädt etwa 3 GB Modelle; das vorher ankündigen. Vorab laden lässt es sich mit `<ordner>/.venv/bin/python <ordner>/werkzeuge/modelle.py laden`. Die Dateien mit `open <datei>` öffnen und fragen, was dem Nutzer gefällt. Für Tempo-Varianten die Probe einmal mit `-t 1.0` vertonen und daraus ohne Neuvertonung ableiten: `ffmpeg -i probe.mp3 -af atempo=1.1 probe_1.1.mp3`. Der gewählte Wert kommt als `-t` in den Aufruf; ohne `-t` gilt 1.20.
 4. **Ganzer Text:** Dauer vorher nennen, aus der Ausgabe von `pruefen.py`. Bei einem PDF mit fertiger Hörfassung `vorlesen.sh <datei>.pdf` aufrufen; es nutzt die korrigierte Hörfassung und schreibt `<datei>.mp3`.
    - **Läufe über zwei Minuten im Hintergrund starten,** sonst bricht die Zeitgrenze deines Werkzeugs sie ab. In Claude Code mit der Option für Hintergrundbefehle: `caffeinate -i <ordner>/vorlesen.sh <datei> > <datei>.log 2>&1`. Fortschritt: `grep Stück <datei>.log | tail -1`.
    - **Soll der Lauf später starten** (etwa nachts), zuerst prüfen, ob der Mac in den Ruhezustand geht (`pmset -g | grep sleep`), und eine Lösung vorschlagen, die nicht von deiner Session abhängt. In der Nacht der Zeitumstellung (letzter Sonntag im Oktober) gibt es 02:00 bis 03:00 Uhr zweimal.
@@ -305,7 +307,7 @@ Dann in einer Runde fragen, jeweils mit Empfehlung:
 
 Will der Nutzer Antworten gesprochen hören statt ein Hörbuch zu erzeugen, gilt die Anleitung in [integrationen/claude-code/README.md](integrationen/claude-code/README.md). Dabei:
 
-- **Die Hooks in `~/.claude/settings.json` liegen außerhalb dieses Ordners.** Den Eintrag erst zeigen und nur mit Zustimmung des Nutzers eintragen; bestehende Hooks bleiben stehen. Pfade absolut, mit dem Ordner dieses Repos.
+- **Die Hooks in `~/.claude/settings.json` liegen außerhalb dieses Ordners.** Eintragen mit `<ordner>/.venv/bin/python <ordner>/integrationen/claude-code/claude_sprechen.py eintragen`: Ohne `--anwenden` zeigt der Befehl nur, was sich ändern würde, und nennt einen Prüfwert. Das dem Nutzer zeigen und erst mit seiner Zustimmung denselben Befehl mit `--anwenden <Prüfwert>` aufrufen; hat sich die Datei inzwischen geändert, schreibt er nichts. Bestehende Hooks bleiben stehen, vor dem Schreiben entsteht eine Sicherung. Ob jede Sitzung von Anfang an sprechen soll (`--immer-an`, rund 1 000 Tokens je Sitzung) und ob Claude ansagen soll, wenn es auf eine Freigabe wartet (`--ansage-warten`), mit Empfehlung fragen. Meldet der Befehl einen Konflikt mit einer anderen Installation, nicht von selbst `--umstellen` nehmen, sondern fragen. Endet `--anwenden` mit „Schreiben gescheitert“, sperrt vermutlich die Sandbox deines Shell-Werkzeugs `~/.claude`; dann dem Nutzer den Befehl für das Terminal geben.
 - **`sprechen.sh` nicht aus deinem eigenen Shell-Werkzeug starten,** wenn es in einer Sandbox läuft: Dort fehlen Metal und Unix-Sockets, und ein so gestarteter Dienst meldet nur Fehler. Den ersten Start übernimmt der Hook oder der Nutzer im Terminal (`<ordner>/sprechen.sh --warten "Probe."`). Lief der Dienst schon aus der Sandbox, beendet ihn `<ordner>/sprechen.sh --beenden` im Terminal.
 - **Nach einem Update** `<ordner>/sprechen.sh --beenden`; der nächste Auftrag lädt dann den neuen Stand.
 

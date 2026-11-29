@@ -13,7 +13,12 @@ Usage (als Hook, Eingabe ist das Hook-JSON auf stdin; Einrichtung: README.md dan
     .venv/bin/python integrationen/claude-code/claude_sprechen.py prompt   Stoppwort erkennen
     .venv/bin/python integrationen/claude-code/claude_sprechen.py start    Modus von Anfang an
     .venv/bin/python integrationen/claude-code/claude_sprechen.py notification  Ansage beim Warten
-    .venv/bin/python integrationen/claude-code/claude_sprechen.py pruefen  Einrichtung prüfen
+    .venv/bin/python integrationen/claude-code/claude_sprechen.py pruefen [--json]  prüfen
+    .venv/bin/python integrationen/claude-code/claude_sprechen.py eintragen [--immer-an]
+        [--ansage-warten] [--umstellen] [--anwenden [PRUEFWERT]] [--json]   Hooks eintragen
+    .venv/bin/python integrationen/claude-code/claude_sprechen.py austragen
+        [--anwenden [PRUEFWERT]] [--json]                                   Hooks austragen
+    .venv/bin/python integrationen/claude-code/claude_sprechen.py einstellen NAME=WERT [--json]
     python3 integrationen/claude-code/claude_sprechen.py taste-stopp  beenden, was hier klingt
     python3 integrationen/claude-code/claude_sprechen.py nochmal      letzte Antwort hier noch einmal
     python3 integrationen/claude-code/claude_sprechen.py taste-stumm  alle Geräte stumm oder laut
@@ -37,6 +42,20 @@ steht in README.md daneben; hier nur das Nötigste zum Lesen des Codes:
   Sitzungen dieses Geräts, player.lock auf dem abspielenden Gerät (FERN_PLAYER).
 - pruefen ist kein Hook, sondern ein Befehl für das Terminal: Er liest die Hook-Einträge aus
   ~/.claude/settings.json und meldet je Gerät, was fehlt (Exit 1).
+- eintragen und austragen ändern settings.json (unter CLAUDE_CONFIG_DIR, sonst ~/.claude) und den
+  Link commands/sprechen.md daneben. Ohne --anwenden zeigen sie nur, was sich ändern würde, mit
+  einem Prüfwert über Datei, Optionen und Link; --anwenden mit diesem Prüfwert schreibt nur, wenn
+  alles noch so ist. Eingetragen werden das Python und das Skript, mit denen der Befehl läuft,
+  hinter einem Schutz, der den Hook still enden lässt, wenn Python oder Skript fehlen (etwa nach
+  dem Löschen der App). Einträge anderer Installationen ändert nur --umstellen, und darin nur
+  Python und Skript; andere Hooks, Präfixe und Felder bleiben. Ein Befehl, der mehr aufruft als
+  dieses Skript, bleibt unberührt und ist ein Konflikt. Vor dem Schreiben entsteht eine
+  Sicherung; ein Symlink settings.json bleibt ein Symlink.
+- einstellen schreibt eine Zeile in die Einstellungsdatei und meldet, wenn settings.json den
+  Wert überstimmt.
+- Der SessionStart- und der Prompt-Hook starten im Modus an oder datei den Dienst vor
+  (sprechen.sh --vorstart), wenn er hier läuft und noch nicht gestartet ist: Das Modell lädt,
+  während Claude schreibt.
 - taste-stopp und nochmal sind für Tastenkürzel auf dem Gerät, das spielt: Sie wirken auf
   player.lock und LETZTE_PCM daneben, wo der Dienst läuft auch auf dessen eigene Wiedergabe.
 - /sprechen stumm und /sprechen laut (oder taste-stumm) legen die Datei STUMM neben player.lock
@@ -93,13 +112,18 @@ import re
 import shlex
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import threading
 import time
+from dataclasses import dataclass
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
+SKRIPT = Path(__file__).resolve()
+# Socket des Sprechdienstes, wie DEFAULT_SOCKET in sprechdienst.py (für den Vorstart)
+DIENST_SOCKET = Path.home() / "Library" / "Caches" / "stimmwerk" / "sprechdienst.sock"
 # SessionStart: der Abschnitt von sprechen.md, den /sprechen ohne Argument lädt, ohne die
 # Bestätigung; so bleibt sprechen.md die einzige Quelle der Regeln
 COMMAND = Path(__file__).resolve().parent / "sprechen.md"
@@ -1550,30 +1574,19 @@ def hooks_lesen(daten: dict) -> tuple[dict[str, str], dict[str, list[str]],
                 if _eigene(k)}
     eingetragen: dict[str, list[str]] = {}
     praefixe: dict[str, dict[str, str]] = {}
-    hooks = daten.get("hooks") or {}
-    for ereignis, gruppen in hooks.items() if isinstance(hooks, dict) else ():
-        for gruppe in gruppen if isinstance(gruppen, list) else ():
-            for hook in (gruppe.get("hooks") or []) if isinstance(gruppe, dict) else ():
-                befehl = str(hook.get("command") or "") if isinstance(hook, dict) else ""
-                if "claude_sprechen.py" not in befehl:
-                    continue
-                try:
-                    teile = shlex.split(befehl)
-                except ValueError:
-                    teile = befehl.split()
-                skript = next((i for i, t in enumerate(teile)
-                               if t.endswith("claude_sprechen.py")), -1)
-                unterbefehl = teile[skript + 1] if 0 <= skript < len(teile) - 1 else ""
-                eingetragen.setdefault(ereignis, []).append(unterbefehl)
-                if unterbefehl != HOOKS.get(ereignis) or ereignis in praefixe:
-                    continue
-                praefix = praefixe[ereignis] = {}
-                for teil in teile:
-                    if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", teil):
-                        break
-                    name, wert = teil.split("=", 1)
-                    if _eigene(name):
-                        praefix[name] = wert
+    for e in eintraege(daten):
+        eingetragen.setdefault(e.ereignis, []).append(e.unterbefehl)
+        if e.unterbefehl != HOOKS.get(e.ereignis) or e.ereignis in praefixe:
+            continue
+        praefix = praefixe[e.ereignis] = {}
+        try:
+            teile = shlex.split(e.praefix)
+        except ValueError:
+            teile = e.praefix.split()
+        for teil in teile:
+            name, _, wert = teil.partition("=")
+            if _eigene(name):
+                praefix[name] = wert
     return umgebung, eingetragen, praefixe
 
 
@@ -1645,18 +1658,23 @@ def _dienst(rc: int, aus: str, fehler: str) -> tuple[str, bool]:
     return text, False
 
 
-def pruefen() -> int:
+def pruefen(als_json: bool = False) -> int:
     """Einrichtung dieses Geräts prüfen und Zeile für Zeile melden; Exit 1, wenn etwas fehlt.
-    Liest kein stdin und gehört in kein Hook-Ereignis."""
+    Liest kein stdin und gehört in kein Hook-Ereignis. Mit als_json eine JSON-Zeile am Ende
+    statt der Zeilen (für die Mac-App)."""
     probleme = 0
     hinweise = 0
+    zeilen: list[dict] = []
 
     def melden(bereich: str, text: str, problem: bool = False, hinweis: bool = False) -> None:
         nonlocal probleme, hinweise
         probleme += problem
         hinweise += hinweis and not problem
-        stufe = "FEHLER: " if problem else "Hinweis: " if hinweis else ""
-        print(f"{bereich:<9} {stufe}{text}")
+        stufe = "fehler" if problem else "hinweis" if hinweis else "ok"
+        zeilen.append({"bereich": bereich, "stufe": stufe, "text": text})
+        if not als_json:
+            vorsatz = {"fehler": "FEHLER: ", "hinweis": "Hinweis: ", "ok": ""}[stufe]
+            print(f"{bereich:<9} {vorsatz}{text}")
 
     pfad = settings_pfad()
     try:
@@ -1686,6 +1704,27 @@ def pruefen() -> int:
                        ereignis in HOOKS_NOETIG)
         for text, problem in _abweichungen(umgebung, praefixe, datei):
             melden("Hooks", text, problem, hinweis=True)
+        alle = eintraege(daten)
+        for e in alle:
+            # Ein Hook auf ein gelöschtes Python oder Skript scheitert bei jeder Eingabe; mit
+            # dem Schutz von eintragen endet er still, spricht dann aber auch nicht
+            fehlt = [p for p in (e.python, e.skript)
+                     if p and "/" in p and not pfad_im_hook(p).exists()]
+            if fehlt:
+                melden("Hooks", f"{e.ereignis} ruft {', '.join(fehlt)} auf, das es nicht gibt",
+                       True)
+        installationen = sorted({str(pfad_im_hook(e.skript)) for e in alle})
+        if len(installationen) > 1:
+            melden("Hooks", "mehrere Installationen eingetragen, jede Antwort spräche doppelt: "
+                   + ", ".join(installationen) + " (eintragen --umstellen räumt auf)", True)
+        else:
+            for ereignis in sorted({e.ereignis for e in alle}):
+                anzahl = sum(1 for e in alle if e.ereignis == ereignis)
+                if anzahl > 1:
+                    melden("Hooks", f"{ereignis} ist {anzahl}-mal eingetragen und liefe doppelt "
+                           "(eintragen räumt auf)", True)
+    else:
+        installationen = []
     # Wie beim Stop-Hook: Claude Code gibt ihm seine Umgebung samt env aus settings.json, das
     # Präfix vor dem Befehl gilt vor beidem. Die Umgebung hier steht für die von Claude Code;
     # die Einstellungsdatei hat main schon als Vorgabe eingetragen
@@ -1783,9 +1822,631 @@ def pruefen() -> int:
     for geraet, seit in stille:
         melden("Stumm", f"{geraet}{_seit(seit)}, /sprechen laut hebt es auf", hinweis=True)
 
+    if als_json:
+        # hooks_kern: die Hook-Skripte, die settings.json aufruft. Die App ruft für Probe,
+        # Stumm und Nochmal diese Installation auf, nicht unbedingt die eigene
+        print(json.dumps({"ok": not probleme, "probleme": probleme, "hinweise": hinweise,
+                          "kern": str(SKRIPT), "version": hier, "hooks_kern": installationen,
+                          "zeilen": zeilen}, ensure_ascii=False))
+        return 1 if probleme else 0
     zusatz = f" ({hinweise} Hinweis{'e' if hinweise > 1 else ''})" if hinweise else ""
     print(f"Ergebnis: {'alles da' if not probleme else f'{probleme} Problem(e)'}{zusatz}")
     return 1 if probleme else 0
+
+
+# --- Einrichtung: eintragen, austragen, einstellen ---------------------------------------
+
+# Felder je Ereignis, wie in README.md daneben: Stop und Notification asynchron, damit Claude
+# Code nicht wartet; UserPromptSubmit mit kurzer Frist, weil es die Eingabe aufhält
+HOOK_FELDER: dict[str, dict] = {
+    "Stop": {"async": True},
+    "UserPromptSubmit": {"timeout": 10},
+    "SessionStart": {},
+    "Notification": {"async": True},
+}
+NOTIFICATION_MATCHER = "permission_prompt|elicitation_dialog|elicitation_url_dialog"
+ZUWEISUNG = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=.*", re.DOTALL)
+# Woran ein Aufruf dieses Skripts zu erkennen ist: der Pfad im Repo, nicht nur der Dateiname,
+# den auch ein anderes Projekt tragen kann, und ein Python davor
+SKRIPT_ENDUNG = "integrationen/claude-code/claude_sprechen.py"
+PYTHON_NAME = re.compile(r"python[0-9.]*")
+OPERATOREN = {"&&", "||", ";", "|", "&", "(", ")"}
+SICHERUNGEN = 5  # so viele Sicherungen von settings.json behält die Einrichtung
+
+
+@dataclass
+class Eintrag:
+    """Ein Hook-Eintrag dieses Skripts in settings.json, zerlegt in seine Teile."""
+    ereignis: str
+    gruppe: int
+    hook: int
+    befehl: str
+    praefix: str  # Zuweisungen direkt vor dem Aufruf, als Rohtext wie geschrieben
+    python: str  # leer, wenn das Skript selbst der Befehl ist
+    skript: str
+    unterbefehl: str
+    anfang: int = 0  # Stelle im Befehl, an der er nach dem Schutz beginnt
+    aufruf: tuple[int, int] = (0, 0)  # Python samt Optionen und Skript: Anfang und Ende
+    # Nur [Schutz;] [PRÄFIX] PYTHON SKRIPT UNTERBEFEHL, sonst nichts. Einen anderen Eintrag
+    # entfernt die Einrichtung nicht, er enthält fremde Befehle (afplay x && …)
+    einfach: bool = True
+    exec_form: bool = False  # command und args statt einer Zeile für die Shell
+
+    @property
+    def eigen(self) -> bool:
+        """Gehört der Eintrag zu dieser Installation (diesem Skript)? Ein relativer Pfad nie:
+        Hooks laufen im Ordner des jeweiligen Projekts."""
+        pfad = pfad_im_hook(self.skript)
+        if not pfad.is_absolute():
+            return False
+        try:
+            return pfad.resolve() == SKRIPT
+        except OSError:
+            return False
+
+
+def pfad_im_hook(wert: str) -> Path:
+    """Pfad aus einem Hook-Befehl, wie die Shell ihn auflöst: ~ und $HOME."""
+    return Path(os.path.expandvars(os.path.expanduser(wert)))
+
+
+def _woerter(text: str) -> list[tuple[str, int, int]]:
+    """Wörter eines Befehls wie in der Shell, je mit Anfang und Ende im Text; ;, &&, ||, |, &
+    und Klammern sind eigene Wörter. shlex nennt keine Stellen, und ein Präfix soll als
+    Rohtext erhalten bleiben: Neu zusammengesetzt würde aus SPRECHEN_GERAETE='hier macbook'
+    ein Befehlsname."""
+    woerter = []
+    i, n = 0, len(text)
+    while i < n:
+        while i < n and text[i].isspace():
+            i += 1
+        if i >= n:
+            break
+        if text[i:i + 2] in ("&&", "||"):
+            woerter.append((text[i:i + 2], i, i + 2))
+            i += 2
+            continue
+        if text[i] in ";|&()":
+            woerter.append((text[i], i, i + 1))
+            i += 1
+            continue
+        anfang, offen = i, ""
+        while i < n:
+            zeichen = text[i]
+            if offen:
+                if zeichen == offen:
+                    offen = ""
+                elif zeichen == "\\" and offen == '"':
+                    i += 1
+            elif zeichen == "\\":
+                i += 1
+            elif zeichen in "'\"":
+                offen = zeichen
+            elif zeichen.isspace() or zeichen in ";|&()":
+                break
+            i += 1
+        woerter.append((text[anfang:i], anfang, i))
+    return woerter
+
+
+def _wort(roh: str) -> str:
+    try:
+        teile = shlex.split(roh)
+    except ValueError:
+        return roh
+    return teile[0] if teile else ""
+
+
+def _schutz(woerter: list[tuple[str, int, int]]) -> int:
+    """Zahl der Wörter des Schutzes, den hook_befehl vorn setzt, sonst 0:
+    [ -x PYTHON ] [&& [ -f SKRIPT ]] || exit 0 ;"""
+    w = [x[0] for x in woerter]
+    if w[:2] != ["[", "-x"] or w[3:4] != ["]"]:
+        return 0
+    k = 4
+    if w[k:k + 3] == ["&&", "[", "-f"] and w[k + 4:k + 5] == ["]"]:
+        k += 5
+    return k + 4 if w[k:k + 4] == ["||", "exit", "0", ";"] else 0
+
+
+def eintrag_zerlegen(ereignis: str, gruppe: int, hook: int, befehl: str,
+                     exec_form: bool = False) -> Eintrag | None:
+    """Befehl eines Hooks zerlegen: [Schutz;] [PRÄFIX] PYTHON [-OPTIONEN] SKRIPT UNTERBEFEHL.
+    Davor oder danach darf mehr stehen (env, nice, cd x &&, ; echo), dann ist der Eintrag
+    nicht einfach. None, wenn er dieses Skript nicht aufruft."""
+    woerter = _woerter(befehl)
+    rest = woerter[_schutz(woerter):]
+
+    def operator(k: int) -> bool:
+        return rest[k][0] in OPERATOREN
+
+    skripte = [k for k in range(len(rest))
+               if not operator(k) and _wort(rest[k][0]).endswith(SKRIPT_ENDUNG)]
+    if not skripte:
+        return None
+    s = skripte[0]
+    p = s - 1
+    while p >= 0 and not operator(p) and _wort(rest[p][0]).startswith("-"):
+        p -= 1
+    if p >= 0 and not operator(p) and PYTHON_NAME.fullmatch(Path(_wort(rest[p][0])).name):
+        python, start = _wort(rest[p][0]), p
+    else:
+        python, start = "", s
+    a = start
+    while a > 0 and not operator(a - 1) and ZUWEISUNG.fullmatch(_wort(rest[a - 1][0])):
+        a -= 1
+    if not python and a > 0 and not operator(a - 1):
+        return None  # etwa echo SKRIPT: kein Aufruf
+    praefix = befehl[rest[a][1]:rest[start][1]].strip() if a < start else ""
+    folgt = s + 1 < len(rest) and not operator(s + 1)
+    unter = _wort(rest[s + 1][0]) if folgt else ""
+    einfach = a == 0 and len(skripte) == 1 and (s + 2 if folgt else s + 1) == len(rest)
+    return Eintrag(ereignis, gruppe, hook, befehl, praefix, python, _wort(rest[s][0]), unter,
+                   anfang=rest[0][1], aufruf=(rest[start][1], rest[s][2]), einfach=einfach,
+                   exec_form=exec_form)
+
+
+def eintraege(daten: dict) -> list[Eintrag]:
+    """Alle Hook-Einträge dieses Skripts in settings.json, gleich welcher Installation."""
+    gefunden = []
+    hooks = daten.get("hooks")
+    for ereignis, gruppen in hooks.items() if isinstance(hooks, dict) else ():
+        for g, gruppe in enumerate(gruppen) if isinstance(gruppen, list) else ():
+            liste = gruppe.get("hooks") if isinstance(gruppe, dict) else None
+            for h, hook in enumerate(liste) if isinstance(liste, list) else ():
+                befehl = hook.get("command") if isinstance(hook, dict) else None
+                if not isinstance(befehl, str):
+                    continue
+                argumente = hook.get("args")
+                exec_form = isinstance(argumente, list)
+                if exec_form:  # ohne Shell: command ist das Programm, args seine Argumente
+                    befehl = shlex.join([befehl, *(str(a) for a in argumente)])
+                if "claude_sprechen.py" in befehl:
+                    eintrag = eintrag_zerlegen(ereignis, g, h, befehl, exec_form)
+                    if eintrag is not None:
+                        gefunden.append(eintrag)
+    return gefunden
+
+
+def hook_python() -> Path:
+    """Python für die Hooks: das des Kerns (.venv im Klon, im Bundle das neben dem Kern), sonst
+    das, mit dem dieser Befehl läuft (etwa python3 auf einem Gerät ohne MLX)."""
+    return kern_python() or Path(sys.executable)
+
+
+def _aufruf() -> str:
+    """Python, Optionen und Skript dieser Installation, für die Shell gequotet."""
+    optionen = " -s -B" if im_bundle(REPO) else ""
+    return f"{shlex.quote(str(hook_python()))}{optionen} {shlex.quote(str(SKRIPT))}"
+
+
+def _schutz_text() -> str:
+    """Der Schutz vor jedem Hook-Befehl: Fehlt Python oder Skript, etwa nach dem Löschen der App
+    oder dem Verschieben des Klons, endet der Hook still. Sonst endete Python mit Exit 2, und
+    Claude Code verwürfe bei UserPromptSubmit jede Eingabe."""
+    return (f"[ -x {shlex.quote(str(hook_python()))} ] && [ -f {shlex.quote(str(SKRIPT))} ] "
+            "|| exit 0; ")
+
+
+def hook_befehl(unterbefehl: str, praefix: str = "") -> str:
+    """Hook-Befehl dieser Installation, mit dem Schutz vorn."""
+    vor = f"{praefix} " if praefix else ""
+    return f"{_schutz_text()}{vor}{_aufruf()} {unterbefehl}"
+
+
+def umgestellt(e: Eintrag) -> str:
+    """Befehl eines Eintrags auf diese Installation umgestellt: Schutz, Python und Skript werden
+    ersetzt, alles andere bleibt Text, wie es war (env, cd x &&, das Präfix, der Unterbefehl)."""
+    return _schutz_text() + e.befehl[e.anfang:e.aufruf[0]] + _aufruf() + e.befehl[e.aufruf[1]:]
+
+
+def command_link() -> Path:
+    """Ort des Commands /sprechen, neben settings.json."""
+    return settings_pfad().parent / "commands" / "sprechen.md"
+
+
+def settings_lesen() -> tuple[dict, bytes | None]:
+    """settings.json und ihr Inhalt als Bytes (None ohne Datei). ValueError bei ungültigem
+    Inhalt: Den fasst die Einrichtung nicht an."""
+    try:
+        roh = settings_pfad().read_bytes()
+    except FileNotFoundError:
+        return {}, None
+    daten = json.loads(roh.decode("utf-8"))
+    if not isinstance(daten, dict):
+        raise ValueError("kein JSON-Objekt")
+    return daten, roh
+
+
+def pruefwert(roh: bytes | None, *plan: str) -> str:
+    """Kurzer Prüfwert über den gelesenen Inhalt und alles, was den Plan bestimmt (Befehl,
+    Optionen, Zustand des Links). Zwischen Plan und Anwenden darf er sich nicht ändern: sonst
+    hat jemand (etwa Claude Code selbst) die Datei inzwischen geschrieben, oder angewendet
+    würde etwas anderes als gezeigt."""
+    wert = hashlib.sha256(b"leer" if roh is None else b"datei\0" + roh)
+    for teil in plan:
+        wert.update(b"\0" + teil.encode("utf-8"))
+    return wert.hexdigest()[:16]
+
+
+def _ersetzen(pfad: Path, inhalt: bytes) -> None:
+    """pfad atomar durch inhalt ersetzen. Ein Symlink bleibt ein Symlink: Geschrieben wird sein
+    Ziel, etwa die Datei in einem Repo mit Dotfiles. Die Rechte bleiben, eine neue Datei
+    bekommt 600; auch die Zwischendatei ist nie für andere lesbar."""
+    ziel = pfad.resolve()
+    ziel.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        modus = ziel.stat().st_mode & 0o7777
+    except FileNotFoundError:
+        modus = 0o600
+    neu = ziel.with_name(f".{ziel.name}.stimmwerk-{os.getpid()}")
+    try:
+        neu.unlink(missing_ok=True)
+        with os.fdopen(os.open(neu, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as f:
+            f.write(inhalt)
+        os.chmod(neu, modus)
+        os.replace(neu, ziel)
+    finally:
+        neu.unlink(missing_ok=True)
+
+
+def settings_schreiben(daten: dict, roh_alt: bytes | None) -> Path | None:
+    """settings.json atomar ersetzen, vorher eine Sicherung der alten Fassung; ihr Pfad. Von
+    den Sicherungen bleiben die letzten SICHERUNGEN."""
+    pfad = settings_pfad()
+    pfad.parent.mkdir(parents=True, exist_ok=True)
+    sicherung = None
+    if roh_alt is not None:
+        # Nie eine frühere Sicherung überschreiben: eintragen und austragen in derselben Sekunde
+        # nähmen sonst denselben Namen, und die Sicherung der ursprünglichen Datei wäre fort.
+        # Rechte 600, weil unter env oft Tokens stehen
+        stempel = f"{pfad.name}.stimmwerk-{time.strftime('%Y%m%d-%H%M%S')}"
+        sicherung, nummer = pfad.with_name(stempel), 1
+        while sicherung.exists():
+            nummer += 1
+            sicherung = pfad.with_name(f"{stempel}-{nummer}")
+        with os.fdopen(os.open(sicherung, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600),
+                       "wb") as f:
+            f.write(roh_alt)
+        alte = sorted(pfad.parent.glob(f"{pfad.name}.stimmwerk-*"),
+                      key=lambda p: (p.stat().st_mtime_ns, p.name))
+        for weg in alte[:-SICHERUNGEN]:
+            weg.unlink(missing_ok=True)
+    _ersetzen(pfad, (json.dumps(daten, indent=2, ensure_ascii=False) + "\n").encode("utf-8"))
+    return sicherung
+
+
+def link_lage() -> tuple[str, str]:
+    """Zustand des Links commands/sprechen.md: (vorhanden | fehlt | fremd | datei, Ziel)."""
+    link = command_link()
+    if link.is_symlink():
+        ziel = Path(os.readlink(link))
+        ziel = ziel if ziel.is_absolute() else link.parent / ziel
+        try:
+            eigen = ziel.resolve() == COMMAND.resolve()
+        except OSError:
+            eigen = False
+        return ("vorhanden" if eigen else "fremd"), str(ziel)
+    if link.exists():
+        return "datei", str(link)
+    return "fehlt", ""
+
+
+def plan_eintragen(daten: dict, ereignisse: list[str],
+                   umstellen: bool) -> tuple[dict, list[dict], list[str]]:
+    """Neue settings.json, die Schritte je Ereignis und Konflikte, ohne etwas zu schreiben."""
+    neu = json.loads(json.dumps(daten))
+    hatte_hooks = "hooks" in neu
+    hooks = neu.setdefault("hooks", {})
+    if not isinstance(hooks, dict):
+        return neu, [], ["hooks in settings.json ist kein Objekt"]
+    schritte: list[dict] = []
+    konflikte: list[str] = []
+    beruehrt: set[tuple[str, int]] = set()
+    vorhanden = eintraege(neu)
+    for ereignis in ereignisse:
+        hier = [e for e in vorhanden if e.ereignis == ereignis]
+        eigene = [e for e in hier if e.eigen]
+        fremde = [e for e in hier if not e.eigen]
+        if fremde and not umstellen:
+            konflikte.append(f"{ereignis} ruft schon {fremde[0].skript} auf (andere "
+                             "Installation); --umstellen stellt auf diese um")
+            continue
+        # Zwei Einträge hießen: jede Antwort doppelt. Einer bleibt oder wird umgestellt, die
+        # übrigen fallen weg
+        if eigene:
+            schritte.append({"ereignis": ereignis, "aktion": "vorhanden",
+                             "befehl": eigene[0].befehl})
+            ueberzaehlig = eigene[1:] + fremde
+        elif fremde:
+            erster = fremde[0]
+            if erster.exec_form:
+                konflikte.append(f"{ereignis}: {erster.befehl} steht als command mit args da; "
+                                 "von Hand umstellen")
+            else:
+                hook = hooks[ereignis][erster.gruppe]["hooks"][erster.hook]
+                hook["command"] = umgestellt(erster)
+                schritte.append({"ereignis": ereignis, "aktion": "umgestellt",
+                                 "befehl": hook["command"]})
+            ueberzaehlig = fremde[1:]
+        else:
+            ueberzaehlig = []
+        for e in ueberzaehlig:
+            _entfernen(neu, e, schritte, konflikte, beruehrt)
+        if not hier:
+            hook = {"type": "command", **HOOK_FELDER[ereignis],
+                    "command": hook_befehl(HOOKS[ereignis])}
+            gruppe = {"hooks": [hook]}
+            if ereignis == "Notification":
+                gruppe = {"matcher": NOTIFICATION_MATCHER, **gruppe}
+            liste = hooks.setdefault(ereignis, [])
+            if not isinstance(liste, list):
+                konflikte.append(f"hooks.{ereignis} in settings.json ist keine Liste")
+                continue
+            liste.append(gruppe)
+            schritte.append({"ereignis": ereignis, "aktion": "neu", "befehl": hook["command"]})
+    _leere_entfernen(neu, beruehrt)
+    if not hatte_hooks and neu.get("hooks") == {}:
+        del neu["hooks"]
+    return neu, schritte, konflikte
+
+
+def _entfernen(daten: dict, e: Eintrag, schritte: list[dict], konflikte: list[str],
+               beruehrt: set[tuple[str, int]]) -> None:
+    """Einen Eintrag zum Entfernen markieren (None); einen zusammengesetzten nicht, der enthält
+    fremde Befehle."""
+    if not e.einfach:
+        konflikte.append(f"{e.ereignis}: {e.befehl} enthält mehr als den Aufruf dieses "
+                         "Skripts; von Hand ändern")
+        return
+    daten["hooks"][e.ereignis][e.gruppe]["hooks"][e.hook] = None
+    beruehrt.add((e.ereignis, e.gruppe))
+    schritte.append({"ereignis": e.ereignis, "aktion": "entfernt", "befehl": e.befehl})
+
+
+def plan_austragen(daten: dict) -> tuple[dict, list[dict], list[str]]:
+    """settings.json ohne die Einträge dieser Installation, die Schritte und Konflikte; andere
+    Einträge bleiben."""
+    neu = json.loads(json.dumps(daten))
+    schritte: list[dict] = []
+    konflikte: list[str] = []
+    beruehrt: set[tuple[str, int]] = set()
+    for e in eintraege(neu):
+        if e.eigen:
+            _entfernen(neu, e, schritte, konflikte, beruehrt)
+    _leere_entfernen(neu, beruehrt)
+    return neu, schritte, konflikte
+
+
+def _leere_entfernen(daten: dict, beruehrt: set[tuple[str, int]]) -> None:
+    """Entfernte Hooks (None) herausnehmen; Gruppen, Ereignisse und hooks nur dann, wenn sie
+    dadurch leer wurden. Was der Nutzer schon leer hatte, bleibt."""
+    if not beruehrt:
+        return
+    hooks = daten["hooks"]
+    for ereignis in sorted({e for e, _ in beruehrt}):
+        gruppen = hooks[ereignis]
+        leer = set()
+        for g in {g for e, g in beruehrt if e == ereignis}:
+            gruppen[g]["hooks"] = [h for h in gruppen[g]["hooks"] if h is not None]
+            if not gruppen[g]["hooks"]:
+                leer.add(g)
+        hooks[ereignis] = [gruppe for g, gruppe in enumerate(gruppen) if g not in leer]
+        if not hooks[ereignis]:
+            del hooks[ereignis]
+    if not hooks:
+        del daten["hooks"]
+
+
+def _ausgeben(ergebnis: dict, als_json: bool, befehl: str) -> None:
+    if als_json:
+        print(json.dumps(ergebnis, ensure_ascii=False))
+        return
+    for schritt in ergebnis.get("schritte", []):
+        print(f"{schritt['ereignis']:<17} {schritt['aktion']}: {schritt['befehl']}")
+    link = ergebnis.get("link")
+    if link:
+        print(f"{'Command':<17} {link['aktion']}: {command_link()}"
+              + (f" -> {link['ziel']}" if link.get("ziel") else ""))
+    for konflikt in ergebnis.get("konflikte", []):
+        print(f"KONFLIKT: {konflikt}")
+    geschrieben = ergebnis.get("geschrieben", [])
+    if geschrieben:
+        sicherung = ergebnis.get("sicherung")
+        print(f"Geschrieben: {', '.join(geschrieben)}"
+              + (f" (Sicherung: {sicherung})" if sicherung else ""))
+    if ergebnis.get("fehler"):
+        print(f"FEHLER: {ergebnis['fehler']}")
+    elif ergebnis.get("konflikte"):
+        print("Nichts geschrieben: erst die Konflikte lösen.")
+    elif ergebnis.get("angewendet"):
+        if ergebnis["settings"] in geschrieben:
+            print("Laufende Sitzungen von Claude Code übernehmen geänderte Hooks meist sofort; "
+                  "sonst eine neue Sitzung starten.")
+    elif ergebnis.get("aenderung"):
+        print(f"Nur angezeigt. Anwenden: claude_sprechen.py {befehl} --anwenden "
+              f"{ergebnis['pruefwert']}")
+    elif not ergebnis.get("aenderung"):
+        print("Nichts zu tun.")
+
+
+def einrichten(befehl: str, argumente: list[str]) -> int:
+    """eintragen und austragen: zeigen, mit --anwenden schreiben. Exit 0 gezeigt oder
+    geschrieben, 1 Konflikt oder Fehler, 2 falscher Aufruf."""
+    parser = argparse.ArgumentParser(prog=f"claude_sprechen.py {befehl}")
+    if befehl == "eintragen":
+        parser.add_argument("--immer-an", action="store_true",
+                            help="SessionStart-Hook: jede Sitzung beginnt im Gesprächsmodus")
+        parser.add_argument("--ansage-warten", action="store_true",
+                            help="Notification-Hook: Ansage, wenn Claude auf eine Freigabe wartet")
+        parser.add_argument("--umstellen", action="store_true",
+                            help="Einträge einer anderen Installation auf diese umstellen")
+    parser.add_argument("--anwenden", nargs="?", const="", default=None, metavar="PRUEFWERT",
+                        help="schreiben; mit Prüfwert nur, wenn settings.json noch dieselbe ist")
+    parser.add_argument("--json", action="store_true", help="Ergebnis als JSON")
+    args = parser.parse_args(argumente)
+
+    ergebnis: dict = {"settings": str(settings_pfad()), "angewendet": False}
+    try:
+        daten, roh = settings_lesen()
+    except (OSError, UnicodeDecodeError, ValueError) as e:
+        ergebnis["fehler"] = f"{settings_pfad()} nicht lesbar, nichts geändert: {e}"
+        _ausgeben(ergebnis, args.json, befehl)
+        return 1
+    lage, ziel = link_lage()
+    optionen = sorted(k for k, v in vars(args).items() if v is True and k != "json")
+    ergebnis["pruefwert"] = pruefwert(roh, befehl, *optionen, lage, ziel)
+    konflikte: list[str] = []
+    if befehl == "eintragen":
+        ereignisse = list(HOOKS_NOETIG)
+        if args.immer_an:
+            ereignisse.append("SessionStart")
+        if args.ansage_warten:
+            ereignisse.append("Notification")
+        neu, schritte, konflikte = plan_eintragen(daten, ereignisse, args.umstellen)
+        if im_bundle(REPO) and ("/AppTranslocation/" in str(SKRIPT)
+                                or str(SKRIPT).startswith("/Volumes/")):
+            # Aus dem DMG oder dem Übergangsordner von Gatekeeper: Der Pfad verschwindet nach
+            # dem Auswerfen oder Neustart, die Hooks endeten dann still
+            konflikte.append(f"Stimmwerk läuft aus {REPO.parents[2]}, das bleibt nicht; die "
+                             "App erst in den Ordner Programme ziehen")
+        if lage == "fehlt":
+            link = {"aktion": "neu", "ziel": str(COMMAND)}
+        elif lage == "vorhanden":
+            link = {"aktion": "vorhanden", "ziel": ziel}
+        elif lage == "fremd" and args.umstellen and Path(ziel).name == "sprechen.md":
+            link = {"aktion": "umgestellt", "ziel": str(COMMAND)}
+        else:
+            link = {"aktion": "bleibt", "ziel": ziel}
+            konflikte.append(f"{command_link()} zeigt auf {ziel}" if lage == "fremd" else
+                             f"{command_link()} ist eine eigene Datei, kein Link auf diese "
+                             "Installation")
+    else:
+        neu, schritte, konflikte = plan_austragen(daten)
+        link = ({"aktion": "entfernt", "ziel": ziel} if lage == "vorhanden"
+                else {"aktion": "bleibt", "ziel": ziel} if lage != "fehlt" else None)
+    ergebnis.update(schritte=schritte, konflikte=konflikte)
+    if link:
+        ergebnis["link"] = link
+    settings_neu = neu != daten
+    link_neu = bool(link) and link["aktion"] in ("neu", "umgestellt", "entfernt")
+    ergebnis["aenderung"] = settings_neu or link_neu
+
+    if args.anwenden is None or konflikte or not ergebnis["aenderung"]:
+        _ausgeben(ergebnis, args.json, befehl)
+        return 1 if konflikte else 0
+    if args.anwenden and args.anwenden != ergebnis["pruefwert"]:
+        ergebnis["fehler"] = ("settings.json, der Link oder die Optionen sind anders als beim "
+                              "Plan; den Plan neu holen und dann anwenden")
+        _ausgeben(ergebnis, args.json, befehl)
+        return 1
+    ergebnis["geschrieben"] = []
+    try:
+        # Erst der Link: Scheitert er, ist settings.json noch unberührt
+        if link_neu:
+            ziel_link = command_link()
+            if link["aktion"] in ("umgestellt", "entfernt"):
+                ziel_link.unlink()
+            if link["aktion"] in ("neu", "umgestellt"):
+                ziel_link.parent.mkdir(parents=True, exist_ok=True)
+                ziel_link.symlink_to(COMMAND)
+            ergebnis["geschrieben"].append(str(ziel_link))
+        if settings_neu:
+            sicherung = settings_schreiben(neu, roh)
+            ergebnis["sicherung"] = str(sicherung) if sicherung else None
+            ergebnis["geschrieben"].append(ergebnis["settings"])
+    except OSError as e:
+        ergebnis["fehler"] = f"Schreiben gescheitert: {e}"
+        _ausgeben(ergebnis, args.json, befehl)
+        return 1
+    ergebnis["angewendet"] = True
+    _ausgeben(ergebnis, args.json, befehl)
+    return 0
+
+
+def einstellen(argumente: list[str]) -> int:
+    """Eine Zeile NAME=WERT in der Einstellungsdatei setzen, ohne WERT entfernen; andere Zeilen
+    und Kommentare bleiben. Meldet, wenn settings.json den Wert überstimmt. Exit 0 geschrieben,
+    1 Fehler, 2 falscher Aufruf."""
+    parser = argparse.ArgumentParser(prog="claude_sprechen.py einstellen")
+    parser.add_argument("zuweisung", metavar="NAME=WERT")
+    parser.add_argument("--json", action="store_true", help="Ergebnis als JSON")
+    args = parser.parse_args(argumente)
+    name, gleich, wert = args.zuweisung.partition("=")
+    pfad = konfig_pfad()
+    ergebnis: dict = {"datei": str(pfad), "name": name, "wert": wert}
+
+    def ende(rc: int, fehler: str = "") -> int:
+        if fehler:
+            ergebnis["fehler"] = fehler
+        if args.json:
+            print(json.dumps(ergebnis, ensure_ascii=False))
+        elif fehler:
+            print(f"FEHLER: {fehler}", file=sys.stderr)
+        else:
+            print(f"{pfad}: {name}={wert}" if wert else f"{pfad}: {name} entfernt")
+            for quelle in ergebnis.get("ueberstimmt", []):
+                print(f"Hinweis: {quelle} überstimmt die Datei")
+        return rc
+
+    if not gleich or name not in KONFIG_NAMEN:
+        return ende(2, f"{name or args.zuweisung} ist keine Einstellung "
+                       f"({', '.join(KONFIG_NAMEN)})")
+    # splitlines trennt auch an \r, \x85 und U+2028; beim Lesen zerfiele die Zeile sonst in zwei
+    if "\0" in wert or (wert and wert.splitlines() != [wert]):
+        return ende(1, f"{name}: Wert mit Zeilenumbruch oder Nullzeichen")
+    if name == "SPRECHEN_STIMME" and wert and vorhandene_stimmen() \
+            and wert not in vorhandene_stimmen():
+        return ende(1, f"Stimme {wert} gibt es nicht ({', '.join(sorted(vorhandene_stimmen()))})")
+    try:
+        alt = pfad.read_text(encoding="utf-8-sig") if pfad.is_file() else ""
+    except (OSError, UnicodeDecodeError) as e:
+        return ende(1, f"{pfad} nicht lesbar: {e}")
+    zeilen, stelle = [], None
+    for zeile in alt.splitlines():
+        if zeile.strip().partition("=")[0].strip() == name:
+            stelle = len(zeilen) if stelle is None else stelle
+            continue
+        zeilen.append(zeile)
+    if wert:
+        neue = f"{name}={shlex.quote(wert)}"
+        zeilen.insert(len(zeilen) if stelle is None else stelle, neue)
+    try:
+        _ersetzen(pfad, ("\n".join(zeilen) + ("\n" if zeilen else "")).encode("utf-8"))
+    except OSError as e:
+        return ende(1, f"{pfad} nicht schreibbar: {e}")
+    try:
+        daten, _ = settings_lesen()
+    except (OSError, UnicodeDecodeError, ValueError):
+        daten = {}
+    umgebung, _, praefixe = hooks_lesen(daten)
+    ueberstimmt = (["env in settings.json"] if name in umgebung else []) + \
+        [f"das Präfix vor dem {e}-Hook" for e, p in praefixe.items() if name in p]
+    ergebnis["ueberstimmt"] = ueberstimmt
+    return ende(0)
+
+
+def vorstarten() -> None:
+    """Dienst im Hintergrund starten, falls er hier läuft und noch aus ist: Das Modell lädt,
+    während Claude schreibt, und die erste Antwort kommt schneller. Kehrt sofort zurück, der
+    Prompt-Hook hat nur wenige Sekunden. Im Fernbetrieb nicht, dort rechnet ein anderer Mac,
+    und nicht, wenn das Gerät stumm ist: Dann belegte das Modell Speicher, ohne zu sprechen."""
+    if os.environ.get("SPRECHEN_ENTFERNT") or kern_python() is None or stumm_seit() is not None:
+        return
+    pfad = Path(os.environ.get("SPRECHDIENST_SOCKET") or DIENST_SOCKET)
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+            s.settimeout(0.5)
+            s.connect(str(pfad))
+        return  # läuft schon
+    except OSError:
+        pass
+    try:
+        subprocess.Popen(["/bin/bash", str(sprechen_sh()), "--vorstart"],
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, start_new_session=True)
+    except OSError as e:
+        log.error("Vorstart des Dienstes gescheitert: %s", e)
 
 
 def main() -> int:
@@ -1795,6 +2456,17 @@ def main() -> int:
         logging.basicConfig(stream=sys.stderr, level=logging.INFO, format="%(message)s")
         konfig_anwenden()
         return datei_befehl(sys.argv[2:])
+    # Befehle für das Terminal und die Mac-App, keine Hooks: Ein falscher Aufruf endet hier mit 2
+    if sys.argv[1:2] in (["eintragen"], ["austragen"]):
+        logging.basicConfig(stream=sys.stderr, level=logging.INFO, format="%(message)s")
+        return einrichten(sys.argv[1], sys.argv[2:])
+    if sys.argv[1:2] == ["einstellen"]:
+        logging.basicConfig(stream=sys.stderr, level=logging.INFO, format="%(message)s")
+        return einstellen(sys.argv[2:])
+    if sys.argv[1:3] == ["pruefen", "--json"]:
+        logging.basicConfig(stream=sys.stderr, level=logging.INFO, format="%(message)s")
+        konfig_anwenden(melden=False)
+        return pruefen(als_json=True)
     parser = argparse.ArgumentParser(description="Claude-Code-Hooks für den Sprechdienst")
     # abspielen ist intern: der Hintergrundprozess des Fernbetriebs
     parser.add_argument("ereignis", choices=["stop", "prompt", "start", "notification",
@@ -1856,6 +2528,7 @@ def main() -> int:
                     log.error("Modus nicht festgehalten: %s", e)
         if gesetzt == "aus":
             return 0
+        vorstarten()
         try:
             if gesetzt == "datei":
                 datei, stil = regeln(DATEI_ABSCHNITT, DATEI_BESTAETIGEN), regeln(KNAPP, WAS_SONST)
@@ -1903,6 +2576,10 @@ def main() -> int:
         # Eine neue Eingabe lässt die laufende Antwort zu Ende sprechen; die nächste reiht sich
         # dahinter ein. Nur ein Stoppwort oder SPRECHEN_UNTERBRECHEN=1 bricht ab
         stoppwort = ist_stoppwort(prompt)
+        if not stoppwort and (neu or modus_lesen(sitzung)) in ("an", "datei"):
+            # Ist der Dienst nach dem Leerlauf beendet, lädt er das Modell, während Claude
+            # schreibt, statt erst mit der Antwort
+            vorstarten()
         if stoppwort or os.environ.get("SPRECHEN_UNTERBRECHEN") == "1":
             ausgabe_stoppen(sitzung, quelle, entfernt, fremd=stoppwort)
         if stoppwort:

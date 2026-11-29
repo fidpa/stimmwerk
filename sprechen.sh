@@ -11,6 +11,7 @@
 #   ./sprechen.sh --datei "Text"                    # als MP3 ablegen, Pfad ausgeben
 #   ./sprechen.sh --quelle ID --ansage "Aus X." -   # Kennung des Aufrufers mitgeben
 #   ./sprechen.sh --stopp [--quelle ID [--sonst-aktuell]] | --status | --beenden
+#   ./sprechen.sh --vorstart                        # Dienst starten, sofort zurück
 #
 # Der erste Aufruf startet einen Dienst, der das Modell geladen hält; nach 20 Minuten
 # ohne Auftrag beendet er sich (SPRECHDIENST_LEERLAUF in Sekunden setzt eine andere Zeit).

@@ -6,6 +6,51 @@ dokumentiert.
 Das Format orientiert sich an [Keep a Changelog](https://keepachangelog.com/de/1.1.0/),
 und dieses Projekt folgt [Semantic Versioning](https://semver.org/lang/de/).
 
+## [0.21.0] - 2026-11-29: Gesprächsmodus mit einem Befehl einrichten
+
+### Hinzugefügt
+
+- **Hooks eintragen und austragen mit einem Befehl.** `claude_sprechen.py eintragen` zeigt, was
+  in `~/.claude/settings.json` dazukäme und wohin `sprechen.md` verlinkt würde, und nennt einen
+  Prüfwert; geschrieben wird erst mit `--anwenden <Prüfwert>`, und nur, wenn Datei, Link und
+  Optionen noch so sind wie beim Zeigen. `--immer-an` und `--ansage-warten` nehmen den
+  SessionStart- und den Notification-Hook dazu. Andere Hooks und Felder bleiben, vorher entsteht
+  eine Sicherung mit Rechten 600 (die letzten fünf bleiben), und eine `settings.json` als Symlink
+  bleibt ein Symlink. Einträge einer anderen Installation meldet der Befehl als Konflikt;
+  `--umstellen` ersetzt darin nur Python und Skript, ein Präfix, `env` oder `cd x &&` davor
+  bleiben. Doppelte Einträge werden zu einem. `austragen` nimmt die Einträge und den Link dieser
+  Installation wieder heraus; einen Befehl, der außer dem Hook-Skript noch etwas aufruft, fasst
+  keiner der beiden Befehle an. Mit `--json` antworten beide als JSON für die Mac-App.
+- **Schutz vor toten Hooks.** Jeder eingetragene Befehl beginnt mit
+  `[ -x PYTHON ] && [ -f SKRIPT ] || exit 0;`. Fehlt eines von beiden, etwa nach dem Löschen der
+  App oder dem Verschieben des Klons, endet der Hook still, statt jede Eingabe in Claude Code zu
+  blockieren.
+- **Einstellungen mit einem Befehl.** `claude_sprechen.py einstellen NAME=WERT` setzt eine Zeile
+  in `~/.config/stimmwerk/sprechen.conf`, lässt Kommentare und andere Zeilen stehen und meldet,
+  wenn `settings.json` den Wert überstimmt; `NAME=` entfernt die Zeile.
+- **`pruefen --json`** gibt die Prüfung als eine JSON-Zeile aus, mit dem Skript, auf das die
+  Hooks zeigen (`hooks_kern`). `pruefen` meldet jetzt Hooks auf ein Python oder Skript, das es
+  nicht gibt, mehrere Installationen und doppelte Einträge.
+- **Modelle vorab laden.** `werkzeuge/modelle.py pruefen` sagt ohne Netz, ob die Modelle
+  vollständig im Cache liegen; `laden` holt, was fehlt, mit Fortschritt (als JSON-Zeilen mit
+  `--json`), prüft vorher den freien Platz und nennt ohne Verbindung einen Satz statt eines
+  Tracebacks. Angefangene Dateien eines abgebrochenen Laufs räumt es weg, die eines laufenden
+  Downloads nicht.
+- **Vorstart des Dienstes.** `sprechen.sh --vorstart` startet den Dienst und kehrt sofort
+  zurück. SessionStart- und Prompt-Hook rufen das im Modus an oder datei auf, wenn der Dienst
+  aus ist; das Modell lädt dann, während Claude schreibt. Im Fernbetrieb und auf einem stummen
+  Gerät startet nichts vor.
+
+### Geändert
+
+- **Modelle rund 3 GB statt 2 GB.** README, `einrichten.sh` und `qwen.py` nennen die gemessene
+  Größe (2,9 GiB für Qwen3-TTS).
+- **Anleitung für Claude** richtet den Gesprächsmodus mit `eintragen` ein; die JSON-Fassung von
+  Hand bleibt als zweiter Weg in `integrationen/claude-code/README.md`.
+- **Erkennung der eigenen Hooks** über den Pfad `integrationen/claude-code/claude_sprechen.py`
+  mit einem Python davor statt nur über den Dateinamen. Ein anderes Projekt mit einer Datei
+  gleichen Namens zählt nicht mehr als Installation.
+
 ## [0.20.0] - 2026-11-29: Sprechdienst ohne Homebrew, Bau der Mac-App
 
 ### Geändert
@@ -546,6 +591,7 @@ und dieses Projekt folgt [Semantic Versioning](https://semver.org/lang/de/).
 - **Test der Hörfassung** mit einem selbst erzeugten Test-PDF und erwarteter Ausgabe von
   `hoerfassung.py` und `pruefen.py`, als eigener Job in der CI
 
+[0.21.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.21.0
 [0.20.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.20.0
 [0.19.1]: https://github.com/fidpa/stimmwerk/releases/tag/v0.19.1
 [0.19.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.19.0

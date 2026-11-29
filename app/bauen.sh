@@ -99,12 +99,17 @@ rm -f "${LIB}/site-packages/numpy/_core/"_*_tests*.so
 
 schritt "Kern"
 readonly ZIEL="${RES}/${KERN}"
-# Nur Dateien, die git kennt: Eigene Stimmen und andere ungetrackte Dateien im Arbeitsbaum
-# gehören nicht in ein DMG, das öffentlich wird
-KERN_DATEIEN="$(git -C "${REPO}" ls-files -- sprechen.sh LICENSE THIRD_PARTY_LICENSES.md \
-    werkzeuge/sprechdienst.py werkzeuge/qwen.py werkzeuge/atem.py stimmen \
-    integrationen/claude-code/claude_sprechen.py integrationen/claude-code/sprechen.md \
-    integrationen/claude-code/README.md)" || fehler "git ls-files scheiterte"
+# Code auch, wenn er noch nicht committet ist (ein Entwicklungsbau braucht eine neue Datei
+# sofort); Stimmen nur, wenn git sie kennt: Eigene, ungetrackte Stimmen im Arbeitsbaum gehören
+# nicht in ein DMG, das öffentlich wird
+CODE="$(git -C "${REPO}" ls-files --cached --others --exclude-standard -- sprechen.sh LICENSE \
+    THIRD_PARTY_LICENSES.md werkzeuge/sprechdienst.py werkzeuge/qwen.py werkzeuge/atem.py \
+    werkzeuge/modelle.py integrationen/claude-code/claude_sprechen.py \
+    integrationen/claude-code/sprechen.md integrationen/claude-code/README.md)" \
+    || fehler "git ls-files scheiterte"
+STIMMEN="$(git -C "${REPO}" ls-files -- stimmen)" || fehler "git ls-files scheiterte"
+KERN_DATEIEN="${CODE}"$'\n'"${STIMMEN}"
+[[ "${KERN_DATEIEN}" == *werkzeuge/modelle.py* ]] || fehler "Kern unvollständig: ${KERN_DATEIEN}"
 [[ "${KERN_DATEIEN}" == *werkzeuge/sprechdienst.py* ]] || fehler "Kern unvollständig: ${KERN_DATEIEN}"
 while read -r datei; do
     mkdir -p "${ZIEL}/$(dirname "${datei}")" && cp "${REPO}/${datei}" "${ZIEL}/${datei}" \

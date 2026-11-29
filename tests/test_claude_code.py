@@ -692,7 +692,8 @@ class DateiOhneMlx(unittest.TestCase):
         settings.parent.mkdir()
         settings.write_text(json.dumps({"hooks": {"Stop": [{"hooks": [{
             "type": "command",
-            "command": "SPRECHEN_ENTFERNT=rechner python3 x/claude_sprechen.py stop"}]}]}}),
+            "command": "SPRECHEN_ENTFERNT=rechner python3 "
+                       "x/integrationen/claude-code/claude_sprechen.py stop"}]}]}}),
             encoding="utf-8")
         env = {k: v for k, v in self.env.items() if k != "SPRECHEN_ENTFERNT"}
         lauf = subprocess.run([sys.executable, str(SKRIPT), "datei", "Hallo."], text=True,
@@ -707,7 +708,8 @@ class DateiOhneMlx(unittest.TestCase):
         settings.parent.mkdir()
         settings.write_text(json.dumps({"env": {"SPRECHEN_ENTFERNT": "ausenv"}, "hooks": {
             "Stop": [{"hooks": [{"type": "command", "command":
-                                 "SPRECHEN_ENTFERNT=praefix python3 x/claude_sprechen.py stop"}]}]}}),
+                                 "SPRECHEN_ENTFERNT=praefix python3 "
+                                 "x/integrationen/claude-code/claude_sprechen.py stop"}]}]}}),
             encoding="utf-8")
         self.assertEqual(self._lauf("Hallo.", env={"SPRECHEN_ENTFERNT": "ausenv"}).returncode, 0)
         self.assertIn("praefix", self.protokoll.read_text(encoding="utf-8"))
@@ -1469,7 +1471,7 @@ class Einstellungsdatei(unittest.TestCase):
         self.datei.write_text("SPRECHEN_GERAETE='aus-datei'\n", encoding="utf-8")
         (self.tmp / ".claude").mkdir()
         settings = self.tmp / ".claude" / "settings.json"
-        skript = "python3 x/claude_sprechen.py"
+        skript = "python3 x/integrationen/claude-code/claude_sprechen.py"
         settings.write_text(json.dumps({"hooks": {
             "Stop": [{"hooks": [{"type": "command",
                                  "command": f"SPRECHEN_GERAETE='notebook mac' {skript} stop"}]}],
@@ -1880,6 +1882,10 @@ class Pruefen(unittest.TestCase):
             'esac\n', encoding="utf-8")
         ssh.chmod(0o755)
         self.env = {"PATH": f"{self.bin}:/usr/bin:/bin", "HOME": str(self.tmp)}
+        # pruefen meldet Hooks, deren Skript es nicht gibt; die Einträge unten zeigen hierher
+        skript = self.tmp / "hg" / "integrationen" / "claude-code" / "claude_sprechen.py"
+        skript.parent.mkdir(parents=True)
+        skript.write_text("", encoding="utf-8")
 
     def tearDown(self):
         import shutil
@@ -2023,7 +2029,8 @@ class Pruefen(unittest.TestCase):
         self.assertNotIn("Zeile 2", lauf.stderr)
 
     def test_fehlender_stop_hook_und_fehlende_settings(self):
-        self._settings({"UserPromptSubmit": self._hook("python3 x/claude_sprechen.py prompt")})
+        self._settings({"UserPromptSubmit": self._hook(
+            "python3 x/integrationen/claude-code/claude_sprechen.py prompt")})
         rc, aus = self._pruefen()
         self.assertEqual(rc, 1, aus)
         self.assertIn("FEHLER: Stop fehlt", aus)
@@ -2055,10 +2062,11 @@ class Pruefen(unittest.TestCase):
         import claude_sprechen
         umgebung, eingetragen, praefixe = claude_sprechen.hooks_lesen({
             "env": {"SPRECHEN_LAUTER": 12, "SPRECHDIENST_LEERLAUF": 3600, "ANDERES": "x"},
-            "hooks": {"Stop": self._hook("SPRECHEN_ENTFERNT_REPO='~/R/hg' "
-                                         "python3 a/claude_sprechen.py stop"),
+            "hooks": {"Stop": self._hook("SPRECHEN_ENTFERNT_REPO='~/R/hg' python3 "
+                                         "a/integrationen/claude-code/claude_sprechen.py stop"),
                       "Notification": [{"matcher": "permission_prompt", "hooks": [
-                          {"type": "command", "command": "py claude_sprechen.py notification"}]}],
+                          {"type": "command", "command": "python3 b/integrationen/claude-code/"
+                                                         "claude_sprechen.py notification"}]}],
                       "PreToolUse": self._hook("andere.sh")}})
         self.assertEqual(umgebung, {"SPRECHEN_LAUTER": "12", "SPRECHDIENST_LEERLAUF": "3600"})
         self.assertEqual(eingetragen, {"Stop": ["stop"], "Notification": ["notification"]})
@@ -2155,6 +2163,360 @@ class KernImBundle(unittest.TestCase):
         # Ein Dienst vor v0.20.0 kennt die Felder nicht
         self.assertEqual(claude_sprechen._dienst(0, '{"ok": true, "zustand": "bereit"}', ""),
                          ("Dienst bereit", False))
+
+
+class Einrichtung(unittest.TestCase):
+    """eintragen, austragen und einstellen gegen settings.json in einem eigenen
+    CLAUDE_CONFIG_DIR; die echte Einrichtung bleibt unberührt."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="einrichtung"))
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.config = self.tmp / "claude"
+        self.config.mkdir()
+        self.settings = self.config / "settings.json"
+        self.env = {**os.environ, "CLAUDE_CONFIG_DIR": str(self.config), "HOME": str(self.tmp),
+                    "XDG_CONFIG_HOME": str(self.tmp / "xdg")}
+
+    def _lauf(self, *argumente: str) -> subprocess.CompletedProcess:
+        return subprocess.run([sys.executable, str(SKRIPT), *argumente], capture_output=True,
+                              text=True, timeout=30, env=self.env, stdin=subprocess.DEVNULL)
+
+    def _json(self, *argumente: str) -> tuple[int, dict]:
+        lauf = self._lauf(*argumente, "--json")
+        return lauf.returncode, json.loads(lauf.stdout)
+
+    def _schreiben(self, daten) -> str:
+        text = json.dumps(daten) if not isinstance(daten, str) else daten
+        self.settings.write_text(text, encoding="utf-8")
+        return text
+
+    def test_leere_einrichtung_und_zurueck(self):
+        rc, plan = self._json("eintragen")
+        self.assertEqual(rc, 0)
+        self.assertFalse(self.settings.exists())  # ohne --anwenden nur gezeigt
+        rc, ergebnis = self._json("eintragen", "--anwenden", plan["pruefwert"])
+        self.assertEqual(rc, 0, ergebnis)
+        self.assertTrue(ergebnis["angewendet"])
+        daten = json.loads(self.settings.read_text(encoding="utf-8"))
+        self.assertEqual(sorted(daten["hooks"]), ["Stop", "UserPromptSubmit"])
+        self.assertTrue((self.config / "commands" / "sprechen.md").is_symlink())
+        rc, zweiter = self._json("eintragen", "--anwenden")
+        self.assertEqual(rc, 0)
+        self.assertFalse(zweiter["aenderung"])  # kein zweiter Eintrag
+        rc, _ = self._json("austragen", "--anwenden")
+        self.assertEqual(rc, 0)
+        self.assertEqual(json.loads(self.settings.read_text(encoding="utf-8")), {})
+        self.assertFalse((self.config / "commands" / "sprechen.md").exists())
+
+    def test_fremdes_bleibt_und_austragen_stellt_den_inhalt_wieder_her(self):
+        vorher = {"env": {"FOO": "1"}, "model": "x", "hooks": {
+            "Stop": [{"hooks": [{"type": "command", "command": "echo fremd"}]}],
+            "PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "w"}]}]}}
+        self._schreiben(vorher)
+        rc, _ = self._json("eintragen", "--immer-an", "--ansage-warten", "--anwenden")
+        self.assertEqual(rc, 0)
+        daten = json.loads(self.settings.read_text(encoding="utf-8"))
+        self.assertEqual(daten["env"], {"FOO": "1"})
+        self.assertEqual(daten["hooks"]["Stop"][0]["hooks"][0]["command"], "echo fremd")
+        self.assertEqual(daten["hooks"]["Notification"][0]["matcher"],
+                         "permission_prompt|elicitation_dialog|elicitation_url_dialog")
+        self.assertTrue(daten["hooks"]["Stop"][1]["hooks"][0]["async"])
+        rc, _ = self._json("austragen", "--anwenden")
+        self.assertEqual(rc, 0)
+        # Inhaltlich gleich, nicht bytegleich: json.dump schreibt mit eigener Einrückung
+        self.assertEqual(json.loads(self.settings.read_text(encoding="utf-8")), vorher)
+
+    def test_andere_installation_ist_ein_konflikt_und_umstellen_behaelt_das_praefix(self):
+        fremd = ("SPRECHEN_GERAETE='hier macbook' /alt/.venv/bin/python "
+                 "/alt/integrationen/claude-code/claude_sprechen.py stop")
+        text = self._schreiben({"hooks": {"Stop": [{"hooks": [
+            {"type": "command", "async": True, "command": fremd}]}]}})
+        rc, plan = self._json("eintragen", "--anwenden")
+        self.assertEqual(rc, 1)
+        self.assertTrue(plan["konflikte"])
+        self.assertEqual(self.settings.read_text(encoding="utf-8"), text)  # nichts geschrieben
+        rc, _ = self._json("eintragen", "--umstellen", "--anwenden")
+        self.assertEqual(rc, 0)
+        import claude_sprechen
+        daten = json.loads(self.settings.read_text(encoding="utf-8"))
+        befehl = daten["hooks"]["Stop"][0]["hooks"][0]["command"]
+        self.assertIn("SPRECHEN_GERAETE='hier macbook' ", befehl)
+        self.assertIn(str(SKRIPT), befehl)
+        self.assertTrue(daten["hooks"]["Stop"][0]["hooks"][0]["async"])
+        # Das Präfix liest pruefen weiter als Variable, nicht als Befehlsnamen
+        _, _, praefixe = claude_sprechen.hooks_lesen(daten)
+        self.assertEqual(praefixe["Stop"], {"SPRECHEN_GERAETE": "hier macbook"})
+
+    def test_ungueltiges_json_bleibt_unberuehrt(self):
+        text = self._schreiben('{"hooks": ')
+        lauf = self._lauf("eintragen", "--anwenden")
+        self.assertEqual(lauf.returncode, 1)
+        self.assertIn("nicht lesbar", lauf.stdout)
+        self.assertEqual(self.settings.read_text(encoding="utf-8"), text)
+
+    def test_geaenderter_pruefwert_schreibt_nicht(self):
+        self._schreiben({"env": {}})
+        _, plan = self._json("eintragen")
+        text = self._schreiben({"env": {"NEU": "1"}})  # Claude Code schrieb inzwischen
+        rc, ergebnis = self._json("eintragen", "--anwenden", plan["pruefwert"])
+        self.assertEqual(rc, 1)
+        self.assertIn("anders als beim Plan", ergebnis["fehler"])
+        self.assertEqual(self.settings.read_text(encoding="utf-8"), text)
+
+    def test_datei_statt_link_bleibt(self):
+        (self.config / "commands").mkdir()
+        eigene = self.config / "commands" / "sprechen.md"
+        eigene.write_text("meine Fassung", encoding="utf-8")
+        rc, plan = self._json("eintragen", "--anwenden")
+        self.assertEqual(rc, 1)
+        self.assertEqual(plan["link"]["aktion"], "bleibt")
+        self.assertEqual(eigene.read_text(encoding="utf-8"), "meine Fassung")
+
+    def test_sicherung_wird_nie_ueberschrieben(self):
+        self._schreiben({"env": {"A": "1"}})
+        self.assertEqual(self._json("eintragen", "--anwenden")[0], 0)
+        self.assertEqual(self._json("austragen", "--anwenden")[0], 0)
+        sicherungen = sorted(self.config.glob("settings.json.stimmwerk-*"))
+        self.assertEqual(len(sicherungen), 2)
+        inhalte = {s.read_text(encoding="utf-8") for s in sicherungen}
+        self.assertIn('{"env": {"A": "1"}}', inhalte)  # die ursprüngliche Datei
+
+    def test_befehl_mit_leerzeichen_im_pfad_laesst_sich_wieder_zerlegen(self):
+        import claude_sprechen
+        python = Path("/Programme mit Leerzeichen/Stimmwerk.app/python/bin/python3")
+        with mock.patch.object(claude_sprechen, "kern_python", return_value=python):
+            befehl = claude_sprechen.hook_befehl("stop", "SPRECHEN_LAUTER=12")
+        eintrag = claude_sprechen.eintrag_zerlegen("Stop", 0, 0, befehl)
+        self.assertEqual(eintrag.python, str(python))
+        self.assertEqual(eintrag.praefix, "SPRECHEN_LAUTER=12")
+        self.assertEqual(eintrag.unterbefehl, "stop")
+        self.assertTrue(eintrag.eigen)
+
+    def test_schutz_laesst_den_hook_still_enden(self):
+        # Das Python fehlt, etwa nach dem Löschen der App: Exit 0 statt eines Fehlers bei jeder
+        # Eingabe in Claude Code
+        import claude_sprechen
+        with mock.patch.object(claude_sprechen, "kern_python",
+                               return_value=Path("/gibt/es/nicht/python3")):
+            befehl = claude_sprechen.hook_befehl("prompt")
+        lauf = subprocess.run(["/bin/sh", "-c", befehl], capture_output=True, timeout=10)
+        self.assertEqual(lauf.returncode, 0)
+        self.assertEqual(lauf.stderr, b"")
+
+    def test_einstellen_schreibt_eine_zeile_und_meldet_ueberstimmen(self):
+        conf = self.tmp / "xdg" / "stimmwerk" / "sprechen.conf"
+        conf.parent.mkdir(parents=True)
+        conf.write_text("# meine Notiz\nSPRECHEN_TEMPO=1.1\nSPRECHEN_STIMME=dozent\n",
+                        encoding="utf-8")
+        self._schreiben({"env": {"SPRECHEN_STIMME": "andacht"}})
+        rc, ergebnis = self._json("einstellen", "SPRECHEN_STIMME=marketing")
+        self.assertEqual(rc, 0, ergebnis)
+        self.assertEqual(conf.read_text(encoding="utf-8"),
+                         "# meine Notiz\nSPRECHEN_TEMPO=1.1\nSPRECHEN_STIMME=marketing\n")
+        self.assertEqual(ergebnis["ueberstimmt"], ["env in settings.json"])
+        self.assertEqual(self._json("einstellen", "SPRECHEN_TEMPO=")[0], 0)  # entfernt
+        self.assertNotIn("SPRECHEN_TEMPO", conf.read_text(encoding="utf-8"))
+
+    def test_einstellen_weist_falsches_ab(self):
+        self.assertEqual(self._lauf("einstellen", "GIBT_ES_NICHT=1").returncode, 2)
+        self.assertEqual(self._lauf("einstellen", "SPRECHEN_STIMME=niemand").returncode, 1)
+        self.assertEqual(self._lauf("einstellen").returncode, 2)
+
+    def test_pruefen_meldet_doppelte_installation_und_fehlendes_skript(self):
+        eigen = f"{sys.executable} {SKRIPT} stop"
+        fremd = "python3 /weg/integrationen/claude-code/claude_sprechen.py stop"
+        self._schreiben({"hooks": {"Stop": [{"hooks": [{"type": "command", "command": eigen},
+                                                       {"type": "command", "command": fremd}]}]}})
+        lauf = self._lauf("pruefen", "--json")
+        ergebnis = json.loads(lauf.stdout)
+        texte = " | ".join(z["text"] for z in ergebnis["zeilen"] if z["stufe"] == "fehler")
+        self.assertIn("das es nicht gibt", texte)
+        self.assertIn("doppelt", texte)
+        self.assertEqual(len(ergebnis["hooks_kern"]), 2)
+
+    def test_symlink_bleibt_und_rechte_bleiben(self):
+        # settings.json aus einem Repo mit Dotfiles: geschrieben wird das Ziel, der Link bleibt
+        dotfiles = self.tmp / "dotfiles"
+        dotfiles.mkdir()
+        echt = dotfiles / "settings.json"
+        echt.write_text('{"env": {"TOKEN": "geheim"}}', encoding="utf-8")
+        echt.chmod(0o600)
+        self.settings.symlink_to(echt)
+        self.assertEqual(self._json("eintragen", "--anwenden")[0], 0)
+        self.assertTrue(self.settings.is_symlink())
+        self.assertIn("Stop", json.loads(echt.read_text(encoding="utf-8"))["hooks"])
+        self.assertEqual(echt.stat().st_mode & 0o777, 0o600)
+        for sicherung in self.config.glob("settings.json.stimmwerk-*"):
+            self.assertEqual(sicherung.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(list(dotfiles.iterdir()), [echt])  # keine Zwischendatei, keine Sicherung
+
+    def test_sicherungen_haben_eine_grenze(self):
+        import claude_sprechen
+        self._schreiben({"env": {}})
+        for _ in range(claude_sprechen.SICHERUNGEN + 2):
+            self.assertEqual(self._json("eintragen", "--anwenden")[0], 0)
+            self.assertEqual(self._json("austragen", "--anwenden")[0], 0)
+        self.assertEqual(len(list(self.config.glob("settings.json.stimmwerk-*"))),
+                         claude_sprechen.SICHERUNGEN)
+
+    def test_schutz_endet_auch_ohne_skript_still(self):
+        # Python bleibt, der Klon ist verschoben: ohne Schutz Exit 2, und Claude Code verwürfe
+        # jede Eingabe
+        import claude_sprechen
+        with mock.patch.object(claude_sprechen, "SKRIPT", Path("/weg/claude_sprechen.py")):
+            befehl = claude_sprechen.hook_befehl("prompt")
+        lauf = subprocess.run(["/bin/sh", "-c", befehl], capture_output=True, timeout=10)
+        self.assertEqual((lauf.returncode, lauf.stderr), (0, b""))
+
+    def test_umstellen_behaelt_env_cd_und_unterbefehl(self):
+        import claude_sprechen
+        alt = "/alt/integrationen/claude-code/claude_sprechen.py"
+        for befehl, bleibt in (
+                (f"env SPRECHEN_LAUTER=4 /alt/.venv/bin/python {alt} stop",
+                 "env SPRECHEN_LAUTER=4 "),
+                (f'export SPRECHEN_GERAETE="hier mb"; /alt/.venv/bin/python {alt} stop',
+                 'export SPRECHEN_GERAETE="hier mb"; '),
+                (f"cd /tmp && nice -n 5 /alt/.venv/bin/python {alt} stop", "cd /tmp && nice -n 5 "),
+                (f"(cd /tmp; /alt/.venv/bin/python {alt} stop)", "(cd /tmp; ")):
+            e = claude_sprechen.eintrag_zerlegen("Stop", 0, 0, befehl)
+            neu = claude_sprechen.umgestellt(e)
+            self.assertIn(bleibt, neu)
+            self.assertNotIn("/alt/", neu)
+            self.assertEqual(claude_sprechen.eintrag_zerlegen("Stop", 0, 0, neu).unterbefehl,
+                             "stop")
+            self.assertTrue(claude_sprechen.eintrag_zerlegen("Stop", 0, 0, neu).eigen)
+            self.assertEqual(subprocess.run(["/bin/sh", "-n", "-c", neu]).returncode, 0, neu)
+
+    def test_zwei_fremde_ergeben_einen_eintrag(self):
+        befehle = [f"python3 /{n}/integrationen/claude-code/claude_sprechen.py stop"
+                   for n in ("a", "b")]
+        self._schreiben({"hooks": {"Stop": [{"hooks": [{"type": "command", "command": b}]}
+                                            for b in befehle]}})
+        rc, ergebnis = self._json("eintragen", "--umstellen", "--anwenden")
+        self.assertEqual(rc, 0, ergebnis)
+        daten = json.loads(self.settings.read_text(encoding="utf-8"))
+        self.assertEqual(len(daten["hooks"]["Stop"]), 1)  # sonst spräche jede Antwort doppelt
+
+    def test_zusammengesetzter_befehl_bleibt_beim_austragen(self):
+        import claude_sprechen
+        eigen = f"{sys.executable} {SKRIPT} stop"
+        self._schreiben({"hooks": {"Stop": [{"hooks": [
+            {"type": "command", "command": f"afplay /x.aiff && {eigen}"}]}]}})
+        text = self.settings.read_text(encoding="utf-8")
+        rc, ergebnis = self._json("austragen", "--anwenden")
+        self.assertEqual(rc, 1)
+        self.assertTrue(ergebnis["konflikte"])
+        self.assertEqual(self.settings.read_text(encoding="utf-8"), text)
+        # Mit Text danach gilt er trotzdem als eigener: eintragen legt keinen zweiten an
+        e = claude_sprechen.eintrag_zerlegen("Stop", 0, 0, f"{eigen}; echo ok")
+        self.assertTrue(e.eigen)
+        self.assertFalse(e.einfach)
+
+    def test_exec_form_wird_erkannt(self):
+        self._schreiben({"hooks": {"Stop": [{"hooks": [
+            {"type": "command", "command": sys.executable, "args": [str(SKRIPT), "stop"]}]}]}})
+        _, plan = self._json("eintragen")
+        self.assertEqual([s["aktion"] for s in plan["schritte"] if s["ereignis"] == "Stop"],
+                         ["vorhanden"])
+
+    def test_fremdes_projekt_mit_gleichem_dateinamen_zaehlt_nicht(self):
+        import claude_sprechen
+        for befehl in ("python3 /anderes/projekt/claude_sprechen.py stop",
+                       f"echo {SKRIPT} stop",
+                       "python3 integrationen/claude-code/claude_sprechen.py stop"):
+            e = claude_sprechen.eintrag_zerlegen("Stop", 0, 0, befehl)
+            self.assertFalse(e is not None and e.eigen, befehl)
+        self.assertIsNone(claude_sprechen.eintrag_zerlegen("Stop", 0, 0, f"echo {SKRIPT} stop"))
+
+    def test_leeres_des_nutzers_bleibt(self):
+        vorher = {"hooks": {"PreToolUse": [], "Stop": [{"matcher": "", "hooks": []}]}}
+        self._schreiben(vorher)
+        self.assertEqual(self._json("eintragen", "--anwenden")[0], 0)
+        self.assertEqual(self._json("austragen", "--anwenden")[0], 0)
+        self.assertEqual(json.loads(self.settings.read_text(encoding="utf-8")), vorher)
+        self._schreiben({"hooks": {}})
+        _, plan = self._json("austragen")
+        self.assertFalse(plan["aenderung"])
+
+    def test_pruefwert_deckt_die_optionen(self):
+        _, plan = self._json("eintragen", "--immer-an")
+        rc, ergebnis = self._json("eintragen", "--anwenden", plan["pruefwert"])
+        self.assertEqual(rc, 1)
+        self.assertIn("anders als beim Plan", ergebnis["fehler"])
+        self.assertFalse(self.settings.exists())
+
+    def test_einstellen_weist_jeden_zeilenumbruch_ab_und_folgt_dem_link(self):
+        conf = self.tmp / "xdg" / "stimmwerk" / "sprechen.conf"
+        conf.parent.mkdir(parents=True)
+        echt = self.tmp / "dotfiles.conf"
+        echt.write_text("SPRECHEN_TEMPO=1.1\n", encoding="utf-8")
+        echt.chmod(0o600)
+        conf.symlink_to(echt)
+        for wert in ("a\rb", "a\x85b", "a b"):
+            self.assertEqual(self._lauf("einstellen", f"SPRECHEN_GERAETE={wert}").returncode, 1)
+        self.assertEqual(self._lauf("einstellen", "SPRECHEN_LAUTER=6").returncode, 0)
+        self.assertTrue(conf.is_symlink())
+        self.assertEqual(echt.read_text(encoding="utf-8"),
+                         "SPRECHEN_TEMPO=1.1\nSPRECHEN_LAUTER=6\n")
+        self.assertEqual(echt.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(sorted(p.name for p in conf.parent.iterdir()), ["sprechen.conf"])
+
+    def test_aus_dem_dmg_wird_nicht_eingetragen(self):
+        import claude_sprechen
+        app = Path("/Volumes/Stimmwerk/Stimmwerk.app/Contents/Resources/stimmwerk")
+        with mock.patch.object(claude_sprechen, "SKRIPT",
+                               app / "integrationen" / "claude-code" / "claude_sprechen.py"), \
+                mock.patch.object(claude_sprechen, "REPO", app), \
+                mock.patch.object(claude_sprechen, "im_bundle", return_value=True), \
+                mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": str(self.config)}), \
+                mock.patch("sys.stdout", new_callable=io.StringIO) as aus:
+            rc = claude_sprechen.einrichten("eintragen", ["--anwenden", "--json"])
+        self.assertEqual(rc, 1)
+        self.assertIn("Programme", aus.getvalue())
+        self.assertFalse(self.settings.exists())
+
+
+class Vorstart(unittest.TestCase):
+    """Der Prompt-Hook startet im Gesprächsmodus den Dienst vor, wenn er hier läuft und aus
+    ist."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="vorstart"))
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        (self.tmp / ".venv" / "bin").mkdir(parents=True)
+        (self.tmp / ".venv" / "bin" / "python").write_text("#!/bin/sh\n", encoding="utf-8")
+        (self.tmp / ".venv" / "bin" / "python").chmod(0o755)
+        self.protokoll = self.tmp / "aufrufe"
+        (self.tmp / "sprechen.sh").write_text(f'#!/bin/sh\necho "$*" >> {self.protokoll}\n',
+                                              encoding="utf-8")
+
+    def _vorstarten(self, warten: float = 5.0, **env: str) -> str:
+        import claude_sprechen
+        umgebung = {"STIMMWERK_DIR": str(self.tmp), "HOME": str(self.tmp),
+                    "SPRECHDIENST_SOCKET": str(self.tmp / "kein.sock"), **env}
+        with mock.patch.dict(os.environ, umgebung):
+            if "SPRECHEN_ENTFERNT" not in env:
+                os.environ.pop("SPRECHEN_ENTFERNT", None)
+            claude_sprechen.vorstarten()
+        frist = time.monotonic() + warten
+        while time.monotonic() < frist and not self.protokoll.exists():
+            time.sleep(0.05)
+        return self.protokoll.read_text(encoding="utf-8") if self.protokoll.exists() else ""
+
+    def test_startet_den_dienst_ohne_zu_warten(self):
+        self.assertEqual(self._vorstarten().strip(), "--vorstart")
+
+    # Ohne Vorstart: eine Sekunde warten, ob doch ein Aufruf kommt; der echte kam im Test oben
+    # nach weniger als 0,2 s
+    def test_im_fernbetrieb_nicht(self):
+        self.assertEqual(self._vorstarten(1.0, SPRECHEN_ENTFERNT="mac"), "")
+
+    def test_stumm_nicht(self):
+        stumm = self.tmp / ".cache" / "stimmwerk" / "stumm"
+        stumm.parent.mkdir(parents=True)
+        stumm.write_text("0\n", encoding="utf-8")
+        self.assertEqual(self._vorstarten(1.0), "")
 
 
 if __name__ == "__main__":

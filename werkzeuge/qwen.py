@@ -34,7 +34,7 @@ Was passiert:
       Neustart uebernimmt passende Stuecke und erzeugt nur die fehlenden; Dateien,
       die nicht mehr passen, werden geloescht. vorlesen.sh loescht den Ordner nach
       der fertigen MP3.
-    - Das Modell laedt beim ersten Lauf nach ~/.cache/huggingface (rund 2 GB).
+    - Das Modell laedt beim ersten Lauf nach ~/.cache/huggingface (rund 3 GB).
 """
 
 import argparse

@@ -32,9 +32,45 @@ ausschreiben) stehen in `sprechen.md`.
 ./sprechen.sh --warten -v marketing -t 1.1 --lauter 8 "Der Sprechdienst funktioniert."
 ```
 
-Der erste Aufruf lädt das Modell und braucht deshalb länger.
+Der erste Aufruf lädt das Modell und braucht deshalb länger. Vorab, mit Fortschritt:
+`.venv/bin/python werkzeuge/modelle.py laden` (rund 3 GB; `pruefen` statt `laden` zeigt, ob alles
+da ist, ohne das Netz zu fragen). Bricht man ab, lädt der nächste Aufruf die angefangene Datei
+neu; Hugging Face setzt eine Datei nicht fort.
 
-**2. Hooks eintragen** in `~/.claude/settings.json` unter `hooks`; bestehende Einträge bleiben.
+**2. Hooks eintragen und Command verlinken, mit einem Befehl**, im Repo-Ordner:
+
+```bash
+.venv/bin/python integrationen/claude-code/claude_sprechen.py eintragen
+```
+
+Der Befehl zeigt, was er in `~/.claude/settings.json` eintragen und wohin er `sprechen.md`
+verlinken würde, und nennt einen Prüfwert. Ändern tut er nichts. Geschrieben wird erst mit
+`--anwenden <Prüfwert>` und denselben Optionen, und nur, wenn Datei und Link noch so sind wie beim
+Zeigen; Claude Code schreibt die Datei zwischendurch selbst. Vor dem Schreiben legt er eine
+Sicherung `settings.json.stimmwerk-<Datum>-<Uhrzeit>` daneben (Rechte 600, die letzten fünf
+bleiben). Ist `settings.json` ein Symlink, etwa aus einem Repo mit Dotfiles, schreibt er dessen
+Ziel, und der Link bleibt. Laufende Sitzungen übernehmen geänderte Hooks meist sofort
+([Hook-Doku](https://code.claude.com/docs/en/hooks.md)), sonst eine neue starten.
+
+| Option | Wirkung |
+|---|---|
+| `--immer-an` | zusätzlich der SessionStart-Hook (siehe „Optional: immer an“ unten) |
+| `--ansage-warten` | zusätzlich der Notification-Hook (siehe „Optional: Ansage, wenn Claude wartet“) |
+| `--umstellen` | Einträge einer anderen Installation (ein zweiter Klon, die Mac-App) auf diese umstellen; ohne die Option meldet der Befehl sie als Konflikt und ändert nichts |
+| `--anwenden [PRÜFWERT]` | schreiben; ohne Prüfwert mit dem Stand beim Aufruf |
+| `--json` | Ergebnis als JSON, für die Mac-App |
+
+Eingetragen werden das Python und das Skript dieser Installation, mit einem Schutz davor: Fehlt
+eines von beiden, etwa nach dem Löschen oder Verschieben des Ordners, endet der Hook still, statt
+bei jeder Eingabe einen Fehler zu melden. Andere Hooks und Felder wie `async` bleiben, wie sie
+sind. `--umstellen` ersetzt in einem fremden Eintrag nur Python und Skript; ein Präfix wie
+`SPRECHEN_GERAETE='hier macbook'`, ein `env` oder `cd x &&` davor und der Unterbefehl bleiben. Stehen
+zwei Einträge für dasselbe Ereignis da, bleibt einer, sonst spräche jede Antwort doppelt.
+`austragen` (ebenfalls erst mit `--anwenden`) nimmt die Einträge und den Link dieser Installation
+wieder heraus. Einen Eintrag, der außer diesem Skript noch etwas aufruft
+(`afplay x && … stop`), entfernt keiner der beiden Befehle; sie melden ihn als Konflikt.
+
+Von Hand geht es so, in `~/.claude/settings.json` unter `hooks`; bestehende Einträge bleiben.
 `<REPO>` durch den absoluten Pfad dieses Repos ersetzen:
 
 ```json
@@ -124,7 +160,8 @@ Ohne `session_id` hält der Hook nichts fest und spricht die Marke eher doppelt.
 steht in `sprechen.md` („Vor einer Rückfrage“). Der Eintrag mit dem Text steht im Transkript,
 bevor der Hinweis kommt: Am 28.11.2026 lag er sechs Sekunden davor.
 
-**3. Command verlinken**, für alle Projekte oder nur für eines:
+**3. Command verlinken** (erledigt `eintragen` schon für alle Projekte), von Hand für alle
+Projekte oder nur für eines:
 
 ```bash
 ln -s <REPO>/integrationen/claude-code/sprechen.md ~/.claude/commands/sprechen.md
@@ -252,6 +289,12 @@ Stunde, solange belegt er rund 2 GB Speicher. Die Zeile gehört in die Datei des
 Dienst läuft: Der Dienst liest sie selbst, auch wenn ein anderes Gerät ihn über ssh startet. Sie
 gilt ab dem nächsten Start, `./sprechen.sh --beenden` beendet den laufenden. Eine Zahl unter 60,
 keine Zahl oder `inf` gilt nicht; das steht dann im Protokoll des Dienstes.
+
+Ohne längeren Leerlauf hilft der **Vorstart**: Ist eine Sitzung im Modus an oder datei, starten der
+SessionStart- und der Prompt-Hook den Dienst, wenn er auf diesem Mac aus ist
+(`./sprechen.sh --vorstart`, kehrt sofort zurück). Das Modell lädt dann, während Claude schreibt,
+statt erst mit der Antwort. Ohne Auftrag endet der Dienst wie sonst nach dem Leerlauf. Im
+Fernbetrieb und auf einem stummen Gerät startet der Hook nichts vor.
 
 **Lautstärke:** Die Stimmen liegen bei rund −21 LUFS, Musik bei Streamingdiensten bei rund
 −14 LUFS. Mit 8 dB lag `marketing.wav` bei −14,0 LUFS (gemessen am 26.11.2026). Geht die Stimme
@@ -458,9 +501,9 @@ unter `env`, darüber die vor dem Befehl des Stop-Hooks. Je Zeile meldet er:
 
 | Bereich | Inhalt |
 |---|---|
-| `Hooks` | welche Ereignisse dieses Skript aufrufen, Stop und UserPromptSubmit sind Pflicht; dazu Variablen, die zwischen den Hooks abweichen (siehe unten) |
+| `Hooks` | welche Ereignisse dieses Skript aufrufen, Stop und UserPromptSubmit sind Pflicht; dazu Variablen, die zwischen den Hooks abweichen (siehe unten), Hooks, deren Python oder Skript es nicht gibt, und mehrere eingetragene Installationen (dann spräche jede Antwort doppelt) |
 | `Variable` | die Einstellungen, mit denen der Stop-Hook läuft |
-| `Version` | Stand dieses Klons (`git describe`) |
+| `Version` | Stand dieses Klons (`git describe`), in der Mac-App aus der Datei `VERSION` |
 | `Rechnen` | mit `SPRECHEN_ENTFERNT`: ob ssh antwortet, Stand des Klons dort und Zustand des Dienstes; sonst der Dienst hier. `aus` ist kein Fehler, der erste Auftrag startet ihn |
 | `Player` | im Fernbetrieb der Player hier |
 | `Gerät` | je Gerät aus `SPRECHEN_GERAETE`: Leerlaufzeit und Player, oder dass ssh nicht antwortet. Ein schlafendes Gerät ist nur ein Hinweis, solange ein anderes antwortet |
@@ -472,8 +515,15 @@ Notification. Weichen sie ab, ist das ein Fehler. Weichen Stimme, Tempo oder Lau
 Stop und Notification ab, ist das nur ein Hinweis.
 
 Fehlt etwas, steht `FEHLER:` in der Zeile, und der Befehl endet mit Exit 1; `Hinweis:` ändert den
-Exit-Code nicht. Grenze: Hooks in den Einstellungen eines Projekts (`.claude/settings.json`) und in
-`settings.local.json` liest der Befehl nicht; stehen sie nur dort, meldet er sie als fehlend.
+Exit-Code nicht. `pruefen --json` gibt dasselbe als eine JSON-Zeile aus, mit `zeilen` (Bereich,
+Stufe, Text), `kern` (dieses Skript) und `hooks_kern` (die Skripte, die `settings.json` aufruft).
+Grenze: Hooks in den Einstellungen eines Projekts (`.claude/settings.json`) und in
+`settings.local.json` liest `pruefen` nicht; stehen sie nur dort, meldet er sie als fehlend.
+
+**Einstellungen setzen:** `claude_sprechen.py einstellen NAME=WERT` schreibt eine Zeile in die
+Einstellungsdatei (siehe „Einstellungen“), lässt Kommentare und andere Zeilen stehen und meldet,
+wenn `env` oder ein Präfix in `settings.json` den Wert überstimmt; `NAME=` ohne Wert entfernt die
+Zeile. Ist die Datei ein Symlink, schreibt der Befehl ihr Ziel.
 
 ## Fehlerbilder
 

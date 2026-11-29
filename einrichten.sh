@@ -2,7 +2,7 @@
 # einrichten.sh - Python-Umgebung .venv für vorlesen.sh anlegen (einmalig, etwa 1,5 GB)
 #
 # Braucht: Mac mit Apple Silicon, Python 3.10 bis 3.12 (oder uv), ffmpeg.
-# Die Sprachmodelle (rund 2 GB) lädt erst der erste Aufruf von vorlesen.sh.
+# Die Sprachmodelle (rund 3 GB) lädt erst der erste Aufruf von vorlesen.sh.
 
 set -uo pipefail
 
@@ -35,4 +35,4 @@ fi
 
 "${VENV}/bin/python" -c 'import mlx_audio, torch, librosa, soundfile, fitz' || fehler "Pakete nicht importierbar"
 echo "Fertig. Test: echo 'Das ist ein Test.' > /tmp/test.txt && ${ORDNER}/vorlesen.sh /tmp/test.txt"
-echo "Der erste Aufruf lädt die Sprachmodelle (rund 2 GB) und dauert deshalb einige Minuten."
+echo "Der erste Aufruf lädt die Sprachmodelle (rund 3 GB) und dauert deshalb einige Minuten."

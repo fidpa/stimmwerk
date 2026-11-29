@@ -9,7 +9,8 @@ nach Abbruch).
 Usage:
     .venv/bin/python werkzeuge/sprechdienst.py [-v STIMME] [-t TEMPO] [--lauter DB] [--mit-atem]
         [--warten | --liefern | --datei] [--quelle ID [--ansage TEXT]] [TEXT | -]
-    .venv/bin/python werkzeuge/sprechdienst.py --stopp [--quelle ID [--sonst-aktuell]] | --status | --beenden
+    .venv/bin/python werkzeuge/sprechdienst.py --stopp [--quelle ID [--sonst-aktuell]] | --status
+    .venv/bin/python werkzeuge/sprechdienst.py --beenden | --vorstart
 
 Aufbau:
     - Ein Dienst hält das Modell geladen und lauscht auf einem Unix-Socket
@@ -146,7 +147,7 @@ log = logging.getLogger("sprechdienst")
 
 
 def socket_pfad() -> Path:
-    return Path(os.environ.get("SPRECHDIENST_SOCKET", DEFAULT_SOCKET))
+    return Path(os.environ.get("SPRECHDIENST_SOCKET") or DEFAULT_SOCKET)
 
 
 def kern_version() -> str:
@@ -1043,8 +1044,9 @@ def datei_schreiben(anfrage: dict) -> Path | None:
     return ziel
 
 
-def dienst_starten() -> bool:
-    """Dienst im Hintergrund starten, falls er nicht laeuft; True, sobald er erreichbar ist."""
+def dienst_starten(warten: bool = True) -> bool:
+    """Dienst im Hintergrund starten, falls er nicht läuft; True, sobald er erreichbar ist.
+    Ohne warten kehrt der Aufruf gleich nach dem Start zurück (--vorstart)."""
     pfad = socket_pfad()
     if _erreichbar(pfad):
         return True
@@ -1053,6 +1055,8 @@ def dienst_starten() -> bool:
         subprocess.Popen([sys.executable, str(SCRIPT), "--dienst"], stdin=subprocess.DEVNULL,
                          stdout=logdatei, stderr=logdatei, start_new_session=True,
                          env={**os.environ, "HF_HUB_VERBOSITY": "error"})
+    if not warten:
+        return True
     frist = time.monotonic() + START_WARTEN
     while time.monotonic() < frist:
         if _erreichbar(pfad):
@@ -1086,6 +1090,9 @@ def main() -> int:
     gruppe.add_argument("--stopp", action="store_true", help="Ausgabe abbrechen, Warteschlange leeren")
     gruppe.add_argument("--status", action="store_true", help="Zustand des Dienstes zeigen")
     gruppe.add_argument("--beenden", action="store_true", help="Dienst beenden")
+    gruppe.add_argument("--vorstart", action="store_true",
+                        help="Dienst starten, falls er nicht läuft, und sofort zurückkehren; "
+                             "das Modell lädt, während der Aufrufer weiterarbeitet")
     gruppe.add_argument("--dienst", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--quelle", default="",
                         help="Kennung des Aufrufers, etwa eine Sitzung; --stopp mit --quelle "
@@ -1107,6 +1114,16 @@ def main() -> int:
     if args.dienst:
         leerlauf = args.leerlauf if args.leerlauf is not None else leerlauf_vorgabe()
         return Dienst(socket_pfad(), leerlauf).laufen()
+
+    if args.vorstart:
+        # Für den Hook, der den Dienst startet, während Claude noch schreibt: Ein Auftrag kommt
+        # erst mit der Antwort, und ohne Auftrag endet der Dienst nach dem Leerlauf
+        try:
+            dienst_starten(warten=False)
+        except OSError as e:
+            log.error("Dienst nicht startbar: %s", e)
+            return 1
+        return 0
 
     if args.stopp or args.status or args.beenden:
         sonst = args.stopp and args.sonst_aktuell
