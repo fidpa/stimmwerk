@@ -1,5 +1,5 @@
 #!/bin/bash
-# sprechen.sh - Text sofort sprechen lassen, mit Qwen3-TTS lokal auf einem Mac mit Apple Silicon
+# sprechen.sh - Text sofort sprechen lassen, mit Qwen3-TTS lokal (Mac mit Apple Silicon, Linux mit NVIDIA)
 #
 # Usage:
 #   ./sprechen.sh "Hallo, ich bin gleich fertig."   # sprechen, sofort zurück

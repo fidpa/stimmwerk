@@ -86,7 +86,10 @@ das Bundle. Per `workflow_dispatch` auf `main` baut es mit Signatur und Notarisi
 DMG als Artefakt ab, als Testbau vor einem Tag. `release.yml` ruft es für jeden Tag auf: Entwurf
 aus dem Changelog, DMG und `.sha256` an den Entwurf, veröffentlichen, dann Version und Prüfsumme
 im Tap `fidpa/homebrew-stimmwerk` setzen und die App aus dem Tap installieren. Scheitert der Bau,
-bleibt die Release Entwurf.
+bleibt die Release Entwurf. Ob sie öffentlich ist, prüft der Job „Veröffentlichen“ über die API
+ohne Token. Antwortet sie mit 403 oder 429, ist das das Rate-Limit der Runner; dann genügt, dass
+die Release mit Token kein Entwurf mehr ist, und der Job für den Tap lädt das DMG danach ohne
+Anmeldung über github.com.
 
 Die Secrets liegen in der Environment `signieren` (erlaubt für `main` und Tags `v*`):
 `DEVELOPER_ID_CERT_BASE64`, `DEVELOPER_ID_CERT_PASSWORD`, `ASC_API_KEY_ID`, `ASC_API_ISSUER_ID`,

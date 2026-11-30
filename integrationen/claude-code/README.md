@@ -20,7 +20,8 @@ ausschreiben) stehen in `sprechen.md`.
 
 ## Voraussetzungen
 
-- Mac mit Apple Silicon und macOS, wie für den Rest des Repos
+- Mac mit Apple Silicon oder Linux mit NVIDIA-Karte, wie für den Rest des Repos (ohne beides:
+  Fernbetrieb, unten)
 - `./einrichten.sh` einmal ausgeführt
 - Claude Code mit Hooks (Stop-Hooks bekommen den Antworttext im Feld `last_assistant_message`)
 
@@ -306,22 +307,29 @@ gepresst, weil der Limiter mehr abfangen muss.
 
 ## Auf einem Gerät ohne MLX (Fernbetrieb)
 
-Auf Linux oder einem Mac ohne Apple Silicon rechnet ein Mac im Netz, und das Gerät, an dem du
-arbeitest, spielt den Ton selbst ab. Der Weg läuft über ssh, ein offener Port ist nicht nötig.
+Auf einem Gerät, das selbst nicht rechnet (Linux ohne NVIDIA-Karte, ein Intel-Mac), rechnet ein
+anderer Rechner im Netz: ein Mac mit Apple Silicon oder ein Linux-Rechner mit NVIDIA-Karte. Das
+Gerät, an dem du arbeitest, spielt den Ton selbst ab. Der Weg läuft über ssh, ein offener Port
+ist nicht nötig.
 
 ```
-dieses Gerät: Stop-Hook ──ssh──► Mac: sprechen.sh --liefern ──► Sprechdienst
+dieses Gerät: Stop-Hook ──ssh──► Rechner: sprechen.sh --liefern ──► Sprechdienst
               Player    ◄── Ton Satz für Satz, 16-Bit-PCM, 24 kHz mono (48 KB/s)
 ```
 
-**Voraussetzungen auf dem Mac:** dieses Repo mit `./einrichten.sh`, Anmeldung per ssh-Schlüssel
-ohne Rückfrage (die Hooks nutzen `BatchMode=yes`). Ob MLX in einer ssh-Sitzung die GPU bekommt:
+**Voraussetzungen auf dem Rechner:** dieses Repo mit `./einrichten.sh`, Anmeldung per
+ssh-Schlüssel ohne Rückfrage (die Hooks nutzen `BatchMode=yes`). Ob MLX in einer ssh-Sitzung die
+GPU bekommt:
 
 ```bash
-ssh <MAC> '<REPO>/.venv/bin/python -c "import mlx.core as mx; print(mx.default_device())"'
+ssh <RECHNER> '<REPO>/.venv/bin/python -c "import mlx.core as mx; print(mx.default_device())"'
 ```
 
-Erwartet wird `Device(gpu, 0)`.
+Erwartet wird `Device(gpu, 0)`. Unter Linux hält der Dienst das Modell auf der Karte (gemessen
+3,8 GB in Ruhe, bis rund 7 GB beim Rechnen), 20 Minuten über den letzten Auftrag hinaus. Rechnet die
+Karte auch anderes, setzt `SPRECHDIENST_LEERLAUF` eine kürzere Zeit. Der erste Satz nach der
+Einrichtung dauert dort über eine Minute, weil MLX seine Kernel einmal übersetzt
+(`~/.cache/stimmwerk/mlx-ptx`); danach wie auf dem Mac.
 
 **Auf diesem Gerät:**
 
@@ -340,18 +348,20 @@ Erwartet wird `Device(gpu, 0)`.
 3. Die Hooks wie oben eintragen, mit `python3` statt `.venv/bin/python` und den Variablen davor:
 
    ```json
-   "command": "SPRECHEN_ENTFERNT=<MAC> python3 <REPO>/integrationen/claude-code/claude_sprechen.py stop"
+   "command": "SPRECHEN_ENTFERNT=<RECHNER> python3 <REPO>/integrationen/claude-code/claude_sprechen.py stop"
    ```
 
-   Ebenso für `prompt`. Liegt das Repo auf dem Mac an einem anderen Ort als unter demselben
-   Pfad in `~`, gibt `SPRECHEN_ENTFERNT_REPO` ihn an.
-4. Optional in `~/.ssh/config` für den Mac `ControlMaster auto`, `ControlPath` und
+   Ebenso für `prompt`. Liegt das Repo auf dem Rechner an einem anderen Ort als unter demselben
+   Pfad in `~`, gibt `SPRECHEN_ENTFERNT_REPO` ihn an. Hat dieses Gerät eine eigene `.venv` und
+   soll trotzdem fern rechnen, rechnet `/sprechen datei` hier selbst; wer ganz auf den anderen
+   Rechner wechselt, entfernt dann besser die `.venv` oder das Präfix.
+4. Optional in `~/.ssh/config` für den Rechner `ControlMaster auto`, `ControlPath` und
    `ControlPersist 10m`: Jeder Aufruf nutzt dann die offene Verbindung und spart den Aufbau.
 
 | Variable | Bedeutung |
 |---|---|
-| `SPRECHEN_ENTFERNT` | ssh-Ziel des Macs, etwa ein Host aus `~/.ssh/config`; ohne sie rechnet dieses Gerät selbst |
-| `SPRECHEN_ENTFERNT_REPO` | Ort des Repos auf dem Mac (Standard: derselbe Pfad unter `~` wie hier) |
+| `SPRECHEN_ENTFERNT` | ssh-Ziel des Rechners, etwa ein Host aus `~/.ssh/config`; ohne sie rechnet dieses Gerät selbst |
+| `SPRECHEN_ENTFERNT_REPO` | Ort des Repos auf dem Rechner (Standard: derselbe Pfad unter `~` wie hier) |
 | `SPRECHEN_PLAYER` | eigener Player-Befehl, etwa `aplay -q -t raw -f S16_LE -r 24000 -c 1` |
 
 **So verhält es sich:** Der Stop-Hook übergibt die Wiedergabe einem Hintergrundprozess und
@@ -386,6 +396,7 @@ verzögert die Antwort um höchstens sechs Sekunden.
 |---|---|
 | Claude Code auf dem Mac mit MLX, Ton auch auf einem Notebook | `SPRECHEN_GERAETE='hier macbook'` |
 | Claude Code auf einem Server ohne Ton, ein Mac rechnet | `SPRECHEN_ENTFERNT=<MAC>` und `SPRECHEN_GERAETE='macbook <MAC>'` |
+| Claude Code auf einem Linux-Server mit NVIDIA-Karte und ohne Ton, er rechnet selbst | `SPRECHEN_GERAETE='macbook <MAC>'` ohne `hier` und ohne `SPRECHEN_ENTFERNT`; der Mac muss dann nicht rechnen |
 
 Auf dem gewählten Gerät spielt `paplay`, unter macOS `ffmpeg` aus Homebrew über AudioToolbox
 (sonst `ffplay`), aufgerufen über ssh; ein Repo-Klon ist dort nur für die Tastenkürzel (unten)
@@ -457,22 +468,23 @@ Ein Handy erreicht der Hook nicht, es hat kein ssh. Manche Oberflächen spielen 
 Audiodatei ab, die in der Antwort eingebettet ist; T3 Code zeigt eine Markdown-Einbettung auf
 eigener Zeile als Player, auf dem iPhone seit Version 2.2.0 (28.10.2026), gestartet per Tippen.
 `/sprechen datei` schaltet dafür um: Claude ruft vor jeder Antwort `sprechen.sh --datei` auf,
-das die gesprochene Fassung als MP3 unter `~/Library/Caches/stimmwerk/dateien/` ablegt
-(auf einem Gerät ohne MLX siehe unten) und den Pfad ausgibt, und bettet die Datei am Ende der
+das die gesprochene Fassung als MP3 unter `~/Library/Caches/stimmwerk/dateien/` ablegt (unter
+Linux `~/.cache/stimmwerk/dateien/`; auf einem Gerät ohne MLX siehe unten) und den Pfad ausgibt, und bettet die Datei am Ende der
 Antwort ein. Eine Sprechmarke gibt es in diesem Modus nicht, der Stop-Hook bleibt still, auch
 wenn doch eine Marke dasteht. Der Modus
 übersteht das Kompaktieren (Datei je Sitzung, oben unter „Einrichten“). MP3-Dateien älter als
 sieben Tage löscht der nächste Aufruf; ältere Antworten zeigen dann keinen Player mehr.
 
-Auf einem Mac mit Apple Silicon rechnet der Sprechdienst dort, wo Claude Code läuft. In einer
+Auf einem Mac mit Apple Silicon oder unter Linux mit NVIDIA-Karte rechnet der Sprechdienst dort,
+wo Claude Code läuft. In einer
 Sandbox braucht `sprechen.sh` eine Ausnahme, weil Metal dort fehlt; der feste Ablageordner sorgt
 dafür, dass der Aufruf mit Ausnahme nirgendwo sonst schreibt. Gemessen am 27.11.2026: rund drei
 Sekunden für zwei Sätze bei geladenem Modell.
 
-**Ohne MLX** (seit v0.17.0), etwa auf einem Linux-Server: Fehlt die Umgebung (`.venv`), gibt
+**Ohne MLX**, etwa auf einem Linux-Server ohne NVIDIA-Karte: Fehlt die Umgebung (`.venv`), gibt
 `sprechen.sh --datei` an `claude_sprechen.py datei` weiter. Der Aufruf in `sprechen.md` bleibt
 so auf jedem Gerät derselbe. `datei` holt den Ton wie der Fernbetrieb mit `sprechen.sh --liefern`
-über ssh vom Mac aus `SPRECHEN_ENTFERNT` und legt ihn hier ab: als MP3, wenn `ffmpeg` da ist,
+über ssh vom Rechner aus `SPRECHEN_ENTFERNT` und legt ihn hier ab: als MP3, wenn `ffmpeg` da ist,
 sonst als WAV (24 kHz, mono, 16 Bit). Die WAV spielt T3 Code auf dem Handy ebenso ab (geprüft am
 28.11.2026). Ablage unter `${XDG_CACHE_HOME:-~/.cache}/stimmwerk/dateien/`, auf macOS
 wie beim Dienst, mit derselben Frist von sieben Tagen. Stimme, Tempo und Anhebung kommen aus den
@@ -487,9 +499,9 @@ Fehler meldet `datei` als einen Satz auf stderr mit Exit 1, die Hooks enden weit
 
 | Meldung | Bedeutung |
 |---|---|
-| `Kein Mac zum Rechnen: SPRECHEN_ENTFERNT fehlt …` | Auf diesem Gerät ist kein Mac eingetragen; auf einem Mac fehlt stattdessen die Umgebung (`./einrichten.sh`) |
-| `Kein Ton vom Mac <ziel>: <letzte Zeile von ssh>` | ssh scheiterte, oder der Dienst auf dem Mac meldete einen Fehler, etwa „Dienst nicht erreichbar“ |
-| `Der Mac <ziel> lieferte nach <n> s keinen vollständigen Ton` | Frist wie bei der Wiedergabe überschritten |
+| `Kein Rechner zum Rechnen: SPRECHEN_ENTFERNT fehlt …` | Auf diesem Gerät ist kein rechnender Rechner eingetragen; auf einem Gerät, das selbst rechnen kann, fehlt stattdessen die Umgebung (`./einrichten.sh`) |
+| `Kein Ton von <ziel>: <letzte Zeile von ssh>` | ssh scheiterte, oder der Dienst dort meldete einen Fehler, etwa „Dienst nicht erreichbar“ |
+| `<ziel> lieferte nach <n> s keinen vollständigen Ton` | Frist wie bei der Wiedergabe überschritten |
 
 ## Einrichtung prüfen
 
@@ -536,6 +548,8 @@ Zeile. Ist die Datei ein Symlink, schreibt der Befehl ihr Ziel.
 | Ein Bot oder ein zeitgesteuerter Lauf spricht, oder seine Antworten enden mit `<!-- sprechen: … -->` | Der Dienst lädt die Einstellungen des Nutzers, und der SessionStart-Hook schaltet den Modus ein | `SPRECHEN_AUS=1` in der Umgebung des Dienstes, etwa `Environment=` in seiner systemd-Unit; danach den Dienst neu starten |
 | Kein Ton, `./sprechen.sh --status` meldet `"zustand": "aus"` | Hooks fehlen oder greifen nicht | Hook-Einträge prüfen; Protokoll `~/Library/Logs/stimmwerk/sprechdienst.log` |
 | `Modell nicht ladbar: … No Metal device available` | Der Dienst wurde aus einer Sandbox gestartet | `./sprechen.sh --beenden` im Terminal; den nächsten Start übernimmt der Hook |
+| `Modell nicht ladbar: … no CUDA-capable device is detected` (Linux) | Karte nicht sichtbar, etwa in einer Sandbox, in einem Container ohne Grafikkarte oder mit leerem `CUDA_VISIBLE_DEVICES` | `nvidia-smi` im selben Kontext prüfen, Dienst im Terminal starten |
+| `… out of memory` (Linux) | Die Grafikkarte ist voll, etwa weil `vorlesen.sh` und der Dienst gleichzeitig rechnen | `./sprechen.sh --beenden`, dann erneut |
 | Kein Ton, obwohl der Dienst läuft | Die Antwort trägt keine Sprechmarke | `/sprechen` erneut aufrufen |
 | Ausgabe bricht mitten im Satz ab | Stoppwort, oder `SPRECHEN_UNTERBRECHEN=1` und eine neue Eingabe oder der Bericht eines Hintergrund-Agenten in derselben Sitzung | gewollt beim Stoppwort; sonst `SPRECHEN_UNTERBRECHEN` entfernen |
 | Die Stimme hängt dem Text hinterher | Mehrere Eingaben kurz hintereinander, die Antworten stehen in der Reihe | „Psst“ leert die Reihe der Sitzung |

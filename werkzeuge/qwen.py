@@ -2,7 +2,7 @@
 qwen.py - Qwen3-TTS fuer vorlesen.sh (Textdatei -> WAV, 24 kHz mono)
 
 Wird von vorlesen.sh aufgerufen und laeuft im venv .venv dieses Ordners
-(mlx-audio, Apple-Silicon-GPU).
+(mlx-audio, auf dem Mac über Metal, unter Linux über CUDA auf einer NVIDIA-Karte).
 
 Usage:
     .venv/bin/python werkzeuge/qwen.py [--voice NAME] [--stuecke ORDNER] [--zeiten DATEI.json]
@@ -57,6 +57,14 @@ import numpy as np
 import soundfile as sf
 
 SCRIPT_DIR = Path(__file__).resolve().parent
+# MLX über CUDA übersetzt seine Kernel beim ersten Lauf und legt sie sonst im Temp-Ordner ab.
+# Ohne festen Ordner dauerte der erste Satz nach jedem Neustart 83 s statt 7 s (RTX 2000 Ada,
+# 30.11.2026). Gesetzt vor jedem Import von mlx; Dienst und vorlesen.sh laden dieses Modul zuerst
+PTX_ORDNER = Path.home() / ".cache" / "stimmwerk" / "mlx-ptx"
+if sys.platform.startswith("linux"):
+    os.environ.setdefault("MLX_PTX_CACHE_DIR", str(PTX_ORDNER))
+# Dekodieren in Teilen statt am Stück, nur unter Linux (synthesize_chunk)
+IN_TEILEN = sys.platform.startswith("linux")
 MODEL = "mlx-community/Qwen3-TTS-12Hz-1.7B-Base-8bit"
 VOICES_DIR = SCRIPT_DIR.parent / "stimmen"
 DEFAULT_VOICE = "erzaehler"
@@ -64,7 +72,7 @@ MAX_CHARS = 450
 PAUSE_CHUNK = 0.35
 PAUSE_PARAGRAPH = 0.8
 SAMPLE_RATE = 24000
-# 12 Token je Sekunde Audio; gemessen rund 1 Token je Zeichen. Faktor 3 laesst
+# 12,5 Token je Sekunde Audio; gemessen rund 1 Token je Zeichen. Faktor 3 laesst
 # langsames Sprechen zu und kappt ein Stueck, das kein Ende findet.
 TOKENS_PER_CHAR = 3
 MIN_TOKENS = 240
@@ -119,14 +127,22 @@ def split_paragraph(paragraph: str) -> list[str]:
 
 
 def synthesize_chunk(model, chunk: str, ref_audio, ref_text: str) -> np.ndarray | None:
-    """Ein Stueck erzeugen; None bei leerem Ergebnis oder Abbruch an der Token-Grenze."""
+    """Ein Stueck erzeugen; None bei leerem Ergebnis oder Abbruch an der Token-Grenze.
+
+    Unter Linux (CUDA) dekodiert mlx-audio das Stück in Teilen (stream=True), und der Speicher
+    wird danach geleert: Am Stück dekodiert brauchte ein Satz von 145 Zeichen 7,4 GB statt
+    4,3 GB, und vorlesen.sh lief auf einer Karte mit 16 GB nach 30 bis 100 Stücken in
+    „out of memory“ (30.11.2026). Auf dem Mac bleibt es beim Dekodieren am Stück."""
     max_tokens = max(MIN_TOKENS, len(chunk) * TOKENS_PER_CHAR)
     audio: list[np.ndarray] = []
     tokens = 0
     for result in model.generate(text=chunk, lang_code="german", max_tokens=max_tokens,
-                                 ref_audio=ref_audio, ref_text=ref_text):
+                                 ref_audio=ref_audio, ref_text=ref_text, stream=IN_TEILEN):
         audio.append(np.array(result.audio, dtype=np.float32))
         tokens += result.token_count
+    if IN_TEILEN:
+        import mlx.core as mx
+        mx.clear_cache()
     if not audio:
         log.warning("Kein Audio für Stück: %.80s", chunk)
         return None

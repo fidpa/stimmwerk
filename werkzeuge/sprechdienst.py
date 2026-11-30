@@ -14,9 +14,10 @@ Usage:
 
 Aufbau:
     - Ein Dienst hält das Modell geladen und lauscht auf einem Unix-Socket
-      (SPRECHDIENST_SOCKET, Vorgabe ~/Library/Caches/stimmwerk/sprechdienst.sock).
-      Der erste Aufruf startet ihn im Hintergrund; nach LEERLAUF Sekunden ohne Auftrag
-      beendet er sich und gibt die rund 2 GB Speicher wieder frei. Als Auftrag zählt nur
+      (SPRECHDIENST_SOCKET, Vorgabe DEFAULT_SOCKET: auf dem Mac unter ~/Library/Caches/stimmwerk,
+      unter Linux unter ~/.cache/stimmwerk). Der erste Aufruf startet ihn im Hintergrund; nach
+      LEERLAUF Sekunden ohne Auftrag beendet er sich und gibt den Speicher wieder frei (auf der
+      Grafikkarte unter Linux bis rund 7 GB, gemessen 30.11.2026). Als Auftrag zählt nur
       sprich, nicht stopp oder status. SPRECHDIENST_LEERLAUF in der Umgebung oder in der
       Einstellungsdatei des Hook-Skripts setzt eine andere Zeit (leerlauf_vorgabe).
     - Der Aufruf kehrt zurück, sobald der Auftrag angenommen ist (außer mit --warten).
@@ -38,10 +39,12 @@ Aufbau:
     - Im Bundle der App liegt neben dem Kern VERSION. Ändert sie sich, weil ein Update das
       Bundle ersetzt hat, endet der Dienst, sobald er KERN_RUHE Sekunden nichts zu tun hatte;
       der nächste Auftrag startet den neuen Stand.
-    - Wiedergabe über den AudioPlayer von mlx-audio (sounddevice, gepuffert). Mit --liefern
-      spielt der Dienst nichts ab, sondern schreibt den Ton Satz für Satz als 16-Bit-PCM
-      (24 kHz, mono) nach stdout. Über ssh aufgerufen, rechnet so ein Mac für ein anderes
-      Gerät, das den Ton selbst abspielt; Warteschlange und Stopp je Quelle gelten weiter.
+    - Wiedergabe über den AudioPlayer von mlx-audio (sounddevice, gepuffert), auf dem Gerät aus
+      SPRECHEN_AUSGABE (ausgabe_waehlen), sonst dem Standardgerät. Mit --liefern spielt der
+      Dienst nichts ab, sondern schreibt den Ton Satz für Satz als 16-Bit-PCM (24 kHz, mono)
+      nach stdout. Über ssh aufgerufen, rechnet so ein Mac oder ein Linux-Rechner mit
+      NVIDIA-Karte für ein anderes Gerät, das den Ton selbst abspielt; Warteschlange und Stopp
+      je Quelle gelten weiter.
       Mit --datei legt der Aufruf den Ton als MP3 (über soundfile, sonst als WAV) in
       DATEI_ORDNER ab und gibt den Pfad aus, für Oberflächen, die eine Audiodatei in der
       Antwort abspielen (etwa T3 Code am Handy). Was der Dienst selbst abspielt, legt er als
@@ -54,7 +57,8 @@ Aufbau:
       vor oder nach seiner eigenen, nicht darüber.
     - Metal steht in einer macOS-Sandbox nicht zur Verfügung. Wer den Dienst aus einer
       Sandbox heraus startet (etwa aus einem Agenten-Werkzeug), bekommt eine Fehlermeldung
-      statt Sprache; Hooks oder ein Terminal starten ihn außerhalb.
+      statt Sprache; Hooks oder ein Terminal starten ihn außerhalb. Unter Linux rechnet MLX
+      über CUDA; ohne Karte bricht das Laden mit einer Meldung ab, statt auf der CPU zu rechnen.
 
 Protokoll: eine JSON-Zeile je Verbindung, eine JSON-Zeile als Antwort.
     {"cmd": "sprich", "text": "...", "stimme": "erzaehler", "tempo": 1.2, "lauter": 0,
@@ -103,8 +107,21 @@ import numpy as np
 import qwen
 
 SCRIPT = Path(__file__).resolve()
-DEFAULT_SOCKET = Path.home() / "Library" / "Caches" / "stimmwerk" / "sprechdienst.sock"
-DEFAULT_LOG = Path.home() / "Library" / "Logs" / "stimmwerk" / "sprechdienst.log"
+# Ablage je System. Unter Linux nicht unter XDG_RUNTIME_DIR: Die Sperre gegen einen zweiten
+# Dienst liegt neben dem Socket, und über ssh, cron oder nach dem Abmelden fehlt die Variable
+# oder ihr Ordner; dann liefen zwei Dienste mit je mehreren GB auf der Grafikkarte
+if sys.platform == "darwin":
+    CACHE_ORDNER = Path.home() / "Library" / "Caches" / "stimmwerk"
+    LOG_ORDNER = Path.home() / "Library" / "Logs" / "stimmwerk"
+else:
+    CACHE_ORDNER = Path.home() / ".cache" / "stimmwerk"
+    LOG_ORDNER = Path(os.environ.get("XDG_STATE_HOME")
+                      or Path.home() / ".local" / "state") / "stimmwerk"
+DEFAULT_SOCKET = CACHE_ORDNER / "sprechdienst.sock"
+DEFAULT_LOG = LOG_ORDNER / "sprechdienst.log"
+# Ausgabegerät für die eigene Wiedergabe (Name oder Nummer wie in sounddevice). Unter Linux kennt
+# PortAudio nur ALSA und nimmt gern ein HDMI-Gerät; aus der Umgebung oder der Einstellungsdatei
+AUSGABE_NAME = "SPRECHEN_AUSGABE"
 DEFAULT_TEMPO = 1.20  # wie vorlesen.sh: rund 150 Woerter pro Minute
 LEERLAUF = 20 * 60  # Sekunden ohne Auftrag, danach beendet sich der Dienst
 # Abweichende Leerlaufzeit (leerlauf_vorgabe): aus der Umgebung oder aus der Einstellungsdatei
@@ -129,7 +146,7 @@ WSOLA_RAHMEN = 0.04  # Sekunden je Rahmen von wsola, rund zwei Perioden einer ti
 WSOLA_SUCHE = 0.01  # Sekunden, um die wsola einen Rahmen verschieben darf
 LIEFERN_TIMEOUT = 120.0  # Sekunden, die sendall bei --liefern auf einen lesenden Aufrufer wartet
 # --datei: fester Ordner, damit ein Aufruf als Ausnahme einer Sandbox nirgendwo sonst schreibt
-DATEI_ORDNER = Path.home() / "Library" / "Caches" / "stimmwerk" / "dateien"
+DATEI_ORDNER = CACHE_ORDNER / "dateien"
 DATEI_ALTER = 7 * 24 * 3600  # Sekunden; ältere Dateien löscht der nächste Aufruf
 # Ton der letzten eigenen Ausgabe, für „Nochmal“ (claude_sprechen.py nochmal). Derselbe Ort, an
 # dem ein Player unter der Sperre des Hook-Skripts mitschreibt, deshalb ~/.cache
@@ -243,6 +260,18 @@ def leerlauf_vorgabe() -> float:
                     "bei %d", LEERLAUF_NAME, wert, herkunft, LEERLAUF_MIN, LEERLAUF)
         return LEERLAUF
     return sekunden
+
+
+def ausgabe_waehlen() -> None:
+    """Setzt das Ausgabegerät von sounddevice auf AUSGABE_NAME (Umgebung, sonst
+    Einstellungsdatei), eine Zahl als Nummer, sonst als Name. Ohne Wert bleibt das Standardgerät.
+    Ein unbekanntes Gerät meldet erst die Wiedergabe; das steht dann im Protokoll."""
+    wert = os.environ.get(AUSGABE_NAME) or _aus_konfig(AUSGABE_NAME) or None
+    if wert is None:
+        return
+    import sounddevice as sd
+    sd.default.device = (None, int(wert) if wert.isdigit() else wert)
+    log.info("Ausgabegerät: %s", wert)
 
 
 # --- Text ------------------------------------------------------------------------------
@@ -746,6 +775,7 @@ class Dienst:
             return
         self.attenuate = self._atem_laden()
         self.ladezeit = time.monotonic() - start
+        ausgabe_waehlen()
         self.player = AudioPlayer(sample_rate=qwen.SAMPLE_RATE)
         self.zustand = "bereit"
         self._zustand_melden()

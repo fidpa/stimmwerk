@@ -696,7 +696,7 @@ class DateiOhneMlx(unittest.TestCase):
         lauf = self._lauf("Hallo.")
         self.assertEqual(lauf.returncode, 1)
         self.assertEqual(lauf.stdout, "")
-        self.assertIn("Kein Ton vom Mac mac: ssh: connect to host mac port 22: Connection refused",
+        self.assertIn("Kein Ton von mac: ssh: connect to host mac port 22: Connection refused",
                       lauf.stderr)
         self.assertFalse(self.ordner.exists() and any(self.ordner.iterdir()))
 
@@ -705,7 +705,7 @@ class DateiOhneMlx(unittest.TestCase):
         lauf = subprocess.run([sys.executable, str(SKRIPT), "datei", "Hallo."], text=True,
                               capture_output=True, timeout=20, env=env)
         self.assertEqual(lauf.returncode, 1)
-        self.assertIn("Kein Mac zum Rechnen", lauf.stderr)
+        self.assertIn("Kein Rechner zum Rechnen", lauf.stderr)
         self.assertFalse(self.protokoll.exists())
 
     def test_mac_aus_dem_praefix_des_stop_hooks(self):

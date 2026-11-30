@@ -3,11 +3,11 @@
 [![Release](https://img.shields.io/github/v/release/fidpa/stimmwerk?style=flat-square)](https://github.com/fidpa/stimmwerk/releases)
 [![Lint](https://github.com/fidpa/stimmwerk/actions/workflows/lint.yml/badge.svg)](https://github.com/fidpa/stimmwerk/actions/workflows/lint.yml)
 ![Lizenz: AGPL-3.0](https://img.shields.io/badge/Lizenz-AGPL--3.0-blue.svg?style=flat-square)
-![Plattform](https://img.shields.io/badge/Plattform-Apple%20Silicon%20%7C%20macOS-black?style=flat-square&logo=apple)
+![Plattform](https://img.shields.io/badge/Plattform-Apple%20Silicon%20%7C%20Linux%20mit%20NVIDIA-black?style=flat-square)
 ![Python](https://img.shields.io/badge/Python-3.10%20bis%203.12-blue?style=flat-square&logo=python&logoColor=white)
 ![Status](https://img.shields.io/badge/Status-Alpha-orange?style=flat-square)
 
-Stimmwerk bringt Claude Code zum Sprechen. Im Gesprächsmodus schreibt Claude zu jeder Antwort eine kurze Fassung für das Ohr, und eine natürliche deutsche Stimme liest sie vor, während die geschriebene Antwort mit Code und Tabellen im Fenster stehen bleibt. Die Sprache entsteht lokal auf dem Mac mit Apple Silicon über Qwen3-TTS: keine Cloud-Stimme, kein Konto, keine Kosten. Dieselben Stimmen machen aus Büchern, Artikeln, Abschriften von Vorträgen, Skripten und eigenen Notizen Hörbücher als MP3.
+Stimmwerk bringt Claude Code zum Sprechen. Im Gesprächsmodus schreibt Claude zu jeder Antwort eine kurze Fassung für das Ohr, und eine natürliche deutsche Stimme liest sie vor, während die geschriebene Antwort mit Code und Tabellen im Fenster stehen bleibt. Die Sprache entsteht lokal über Qwen3-TTS, auf einem Mac mit Apple Silicon oder unter Linux mit einer NVIDIA-Grafikkarte: keine Cloud-Stimme, kein Konto, keine Kosten. Dieselben Stimmen machen aus Büchern, Artikeln, Abschriften von Vorträgen, Skripten und eigenen Notizen Hörbücher als MP3.
 
 https://github.com/user-attachments/assets/be0cea4a-747c-4ea3-bbe7-90e152b978f6
 
@@ -27,7 +27,7 @@ Stimmwerk verbindet eine natürliche Stimme, die vollständig auf dem Mac läuft
 
 ## Funktionen
 
-- **Gesprächsmodus für Claude Code:** Mit `/sprechen` schreibt Claude zu jeder Antwort eine gesprochene Fassung, und der Stop-Hook gibt sie an den Sprechdienst weiter. Dazu gehören Stoppwörter, ein Stummschalter für alle Sitzungen, Ton auf dem zuletzt benutzten Gerät, Rechnen auf dem Mac für einen Linux-Rechner über ssh und ein Datei-Modus für das Handy. Einrichtung: [integrationen/claude-code/](integrationen/claude-code/README.md).
+- **Gesprächsmodus für Claude Code:** Mit `/sprechen` schreibt Claude zu jeder Antwort eine gesprochene Fassung, und der Stop-Hook gibt sie an den Sprechdienst weiter. Dazu gehören Stoppwörter, ein Stummschalter für alle Sitzungen, Ton auf dem zuletzt benutzten Gerät, Rechnen auf einem anderen Gerät über ssh (Mac oder Linux mit NVIDIA-Karte) und ein Datei-Modus für das Handy. Einrichtung: [integrationen/claude-code/](integrationen/claude-code/README.md).
 - **Natürliche Stimme, lokal:** Qwen3-TTS über MLX auf dem Grafikprozessor des Macs. Englische Fachbegriffe im deutschen Text spricht die Stimme englisch aus.
 - **Hörfassung für PDFs:** lässt Inhaltsverzeichnis, Fußnoten, Seitenzahlen, Literaturliste und Internetadressen weg, schreibt Abkürzungen, Datumsangaben und Ordnungszahlen aus (`z. B.`, `vgl. S. 8-15`, `§ 2 Abs. 1`, `25.05.2018`) und liest Tabellen als Sätze. Gendersprache liest sie im generischen Maskulinum: Aus „Kund*innen“ wird „Kunden“, aus „jede*r“ „jeder“. Ausgeschriebene Paarformen wie „Kolleginnen und Kollegen“ bleiben, wie sie dastehen.
 - **Fünf Stimmen im Repo:** `erzaehler` (Hörbuch-Erzähler, mittlere Tonlage, Standard für Hörbücher), `dozent` (engagierter Dozent, deutlich tiefer), `andacht` (ruhiger, besinnlicher Sprecher für Andachten und Predigten), `marketing` (freundlicher Gesprächston mit Du-Ansprache für kurze Erklär- und Produktvideos, empfohlen mit `-t 1.1`) und `kollege` (sachlicher, gleichmäßiger Gesprächston, Standard im Gesprächsmodus). Alle fünf sind künstlich erzeugt und gehören keiner echten Person. Eigene Stimmen entstehen aus einer Aufnahme von 10 bis 20 Sekunden.
@@ -39,7 +39,7 @@ Stimmwerk verbindet eine natürliche Stimme, die vollständig auf dem Mac läuft
 
 ## Bekannte Grenzen
 
-- **Nur Apple Silicon.** Die Sprachausgabe läuft über MLX. Getestet sind ein Mac mini M4 Pro und ein MacBook Pro M1 mit 16 GB. Macs mit M2 und M3 sollten laufen, sind aber nicht getestet. Intel-Macs, Linux und Windows gehen nicht.
+- **Apple Silicon oder Linux mit NVIDIA-Karte.** Die Sprachausgabe läuft über MLX, auf dem Mac über Metal, unter Linux über CUDA. Getestet sind ein Mac mini M4 Pro und ein MacBook Pro M1 mit 16 GB sowie Ubuntu mit einer RTX 2000 Ada (16 GB); die Karte schafft 2,3 Sekunden Ton je Sekunde Rechenzeit, der M4 Pro 2,4. Macs mit M2 und M3 sollten laufen, sind aber nicht getestet. Unter Linux braucht es einen NVIDIA-Treiber ab 580 und eine Karte ab RTX 20xx; die Wiedergabe über Lautsprecher an einem Linux-Desktop und WSL sind ungeprüft. Intel-Macs, Linux ohne NVIDIA-Karte und Windows rechnen nicht selbst, können aber über ssh einen Rechner nutzen, der es kann.
 - **Nur Deutsch geprüft.** Englische Zitate im deutschen Text liest die Stimme verständlich, ganze englische Texte sind nicht getestet.
 - **Etwas gleichförmig im Vortrag.** Lebhaftere Beschreibungen der Stimme und andere Einstellungen haben im Test nicht geholfen. Wer einen ausdrucksstarken Vortrag braucht, kommt um einen Cloud-Anbieter kaum herum.
 - **Die Hörfassung ist an gegliederten Sachtexten erprobt.** Hat das PDF eine nummerierte Gliederung („1 Einleitung“), beginnt die Hörfassung beim ersten Kapitel und lässt vom Deckblatt nur die Titelzeilen stehen. Bei anderen PDFs, etwa Romanen, die Hörfassung besonders genau ansehen.
@@ -53,10 +53,10 @@ Stimmwerk verbindet eine natürliche Stimme, die vollständig auf dem Mac läuft
 
 ## Voraussetzungen
 
-- **Ein Mac mit Apple Silicon** (M1 oder neuer)
-- **Platz:** rund 1,5 GB für die Programme und 3 GB für die Sprachmodelle
+- **Ein Mac mit Apple Silicon** (M1 oder neuer) **oder Linux x86_64 mit NVIDIA-Karte** (Treiber ab 580, RTX 20xx oder neuer, rund 7 GB freier Grafikspeicher, glibc ab 2.35: Ubuntu 22.04, Debian 12, Fedora 36 oder neuer, nicht RHEL 9 und nicht Alpine; geprüft ist Ubuntu 24.04)
+- **Platz:** rund 1,5 GB für die Programme (unter Linux 4,5 GB) und 3 GB für die Sprachmodelle
 - **Internet nur beim ersten Lauf,** für den Download der Modelle; danach läuft alles offline
-- [Homebrew](https://brew.sh) mit `ffmpeg` (`brew install ffmpeg`), für Word- und Markdown-Dateien zusätzlich `pandoc`
+- [Homebrew](https://brew.sh) mit `ffmpeg` (`brew install ffmpeg`), für Word- und Markdown-Dateien zusätzlich `pandoc`; unter Linux `sudo apt install ffmpeg libportaudio2 pandoc` (Fedora: `sudo dnf install ffmpeg-free portaudio pandoc`)
 - [uv](https://docs.astral.sh/uv/) (`brew install uv`, empfohlen, besorgt Python selbst) oder Python 3.10 bis 3.12 (`brew install python@3.12`)
 - Optional: [Claude Code](https://claude.com/claude-code) für die geführte Einrichtung
 
@@ -159,19 +159,19 @@ echo "Text" | ./sprechen.sh -v dozent -t 1.1       # Text von stdin, andere Stim
 ./sprechen.sh --beenden
 ```
 
-Der erste Aufruf startet im Hintergrund einen Dienst (`werkzeuge/sprechdienst.py`), der das Modell geladen hält und über einen Unix-Socket Aufträge annimmt. Er teilt den Text in Sätze und erzeugt den nächsten, während der vorige klingt. Nach 20 Minuten ohne Auftrag beendet er sich und gibt den Speicher frei; `SPRECHDIENST_LEERLAUF` (Sekunden, in der Umgebung oder in `~/.config/stimmwerk/sprechen.conf`) setzt eine andere Zeit. Stimmen, Tempo und Atem-Absenkung sind dieselben wie bei `vorlesen.sh`, ebenso die Prüfung je Stück; ein Stück, das zweimal misslingt, wird übersprungen statt den Auftrag abzubrechen. Das Tempo rechnet ffmpeg (atempo) wie bei `vorlesen.sh`; ohne ffmpeg, etwa in der Mac-App ohne Homebrew, rechnet es der Dienst selbst (WSOLA in numpy). Fehlt die Atemerkennung, etwa ohne PyTorch, spricht er mit Atem; `--status` nennt dann `"atem": "fehlt"`, dazu `version` und `kern`, den Ort des Dienstes. Das Protokoll des Dienstes steht in `~/Library/Logs/stimmwerk/sprechdienst.log`.
+Der erste Aufruf startet im Hintergrund einen Dienst (`werkzeuge/sprechdienst.py`), der das Modell geladen hält und über einen Unix-Socket Aufträge annimmt. Er teilt den Text in Sätze und erzeugt den nächsten, während der vorige klingt. Nach 20 Minuten ohne Auftrag beendet er sich und gibt den Speicher frei; `SPRECHDIENST_LEERLAUF` (Sekunden, in der Umgebung oder in `~/.config/stimmwerk/sprechen.conf`) setzt eine andere Zeit. Stimmen, Tempo und Atem-Absenkung sind dieselben wie bei `vorlesen.sh`, ebenso die Prüfung je Stück; ein Stück, das zweimal misslingt, wird übersprungen statt den Auftrag abzubrechen. Das Tempo rechnet ffmpeg (atempo) wie bei `vorlesen.sh`; ohne ffmpeg, etwa in der Mac-App ohne Homebrew, rechnet es der Dienst selbst (WSOLA in numpy). Fehlt die Atemerkennung, etwa ohne PyTorch, spricht er mit Atem; `--status` nennt dann `"atem": "fehlt"`, dazu `version` und `kern`, den Ort des Dienstes. Das Protokoll des Dienstes steht in `~/Library/Logs/stimmwerk/sprechdienst.log`, unter Linux in `~/.local/state/stimmwerk/sprechdienst.log`. Unter Linux spielt der Dienst über das Standardgerät von PortAudio; `SPRECHEN_AUSGABE` (Name oder Nummer aus `python -m sounddevice`) wählt ein anderes.
 
 **Lautstärke:** Die Stimmen liegen bei rund −21 LUFS (Lautheit nach EBU R 128), Musik bei Streamingdiensten bei rund −14 LUFS. Neben Musik geht die Stimme deshalb unter. `--lauter DB` hebt sie um 0 bis 15 dB an, ein Limiter hält die Spitzen bei −1,5 dBFS. Beides rechnet der Dienst selbst, ohne ffmpeg. Mit `--lauter 8` lag `marketing.wav` bei −14,0 LUFS und einer Spitze von −1,3 dBTP (gemessen am 29.11.2026 mit `ffmpeg -af ebur128`). Ohne die Option bleibt der Pegel wie erzeugt. Eine Kurzform gibt es nicht, weil `-l` bei `vorlesen.sh` die Stimmen auflistet.
 
 **Mehrere Aufrufer:** Nutzen mehrere Sitzungen eines Assistenten denselben Dienst, gibt jede mit `--quelle ID` eine Kennung mit, beim Sprechen wie beim Stoppen. `--stopp --quelle ID` bricht dann nur die Aufträge dieser Sitzung ab, die Antworten der anderen laufen weiter. `--stopp` ohne `--quelle` bricht alles ab. Mit `--sonst-aktuell` dazu trifft ein Stopp, der für die Quelle nichts findet, den Auftrag einer anderen, den der Dienst gerade selbst abspielt (nicht einen mit `--liefern`), und der Aufruf gibt aus, was er getroffen hat (`eigene`, `aktuell`, `nichts`). Mit `--ansage "Aus Projekt X."` stellt der Dienst diesen Satz voran, wenn zuletzt eine andere Quelle sprach; so hört man, von wem die Antwort kommt.
 
-**Für ein anderes Gerät rechnen:** Mit `--liefern` spielt der Dienst nichts ab, sondern schreibt den Ton Satz für Satz als 16-Bit-PCM (24 kHz, mono) nach stdout. Über ssh aufgerufen, rechnet der Mac, und ein Player auf dem anderen Gerät spielt ab, auch unter Linux ohne MLX:
+**Für ein anderes Gerät rechnen:** Mit `--liefern` spielt der Dienst nichts ab, sondern schreibt den Ton Satz für Satz als 16-Bit-PCM (24 kHz, mono) nach stdout. Über ssh aufgerufen, rechnet der Mac oder ein Linux-Rechner mit NVIDIA-Karte, und ein Player auf dem anderen Gerät spielt ab, auch auf einem Gerät, das selbst nicht rechnen kann:
 
 ```bash
 echo "Das ist ein Satz vom Mac." | ssh mac '~/stimmwerk/sprechen.sh --liefern -' | aplay -q -t raw -f S16_LE -r 24000 -c 1
 ```
 
-**Als Datei:** Mit `--datei` legt der Dienst die Sprache als MP3 (64 kbit/s, über soundfile, ohne ffmpeg) unter `~/Library/Caches/stimmwerk/dateien/` ab und gibt den Pfad aus, etwa zum Einbetten in eine Chat-Oberfläche. Dateien älter als sieben Tage löscht der nächste Aufruf. Auf einem Gerät ohne MLX holt `sprechen.sh --datei` den Ton seit v0.17.0 über ssh von einem Mac (`integrationen/claude-code/README.md`, „Ohne MLX“).
+**Als Datei:** Mit `--datei` legt der Dienst die Sprache als MP3 (64 kbit/s, über soundfile, ohne ffmpeg) unter `~/Library/Caches/stimmwerk/dateien/` ab (unter Linux `~/.cache/stimmwerk/dateien/`) und gibt den Pfad aus, etwa zum Einbetten in eine Chat-Oberfläche. Dateien älter als sieben Tage löscht der nächste Aufruf. Auf einem Gerät ohne eigene `.venv` holt `sprechen.sh --datei` den Ton über ssh von einem Rechner, der rechnen kann (`integrationen/claude-code/README.md`, „Ohne MLX“).
 
 **Claude Code:** Fertig angebunden ist der Dienst an Claude Code. Mit `/sprechen` hängt Claude jeder Antwort eine kurze, für das Ohr geschriebene Fassung an, und zwei Hooks geben sie an `sprechen.sh`. Zwei weitere sind optional: einer schaltet den Modus in jeder Sitzung von Anfang an ein, einer sagt an, wenn Claude auf eine Freigabe wartet. `claude_sprechen.py pruefen` meldet, ob auf einem Gerät alles dafür da ist. Hook-Skript, Command und Einrichtung: [integrationen/claude-code/](integrationen/claude-code/README.md).
 
@@ -256,13 +256,13 @@ Auf einem MacBook Pro M1 mit macOS 15 liefen außerdem die Einrichtung ohne uv (
 
 Die Hörfassung prüft zusätzlich ein automatischer Test bei jeder Änderung. Ein selbst erzeugtes Test-PDF läuft durch `hoerfassung.py` und `pruefen.py`. Beide Ausgaben müssen Zeichen für Zeichen den Dateien in `tests/erwartet/` entsprechen. Die Vertonung prüft der Test nicht, weil sie nur auf Apple Silicon läuft. Die Zeitmarken prüft er trotzdem an einem echten Lauf von `qwen.py`: Liegen alle Stücke schon fertig im Stückordner, lädt `qwen.py` kein Modell, und der Test vergleicht jede Marke samt Pausen.
 
-Für den Sprechdienst prüfen die Tests alles außer der Sprache selbst: wie der Text in Stücke zerfällt, wie der Dienst über den Socket antwortet und falsche Anfragen abweist, dass ein Stopp nur die eigene Quelle trifft und dass das Hook-Skript für Claude Code nie mit einem Fehlercode endet, der eine Eingabe sperren würde. Sie laufen ohne Modell und bis auf einen, der mlx-audio braucht, auch in der CI. Gesprochen hat der Dienst bisher nur auf dem Mac mini M4 Pro; auf dem MacBook Pro M1 ist er nicht ausprobiert.
+Für den Sprechdienst prüfen die Tests alles außer der Sprache selbst: wie der Text in Stücke zerfällt, wie der Dienst über den Socket antwortet und falsche Anfragen abweist, dass ein Stopp nur die eigene Quelle trifft und dass das Hook-Skript für Claude Code nie mit einem Fehlercode endet, der eine Eingabe sperren würde. Sie laufen ohne Modell und bis auf einen, der mlx-audio braucht, auch in der CI. Gesprochen hat der Dienst auf dem Mac mini M4 Pro; auf dem MacBook Pro M1 ist er nicht ausprobiert. Unter Linux (Ubuntu, RTX 2000 Ada) sind Einrichtung, Dienst, `--liefern` zu einem Mac, `--datei`, 300 Sätze am Stück und ein Hörbuch von 41 Minuten geprüft; die eigene Wiedergabe dort nicht, weil der Server kein Audiosystem hat.
 
 ## Alternativen
 
 | Werkzeug | Stärke | Schwäche für deutsche Texte |
 |----------|--------|---------------------------------|
-| Stimmwerk (dieses Repo) | gesprochene Fassung, von Claude für das Ohr geschrieben, natürliche Stimme, Hörfassung für Abkürzungen, Fußnoten und Tabellen | nur Apple Silicon, etwas gleichförmig, langsamer als Echtzeit-Stimmen |
+| Stimmwerk (dieses Repo) | gesprochene Fassung, von Claude für das Ohr geschrieben, natürliche Stimme, Hörfassung für Abkürzungen, Fußnoten und Tabellen | nur Apple Silicon oder NVIDIA-Karte, etwas gleichförmig, langsamer als Echtzeit-Stimmen |
 | [cc-vox](https://github.com/BestSithInEU/cc-vox) | der nächste Ansatz: Claude schreibt eine kurze Sprechfassung, die der Stop-Hook vorliest; als Plugin installierbar, mehrere Sprachausgaben (darunter Qwen3-TTS und Kokoro), auch ohne Apple Silicon | hier nicht getestet, auch nicht mit deutschen Texten |
 | [mcp-voice-hooks](https://github.com/johnmatthewtennant/mcp-voice-hooks) | auch Spracheingabe: Claude während der Arbeit ansprechen, Sprachausgabe auf Wunsch | hier nicht getestet |
 | macOS-Sprachausgabe (`say`, Stimme Anna) | eingebaut, sofort da, sehr schnell | keine Aufbereitung des Textes; Klang hier nicht verglichen |
@@ -303,8 +303,8 @@ Dieser Abschnitt richtet sich an Claude. Du kennst die Vorgeschichte dieses Ordn
 
 **Nicht sofort einrichten oder vertonen.** Erkläre in zwei Sätzen, was Stimmwerk tut, und prüfe dann selbst, statt zu fragen:
 
-- `uname -m` muss `arm64` ergeben. Sonst sag deutlich, dass es auf diesem Rechner nicht läuft, und hör auf.
-- Freier Platz (`df -h ~`, mindestens 4 GB), `ffmpeg`, `uv` oder Python 3.10 bis 3.12, bei Bedarf `pandoc`. Fehlt etwas, den `brew install`-Befehl nennen und vor dem Installieren um Erlaubnis fragen.
+- `uname -sm` muss `Darwin arm64` oder `Linux x86_64` ergeben, unter Linux muss `nvidia-smi` eine Karte zeigen. Sonst sag deutlich, dass dieser Rechner nicht selbst rechnet und nur der Fernbetrieb über einen anderen Rechner geht (`integrationen/claude-code/README.md`), und hör auf.
+- Freier Platz (`df -h ~`, mindestens 4 GB), `ffmpeg`, `uv` oder Python 3.10 bis 3.12, bei Bedarf `pandoc`. Fehlt etwas, den `brew install`-Befehl nennen (unter Linux `sudo apt install`, dort auch `libportaudio2`) und vor dem Installieren um Erlaubnis fragen.
 - Ob `<ordner>/.venv` schon existiert. Dann ist die Einrichtung bereits erledigt.
 
 Dann in einer Runde fragen, jeweils mit Empfehlung:
@@ -337,7 +337,8 @@ Will der Nutzer Antworten gesprochen hören statt ein Hörbuch zu erzeugen, gilt
 | Meldung | Bedeutung, Abhilfe |
 |---------|--------------------|
 | `Umgebung fehlt, zuerst ./einrichten.sh ausführen` | `.venv` fehlt; einrichten |
-| `ffmpeg fehlt` / `pandoc fehlt` | `brew install ffmpeg` beziehungsweise `pandoc` |
+| `ffmpeg fehlt` / `pandoc fehlt` | `brew install ffmpeg` beziehungsweise `pandoc`, unter Linux `sudo apt install` |
+| `cudaMallocAsync … out of memory` (Linux) | Die Grafikkarte ist voll, meist hält der Sprechdienst noch das Modell. `./sprechen.sh --beenden`, dann `vorlesen.sh` erneut |
 | `Stimme '…' fehlt` | Name aus `vorlesen.sh -l` nehmen |
 | `Token-Grenze erreicht …` oder `Kein Audio für Stück …`, danach `Stück … fehlgeschlagen, Abbruch` | Das Modell kam mit einer Stelle nicht zurecht. Die Meldung zeigt den Anfang des Stücks: die Stelle im Text umformulieren (oft Zeichensalat oder eine sehr lange Aufzählung; bei PDFs in `<name>_hoerfassung.txt`), dann denselben Aufruf wiederholen. Er übernimmt die fertigen Stücke davor |
 | `Abgebrochen, … Stücken sind fertig` | Der Lauf wurde unterbrochen. Derselbe Aufruf setzt beim ersten fehlenden Stück fort |

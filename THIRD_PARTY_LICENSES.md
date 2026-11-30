@@ -74,6 +74,19 @@ gelten die Bedingungen der jeweiligen Quelle.
 PyMuPDF ist der Grund für die AGPL dieses Repos. Die Lizenzangaben stammen aus den
 Paketdaten der getesteten Versionen (24.10.2026, sounddevice 26.11.2026).
 
+### Zusätzlich unter Linux (aus `requirements-linux.txt`)
+
+| Paket | Zweck | Lizenz |
+|-------|-------|--------|
+| [mlx-cuda-13](https://pypi.org/project/mlx-cuda-13/) | MLX über CUDA auf einer NVIDIA-Karte | MIT |
+| nvidia-cublas, -cuda-runtime, -cuda-nvrtc, -cudnn-cu13, -cufft, -cusolver, -cusparse, -nccl-cu13, -nvjitlink | CUDA-Bibliotheken, die mlx-cuda-13 nachlädt | proprietär (NVIDIA, `LicenseRef-NVIDIA-Proprietary`) |
+
+PyTorch und torchaudio kommen unter Linux als Fassung ohne CUDA aus dem CPU-Index von PyTorch,
+mit denselben Lizenzen wie oben. Die NVIDIA-Bibliotheken installiert pip oder uv beim
+Einrichten von PyPI; dieses Repo enthält und verteilt sie nicht. Angaben aus den Paketdaten
+der getesteten Versionen (30.11.2026). Unter Linux kommen ffmpeg, pandoc, tesseract und
+PortAudio (`libportaudio2`, MIT) aus der Paketverwaltung des Systems.
+
 ### Programme (über Homebrew)
 
 `ffmpeg` (LGPL oder GPL, je nach Build), `pandoc` (GPL-2.0 oder neuer), optional

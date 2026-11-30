@@ -22,7 +22,7 @@ Usage (als Hook, Eingabe ist das Hook-JSON auf stdin; Einrichtung: README.md dan
     python3 integrationen/claude-code/claude_sprechen.py taste-stopp  beenden, was hier klingt
     python3 integrationen/claude-code/claude_sprechen.py nochmal      letzte Antwort hier noch einmal
     python3 integrationen/claude-code/claude_sprechen.py taste-stumm  alle Geräte stumm oder laut
-    python3 integrationen/claude-code/claude_sprechen.py datei TEXT   Datei ohne MLX, Ton vom Mac
+    python3 integrationen/claude-code/claude_sprechen.py datei TEXT   Datei ohne .venv, Ton über ssh
 
 Was die Hooks tun, wann sie stumm bleiben und wie Fernbetrieb und Gerätewahl zusammenspielen,
 steht in README.md daneben; hier nur das Nötigste zum Lesen des Codes:
@@ -82,8 +82,8 @@ der Datei (konfig_anwenden):
                      (Bots, zeitgesteuerte Läufe) und dabei die Einstellungen des Nutzers laden.
                      Kein Modus von Anfang an, kein Ton, kein Stoppwort; die Eingabe geht
                      unverändert an Claude
-    SPRECHEN_ENTFERNT       ssh-Ziel eines Macs, der rechnet (sprechen.sh --liefern); der Ton
-                            spielt hier
+    SPRECHEN_ENTFERNT       ssh-Ziel des Rechners, der rechnet (sprechen.sh --liefern): ein Mac
+                            mit Apple Silicon oder Linux mit NVIDIA-Karte; der Ton spielt hier
     SPRECHEN_ENTFERNT_REPO  Ort dieses Repos dort (Standard: derselbe Pfad unter ~ wie hier)
     SPRECHEN_PLAYER         Player-Befehl, der 16-Bit-PCM (24 kHz, mono) von stdin spielt
                             (Standard: der erste aus PLAYER)
@@ -94,6 +94,8 @@ der Datei (konfig_anwenden):
                        (Standard: 1800)
     SPRECHDIENST_LEERLAUF  Sekunden ohne Auftrag, nach denen der Sprechdienst auf diesem Gerät
                        endet (Standard: 1200, mindestens 60); liest der Dienst selbst
+    SPRECHEN_AUSGABE   Ausgabegerät des Sprechdienstes auf diesem Gerät, Name oder Nummer wie
+                       in sounddevice (Standard: das Standardgerät); liest der Dienst selbst
 
 Hooks laufen außerhalb einer Bash-Sandbox; nur dort stehen Metal und Audio zur Verfügung.
 Fehler gehen nach stderr und brechen die Sitzung nie ab (Exit 0). Nur Standardbibliothek.
@@ -123,8 +125,10 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
 SKRIPT = Path(__file__).resolve()
-# Socket des Sprechdienstes, wie DEFAULT_SOCKET in sprechdienst.py (für den Vorstart)
-DIENST_SOCKET = Path.home() / "Library" / "Caches" / "stimmwerk" / "sprechdienst.sock"
+# Socket des Sprechdienstes, wie DEFAULT_SOCKET in sprechdienst.py (für den Vorstart); unter
+# Linux nicht unter XDG_RUNTIME_DIR, Grund dort
+DIENST_SOCKET = (Path.home() / "Library" / "Caches" if sys.platform == "darwin"
+                 else Path.home() / ".cache") / "stimmwerk" / "sprechdienst.sock"
 # SessionStart: der Abschnitt von sprechen.md, den /sprechen ohne Argument lädt, ohne die
 # Bestätigung; so bleibt sprechen.md die einzige Quelle der Regeln
 COMMAND = Path(__file__).resolve().parent / "sprechen.md"
@@ -412,7 +416,8 @@ HOOKS_NOETIG = ("Stop", "UserPromptSubmit")
 KONFIG_NAMEN = ("SPRECHEN_STIMME", "SPRECHEN_STIMMEN", "SPRECHEN_ANSAGE", "SPRECHEN_TEMPO",
                 "SPRECHEN_LAUTER", "SPRECHEN_UNTERBRECHEN",
                 "SPRECHEN_ENTFERNT", "SPRECHEN_ENTFERNT_REPO", "SPRECHEN_PLAYER",
-                "SPRECHEN_GERAETE", "SPRECHEN_LEERLAUF", "SPRECHDIENST_LEERLAUF")
+                "SPRECHEN_GERAETE", "SPRECHEN_LEERLAUF", "SPRECHDIENST_LEERLAUF",
+                "SPRECHEN_AUSGABE")
 # Gilt für den Sprechdienst, nicht für die Hooks: Er liest die Datei selbst (sprechdienst.py,
 # leerlauf_vorgabe), hier steht der Name nur, damit konfig_lesen die Zeile annimmt
 LEERLAUF_DIENST = "SPRECHDIENST_LEERLAUF"
@@ -643,7 +648,8 @@ def im_bundle(ordner: Path) -> bool:
 
 def kern_python() -> Path | None:
     """Python, mit dem sprechen.sh den Dienst startet: .venv im Klon, im Bundle das Python
-    neben dem Kern. None, wenn auf diesem Gerät kein Dienst laufen kann (etwa Linux)."""
+    neben dem Kern. None, wenn auf diesem Gerät kein Dienst laufen kann (keine .venv, etwa
+    Linux ohne NVIDIA-Karte im Fernbetrieb)."""
     ordner = sprechen_sh().parent
     venv = ordner / ".venv" / "bin" / "python"
     if venv.exists():
@@ -1184,7 +1190,7 @@ def _datei_ablegen(pcm: bytes) -> Path:
 
 
 def datei_befehl(argumente: list[str]) -> int:
-    """Für /sprechen datei auf einem Gerät ohne MLX: Ton vom Mac aus SPRECHEN_ENTFERNT holen
+    """Für /sprechen datei auf einem Gerät ohne .venv: Ton vom Rechner aus SPRECHEN_ENTFERNT holen
     (sprechen.sh --liefern, wie der Fernbetrieb), hier als Datei ablegen und den Pfad ausgeben.
     Kein Hook, sondern ein Befehl, den Claude liest: Fehler als ein Satz auf stderr, Exit 1.
     sprechen.sh ruft ihn bei --datei auf, wenn dort keine Umgebung liegt."""
@@ -1206,8 +1212,9 @@ def datei_befehl(argumente: list[str]) -> int:
         return 1
     ziel = os.environ.get("SPRECHEN_ENTFERNT", "")
     if not ziel:
-        log.error("Kein Mac zum Rechnen: SPRECHEN_ENTFERNT fehlt in der Umgebung, in %s und "
-                  "in %s; auf einem Mac mit Apple Silicon zuerst ./einrichten.sh ausführen",
+        log.error("Kein Rechner zum Rechnen: SPRECHEN_ENTFERNT fehlt in der Umgebung, in %s "
+                  "und in %s; auf einem Mac mit Apple Silicon oder unter Linux mit "
+                  "NVIDIA-Karte zuerst ./einrichten.sh ausführen",
                   konfig_pfad(), settings_pfad())
         return 1
     frist = OBERGRENZE_GRUND + OBERGRENZE_JE_ZEICHEN * len(text)
@@ -1216,7 +1223,7 @@ def datei_befehl(argumente: list[str]) -> int:
                                              "--lauter", args.lauter, "--liefern", "-"]),
                               input=text.encode(), capture_output=True, timeout=frist)
     except subprocess.TimeoutExpired:
-        log.error("Der Mac %s lieferte nach %d s keinen vollständigen Ton", ziel, frist)
+        log.error("%s lieferte nach %d s keinen vollständigen Ton", ziel, frist)
         return 1
     except OSError as e:
         log.error("ssh zum Mac %s nicht startbar: %s", ziel, e)
@@ -1224,7 +1231,7 @@ def datei_befehl(argumente: list[str]) -> int:
     fehler = lauf.stderr.decode("utf-8", "replace").strip().splitlines()
     if lauf.returncode != 0 or not lauf.stdout:
         grund = fehler[-1] if fehler else f"Exit {lauf.returncode}, kein Ton"
-        log.error("Kein Ton vom Mac %s: %s", ziel, grund)
+        log.error("Kein Ton von %s: %s", ziel, grund)
         return 1
     try:
         pfad = _datei_ablegen(lauf.stdout)
@@ -2473,7 +2480,7 @@ def einstellen(argumente: list[str]) -> int:
 def vorstarten() -> None:
     """Dienst im Hintergrund starten, falls er hier läuft und noch aus ist: Das Modell lädt,
     während Claude schreibt, und die erste Antwort kommt schneller. Kehrt sofort zurück, der
-    Prompt-Hook hat nur wenige Sekunden. Im Fernbetrieb nicht, dort rechnet ein anderer Mac,
+    Prompt-Hook hat nur wenige Sekunden. Im Fernbetrieb nicht, dort rechnet ein anderer Rechner,
     und nicht, wenn das Gerät stumm ist: Dann belegte das Modell Speicher, ohne zu sprechen."""
     if (os.environ.get("SPRECHEN_ENTFERNT") or os.environ.get("SPRECHEN_VORSTART") == "0"
             or kern_python() is None or stumm_seit() is not None):

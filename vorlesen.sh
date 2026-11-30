@@ -1,5 +1,5 @@
 #!/bin/bash
-# vorlesen.sh - Text zu Hörbuch (MP3) mit Qwen3-TTS, lokal auf einem Mac mit Apple Silicon
+# vorlesen.sh - Text zu Hörbuch (MP3) mit Qwen3-TTS, lokal (Mac mit Apple Silicon, Linux mit NVIDIA)
 #
 # Usage:
 #   ./vorlesen.sh text.txt                 # -> text.mp3 daneben
@@ -78,7 +78,7 @@ text_aus() {
             echo "${hoer}"
             ;;
         md|markdown|docx|odt|epub)
-            command -v pandoc >/dev/null 2>&1 || { fehler "pandoc fehlt (brew install pandoc), nötig für .${ext}"; return 1; }
+            command -v pandoc >/dev/null 2>&1 || { fehler "pandoc fehlt (brew install pandoc, unter Linux apt install pandoc), nötig für .${ext}"; return 1; }
             # --wrap=none: eine Zeile je Absatz; qwen.py liest Zeilen als Absätze
             pandoc "${src}" -t plain --wrap=none -o "${TMP_DIR}/text.txt" 2>/dev/null || { fehler "pandoc scheiterte: ${src}"; return 1; }
             echo "${TMP_DIR}/text.txt"
@@ -138,7 +138,7 @@ main() {
     [[ -z "${ausgabe}" || ${#eingaben[@]} -eq 1 ]] || { fehler "-o geht nur bei genau einer Eingabedatei"; exit 1; }
     [[ -z "${zeiten}" || ${#eingaben[@]} -eq 1 ]] || { fehler "-z geht nur bei genau einer Eingabedatei"; exit 1; }
     [[ -x "${PY}" ]] || { fehler "Umgebung fehlt, zuerst ./einrichten.sh ausführen"; exit 1; }
-    command -v ffmpeg >/dev/null 2>&1 || { fehler "ffmpeg fehlt (brew install ffmpeg)"; exit 1; }
+    command -v ffmpeg >/dev/null 2>&1 || { fehler "ffmpeg fehlt (brew install ffmpeg, unter Linux apt install ffmpeg)"; exit 1; }
     [[ -f "${ORDNER}/stimmen/${stimme}.wav" ]] || { fehler "Stimme '${stimme}' fehlt; vorhanden: $(stimmen_liste | tr '\n' ' ')"; exit 1; }
     awk -v t="${tempo}" 'BEGIN { exit !(t+0 >= 0.5 && t+0 <= 2.0) }' || { fehler "Tempo ${tempo} liegt nicht zwischen 0.5 und 2.0"; exit 1; }
 

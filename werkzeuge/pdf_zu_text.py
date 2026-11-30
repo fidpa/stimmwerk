@@ -179,8 +179,8 @@ def _pages_tesseract(
         return None
 
     if shutil.which("tesseract") is None:
-        print("Tesseract OCR: tesseract nicht gefunden. Installation: brew install tesseract",
-              file=sys.stderr)
+        print("Tesseract OCR: tesseract nicht gefunden. Installation: brew install tesseract "
+              "(Linux: apt install tesseract-ocr-deu)", file=sys.stderr)
         return None
 
     try:
@@ -876,7 +876,8 @@ def extract_text(
 
     raise RuntimeError(
         "Alle PDF-Extraktoren fehlgeschlagen. "
-        "Ist die Datei lesbar? Bei gescannten PDFs: brew install tesseract"
+        "Ist die Datei lesbar? Bei gescannten PDFs: brew install tesseract "
+        "(Linux: apt install tesseract-ocr-deu)"
     )
 
 

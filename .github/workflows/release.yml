@@ -147,12 +147,23 @@ jobs:
           gh release edit "${TAG}" --draft=false
           # Öffentlich heißt: die API antwortet ohne Token. Die HTML-Seite antwortet auch ohne
           # Release mit 200, und mit Token sieht man auch Entwürfe
+          antwort="${RUNNER_TEMP}/release.json"
           for _ in 1 2 3 4 5 6; do
-            code=$(env -u GH_TOKEN curl -s -o /dev/null -w '%{http_code}' \
+            code=$(env -u GH_TOKEN curl -s -o "${antwort}" -w '%{http_code}' \
               "https://api.github.com/repos/${GH_REPO}/releases/tags/${TAG}")
             [ "${code}" = 200 ] && exit 0
+            # 403 oder 429 ohne Token ist das Rate-Limit der IP, die sich die Runner teilen (bei
+            # v0.23.0 eine Minute lang 403). Es gilt je Stunde, Warten hilft hier nicht
+            case "${code}" in 403|429) break ;; esac
             sleep 10
           done
+          if [ "${code}" = 403 ] || [ "${code}" = 429 ]; then
+            echo "::warning::API ohne Anmeldung: HTTP ${code}, $(head -c 300 "${antwort}")"
+            # Ersatz: mit Token kein Entwurf mehr. Ohne Anmeldung prüft danach der Job cask, der
+            # das DMG über github.com statt über die API lädt
+            entwurf=$(gh release view "${TAG}" --json isDraft --jq .isDraft)
+            if [ "${entwurf}" = false ]; then exit 0; fi
+          fi
           echo "::error::${TAG} ist ohne Anmeldung nicht erreichbar (HTTP ${code})"; exit 1
 
   cask:

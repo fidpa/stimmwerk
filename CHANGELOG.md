@@ -6,6 +6,62 @@ dokumentiert.
 Das Format orientiert sich an [Keep a Changelog](https://keepachangelog.com/de/1.1.0/),
 und dieses Projekt folgt [Semantic Versioning](https://semver.org/lang/de/).
 
+## [0.24.0] - 2026-11-30: Linux mit NVIDIA-Karte rechnet selbst
+
+### Hinzugefügt
+
+- **Linux x86_64 mit NVIDIA-Karte.** Derselbe Rechenweg wie auf dem Mac (mlx-audio), nur rechnet
+  MLX über CUDA statt Metal. Gesprächsmodus, Sprechdienst, `--liefern`, `--datei` und Hörbücher
+  laufen dort, ohne dass ein Mac rechnet. Voraussetzungen: Treiber ab 580, Karte ab RTX 20xx,
+  glibc ab 2.35 (Ubuntu 22.04, Debian 12, Fedora 36 oder neuer), rund 7 GB freier
+  Grafikspeicher. Geprüft auf Ubuntu 24.04; die eigene Wiedergabe über Lautsprecher an einem
+  Linux-Desktop und WSL sind ungeprüft.
+- **`requirements-linux.txt`** mit denselben Versionen wie `requirements.txt`, nur `mlx[cuda13]`
+  und torch ohne CUDA (der Atem rechnet auf der CPU, torch mit CUDA brächte einen zweiten Satz
+  CUDA-Bibliotheken). `einrichten.sh` holt torch dafür aus dem CPU-Index von PyTorch.
+- **`einrichten.sh` unter Linux** prüft vorher glibc, Karte, Treiber, Rechenfähigkeit und
+  PortAudio und nennt je einen Satz mit der Zahl; ohne Karte verweist es auf den Fernbetrieb.
+  Die Probe am Ende rechnet einmal wirklich auf der Karte.
+- **Gegenrichtung des Fernbetriebs.** `SPRECHEN_ENTFERNT` darf auf einen Linux-Rechner mit Karte
+  zeigen, etwa damit ein Server ohne Lautsprecher rechnet und ein Mac oder Notebook spielt.
+- **`SPRECHEN_AUSGABE`** wählt das Ausgabegerät des Sprechdienstes (Name oder Nummer aus
+  sounddevice); unter Linux nimmt PortAudio sonst gern ein HDMI-Gerät.
+- **Tests für Linux** (`tests/test_linux.py`): `einrichten.sh` mit Attrappen für Karte, Treiber,
+  glibc und PortAudio, die Pfade von Dienst und Hook-Skript auf beiden Systemen, die Wahl des
+  Ausgabegeräts. Der Job `hoerfassung` scheitert jetzt, wenn sich mehr als die zwei bekannten
+  Tests überspringen.
+
+### Geändert
+
+- **Pfade unter Linux:** Socket, Sperre, Zustandsdatei und Ablage unter `~/.cache/stimmwerk/`,
+  das Protokoll unter `~/.local/state/stimmwerk/`. Nicht unter `XDG_RUNTIME_DIR`, weil die
+  Variable über ssh oft fehlt und die Sperre am Socketpfad hängt; sonst liefen zwei Dienste mit
+  je mehreren GB auf der Karte. Auf dem Mac bleibt alles, wie es war.
+- **Unter Linux dekodiert mlx-audio jedes Stück in Teilen** und leert danach den Speicher. Am
+  Stück lief `vorlesen.sh` auf einer Karte mit 16 GB nach 30 bis 100 Stücken in „out of memory“,
+  obwohl nur ein Prozess rechnete. Der Mac dekodiert weiter am Stück.
+- **Unter Linux hält MLX seine übersetzten Kernel** in `~/.cache/stimmwerk/mlx-ptx`. Ohne festen
+  Ordner dauerte der erste Satz nach jedem Neustart 83 s statt 7 s.
+- **Meldungen nennen den rechnenden Rechner statt „den Mac“:** „Kein Rechner zum Rechnen“,
+  „Kein Ton von <ziel>“, „<ziel> lieferte nach <n> s keinen vollständigen Ton“.
+- **`einrichten.sh`** entfernt eine angefangene `.venv`, wenn die Einrichtung scheitert (sonst
+  hielten `sprechen.sh` und das Hook-Skript sie für gültig), und endet bei falschem Aufruf mit 2.
+  Hinweise zur Installation nennen `apt` und `dnf`, auch in `vorlesen.sh` und `pdf_zu_text.py`.
+- **`lint.yml`** prüft die Pins beider Paketlisten und dass sie dieselben Versionen nennen.
+- **„Veröffentlichen“ in `release.yml`** wertet HTTP 403 und 429 ohne Token als Rate-Limit der
+  Runner und prüft dann mit Token, dass die Release kein Entwurf mehr ist (bei v0.23.0 brach der
+  Job daran ab, obwohl die Release öffentlich war).
+
+### Gemessen
+
+- **RTX 2000 Ada (16 GB, Ubuntu 24.04) gegen Mac mini M4 Pro**, dasselbe Skript Satz für Satz
+  wie der Dienst, Stimme `marketing`, 21 Sätze: 1.7B 8-bit 2,28 s Ton je Rechensekunde (Mac
+  2,44), 0.6B 2,84 (Mac 3,18). 300 Sätze am Stück ohne Fehler, je 50 Sätze 2,18 bis 2,34. Ein
+  Hörbuch aus dem README dieses Repos (182 Stücke, 41 Minuten Ton) in 990 s, höchstens 7,2 GB
+  auf der Karte. Der Dienst hält in Ruhe 3,5 GB; der erste Ton kam beim zweiten Auftrag nach
+  1,4 s. Zum Vergleich mit PyTorch: `qwen-tts` 0.1.1 schaffte auf derselben Karte 0,33,
+  `faster-qwen3-tts` 0.5.4 1,82; auf der CPU 0,05.
+
 ## [0.23.0] - 2026-11-30: Stimme kollege für den Gesprächsmodus
 
 ### Hinzugefügt
@@ -685,6 +741,7 @@ und dieses Projekt folgt [Semantic Versioning](https://semver.org/lang/de/).
 - **Test der Hörfassung** mit einem selbst erzeugten Test-PDF und erwarteter Ausgabe von
   `hoerfassung.py` und `pruefen.py`, als eigener Job in der CI
 
+[0.24.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.24.0
 [0.23.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.23.0
 [0.22.1]: https://github.com/fidpa/stimmwerk/releases/tag/v0.22.1
 [0.22.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.22.0

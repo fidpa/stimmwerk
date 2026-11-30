@@ -29,7 +29,7 @@ Antwort:
    `integrationen/claude-code/sprechen.md` und ist meist als Link eingebunden:
    `readlink -f .claude/commands/sprechen.md || readlink -f ~/.claude/commands/sprechen.md`
    liefert das Ziel, `<REPO>` ist der Teil davor. Der Befehl gibt den Pfad einer MP3 aus. Auf
-   einem Gerät ohne MLX holt er den Ton vom Mac, der rechnet; fehlt dort ffmpeg, ist es eine WAV.
+   einem Gerät ohne MLX holt er den Ton vom Rechner, der rechnet; fehlt ffmpeg, ist es eine WAV.
 3. Die Antwort schreiben und als letzte Zeile, allein auf der Zeile, die Datei einbetten:
    `![Gesprochene Fassung](<Pfad>)`.
 
@@ -38,8 +38,8 @@ Scheitert der Aufruf, die Antwort ohne Datei schreiben und den Fehler in einem S
 „Dienst nicht erreichbar“ heißt meist: Der Dienst lief nicht, und ein Start aus einer Sandbox
 scheitert, weil dort Metal fehlt. Dann nennen, dass ein Aufruf von `sprechen.sh` im Terminal oder
 eine Antwort mit `/sprechen` (Ton) ihn startet; danach hält er 20 Minuten, sofern
-`SPRECHDIENST_LEERLAUF` nichts anderes setzt. „Kein Ton vom Mac“ oder „Kein Mac zum Rechnen“
-heißt: Auf diesem Gerät ohne MLX ist der Mac nicht erreichbar oder nicht eingetragen
+`SPRECHDIENST_LEERLAUF` nichts anderes setzt. „Kein Ton von …“ oder „Kein Rechner zum Rechnen“
+heißt: Auf diesem Gerät ohne MLX ist der rechnende Rechner nicht erreichbar oder nicht eingetragen
 (`SPRECHEN_ENTFERNT`).
 
 Bestätige mit genau dieser Antwort, ohne Datei:
