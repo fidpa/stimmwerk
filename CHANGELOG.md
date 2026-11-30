@@ -6,6 +6,34 @@ dokumentiert.
 Das Format orientiert sich an [Keep a Changelog](https://keepachangelog.com/de/1.1.0/),
 und dieses Projekt folgt [Semantic Versioning](https://semver.org/lang/de/).
 
+## [0.23.0] - 2026-11-30: Stimme kollege für den Gesprächsmodus
+
+### Hinzugefügt
+
+- **Stimme `kollege`.** Ein sachlicher, gleichmäßiger Gesprächston wie ein Kollege, der vom
+  Nebentisch kurz den Stand berichtet. Ihr Referenztext klingt wie eine Antwort in Claude Code,
+  mit Fachwörtern wie Hook, Release und Commit und einer Frage am Ende, weil die nachgebildete
+  Stimme die Satzmelodie der Aufnahme übernimmt. Ausgewählt aus sechs Läufen mit drei
+  Beschreibungen; die Beschreibung steht im README unter „Eigene Stimme“.
+- **Test der Vorgaben.** Er prüft, dass die Standardstimme des Hooks als `.wav` und `.txt` in
+  `stimmen/` liegt und dass `Kennung.swift` dieselbe Stimme, dasselbe Tempo und dieselbe
+  Anhebung nennt. `app/bauen.sh` übernimmt nur Dateien aus `git ls-files`; fehlte die Aufnahme
+  im Commit, bliebe in der App jede Antwort stumm.
+
+### Geändert
+
+- **Standardstimme im Gesprächsmodus und in der Mac-App ist `kollege`** statt `marketing`. Der
+  Name `marketing` passte nicht zu einer Stimme, die jede Antwort vorliest. Wer den bisherigen
+  Klang behalten will, setzt `SPRECHEN_STIMME=marketing`. `marketing` bleibt für Erklär- und
+  Produktvideos im Repo. Auch der Datei-Modus von `/sprechen` nutzt jetzt `kollege`.
+
+### Gemessen
+
+- **`kollege` gegen `marketing`** auf einem Mac mini M4 Pro, Tempo 1.1, Anhebung 8 dB, dieselbe
+  Antwort von 33 Wörtern: 11,1 s statt 13,4 s, −17,5 statt −16,4 LUFS. Tonhöhenumfang über den
+  Text in `stimmen/kollege.txt`: 11,1 statt 15,7 Halbtöne (5. bis 95. Perzentil der
+  Grundfrequenz, `librosa.pyin`).
+
 ## [0.22.1] - 2026-11-29: Schutz auch für ältere Hooks
 
 ### Geändert
@@ -657,6 +685,7 @@ und dieses Projekt folgt [Semantic Versioning](https://semver.org/lang/de/).
 - **Test der Hörfassung** mit einem selbst erzeugten Test-PDF und erwarteter Ausgabe von
   `hoerfassung.py` und `pruefen.py`, als eigener Job in der CI
 
+[0.23.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.23.0
 [0.22.1]: https://github.com/fidpa/stimmwerk/releases/tag/v0.22.1
 [0.22.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.22.0
 [0.21.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.21.0

@@ -67,7 +67,7 @@ steht in README.md daneben; hier nur das Nötigste zum Lesen des Codes:
 Einstellungen über Umgebungsvariablen oder je Gerät in ~/.config/stimmwerk/sprechen.conf
 (XDG_CONFIG_HOME, eine Zeile NAME=WERT je Variable, außer SPRECHEN_AUS); die Umgebung gilt vor
 der Datei (konfig_anwenden):
-    SPRECHEN_STIMME  Stimme aus stimmen/ (Standard: marketing, ein ruhiger Gesprächston)
+    SPRECHEN_STIMME  Stimme aus stimmen/ (Standard: kollege, ein sachlicher Gesprächston)
     SPRECHEN_STIMMEN  eigene Stimme je Projekt, Paare Projekt=Stimme durch Leerzeichen getrennt
                      ("stimmwerk=dozent notizen=erzaehler"); Projekt ist der Ordnername wie bei
                      der Ansage, ohne Paar gilt SPRECHEN_STIMME (projekt_stimme)
@@ -178,7 +178,7 @@ LOG_ZEIT = "%Y-%m-%d %H:%M:%S"
 # "speak" ist die Marke von voicemill, dem englischen Port. Wer mit diesen Hooks an dessen Code
 # arbeitet, liest sie dort ueberall, und Claude uebernimmt sie dann oft (29.11.2026: 20 von 52).
 MARKE = re.compile(r"<!--\s*(?:sprechen|speak)\s*:(.*?)-->", re.DOTALL | re.IGNORECASE)
-STIMME = "marketing"
+STIMME = "kollege"
 TEMPO = "1.1"
 LAUTER = "8"
 TIMEOUT = 30  # Sekunden; sprechen.sh kehrt nach dem Annehmen des Auftrags zurück

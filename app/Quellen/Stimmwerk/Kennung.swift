@@ -19,7 +19,7 @@ enum Kennung {
 
     /// Vorgaben des Stop-Hooks (STIMME, TEMPO, LAUTER in claude_sprechen.py); die Probe klingt
     /// wie eine Antwort
-    static let standardStimme = "marketing"
+    static let standardStimme = "kollege"
     static let probeTempo = "1.1"
     static let probeLauter = "8"
 

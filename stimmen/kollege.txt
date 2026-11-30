@@ -1,0 +1,1 @@
+Ich bin fertig, die Tests laufen durch. Zwei Dinge fehlen noch: der Hook für den Start und ein kurzer Blick auf die Release-Notizen. Der Fehler lag in der Konfiguration, nicht im Code. Soll ich den Commit vorbereiten?

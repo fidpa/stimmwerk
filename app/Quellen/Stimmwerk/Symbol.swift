@@ -1,7 +1,7 @@
 // Symbol.swift - Symbol der Menüleiste: vier Orgelpfeifen
 //
 // „Stimme“ ist an der Orgel ein Register, „Werk“ ein Teil der Orgel wie das Hauptwerk; vier
-// Pfeifen stehen für die vier Stimmen. Gezeichnet als Template-Bild (nur Schwarz und
+// Pfeifen stehen für die Stimmen. Gezeichnet als Template-Bild (nur Schwarz und
 // Transparenz), damit macOS es in hellem und dunklem Modus selbst einfärbt. 18 × 18 Punkte,
 // Koordinaten von oben nach unten. Zustände ohne Farbe: Umriss (Dienst aus oder Fehler),
 // gefüllt (bereit), Punkt links oben (lädt oder spricht), Schrägstrich (stumm).
