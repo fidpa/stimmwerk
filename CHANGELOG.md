@@ -6,6 +6,38 @@ dokumentiert.
 Das Format orientiert sich an [Keep a Changelog](https://keepachangelog.com/de/1.1.0/),
 und dieses Projekt folgt [Semantic Versioning](https://semver.org/lang/de/).
 
+## [0.25.0] - 2026-11-30: Gesprächsmodus unter Windows
+
+### Hinzugefügt
+
+- **Gesprächsmodus unter Windows im Fernbetrieb.** Das Hook-Skript läuft mit Python von
+  python.org in Git Bash; ein Mac oder ein Linux-Rechner mit NVIDIA-Karte rechnet über ssh, und
+  `ffplay` spielt. Einrichtung, Stoppwort, Stummschalter, `taste-stopp`, `/sprechen datei` und
+  `hier` in `SPRECHEN_GERAETE` (Leerlauf über GetLastInputInfo) gehen; „Nochmal“ nicht.
+  Einrichtung im Abschnitt „Unter Windows“ in `integrationen/claude-code/README.md`. Das ssh
+  von Windows (OpenSSH 9.5) bekommt Named Pipes statt anonymer Pipes, an denen es nicht endet.
+  Geprüft auf Windows 11 mit Python 3.12.10 und FFmpeg 9.0.2, gerechnet auf einem Mac mini M4
+  Pro, Ton über Remotedesktop.
+
+### Geändert
+
+- **Unter Windows ist `/sprechen` eine Kopie** statt eines Links, weil ein Symlink dort
+  Administratorrechte oder den Entwicklermodus braucht. `eintragen` erneuert eine ältere Kopie,
+  `austragen` entfernt sie, `pruefen` meldet sie.
+- **Hook-Einträge mit `python.exe`** und Windows-Pfaden mit `/` erkennt die Einrichtung als
+  eigene.
+- **`sprechen.sh --datei` ohne `.venv`** startet das Hook-Skript in Git Bash mit `py -3`, weil
+  `python3` dort meist nur der Platzhalter des Microsoft Store ist.
+- **`pruefen` liest die Antworten über ssh als UTF-8**, auch wo die Vorgabe des Systems eine
+  andere Kodierung ist.
+
+### Behoben
+
+- **Das Hook-Skript brach unter Windows schon beim Start ab** (`import fcntl`), obwohl das
+  README den Fernbetrieb für Windows nannte.
+- **`/sprechen datei` findet das Repo auch über eine Kopie des Commands:** `sprechen.md` nennt
+  als zweiten Weg den Pfad im Stop-Hook, weil `readlink -f` bei einer Kopie nur die Kopie liefert.
+
 ## [0.24.0] - 2026-11-30: Linux mit NVIDIA-Karte rechnet selbst
 
 ### Hinzugefügt
@@ -741,6 +773,7 @@ und dieses Projekt folgt [Semantic Versioning](https://semver.org/lang/de/).
 - **Test der Hörfassung** mit einem selbst erzeugten Test-PDF und erwarteter Ausgabe von
   `hoerfassung.py` und `pruefen.py`, als eigener Job in der CI
 
+[0.25.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.25.0
 [0.24.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.24.0
 [0.23.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.23.0
 [0.22.1]: https://github.com/fidpa/stimmwerk/releases/tag/v0.22.1

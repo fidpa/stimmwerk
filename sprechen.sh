@@ -40,7 +40,13 @@ if [[ ! -x "${PY}" ]]; then
     # SPRECHEN_ENTFERNT und legt die Datei hier ab (claude_sprechen.py datei). So bleibt der
     # Aufruf in sprechen.md auf jedem Gerät derselbe
     for arg in "$@"; do
-        [[ "${arg}" == "--datei" ]] && exec python3 "${ORDNER}/integrationen/claude-code/claude_sprechen.py" datei "$@"
+        [[ "${arg}" == "--datei" ]] || continue
+        # Unter Windows (Git Bash) ist python3 oft nur der Platzhalter des Microsoft Store; py ist
+        # der Starter, den Python von python.org mitbringt
+        if [[ "$(uname -s)" == MINGW* ]] && command -v py >/dev/null 2>&1; then
+            exec py -3 "${ORDNER}/integrationen/claude-code/claude_sprechen.py" datei "$@"
+        fi
+        exec python3 "${ORDNER}/integrationen/claude-code/claude_sprechen.py" datei "$@"
     done
     echo "FEHLER: Umgebung fehlt, zuerst ./einrichten.sh ausführen" >&2
     exit 1

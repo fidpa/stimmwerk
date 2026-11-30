@@ -2481,6 +2481,15 @@ class Einrichtung(unittest.TestCase):
         self.assertIsNone(claude_sprechen.mit_schutz(
             claude_sprechen.eintrag_zerlegen("Stop", 0, 0, claude_sprechen.mit_schutz(alt))))
 
+    def test_eintrag_von_windows_wird_erkannt(self):
+        # So schreibt eintragen unter Windows: python.exe und Pfade mit /
+        import claude_sprechen
+        py = "D:/Programme/Python312/python.exe"
+        skript = "D:/klone/stimmwerk/integrationen/claude-code/claude_sprechen.py"
+        e = claude_sprechen.eintrag_zerlegen(
+            "Stop", 0, 0, f"[ -x {py} ] && [ -f {skript} ] || exit 0; {py} {skript} stop")
+        self.assertEqual((e.python, e.skript, e.unterbefehl, e.einfach), (py, skript, "stop", True))
+
     def test_exec_form_wird_erkannt(self):
         self._schreiben({"hooks": {"Stop": [{"hooks": [
             {"type": "command", "command": sys.executable, "args": [str(SKRIPT), "stop"]}]}]}})

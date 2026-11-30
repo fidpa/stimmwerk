@@ -20,8 +20,8 @@ ausschreiben) stehen in `sprechen.md`.
 
 ## Voraussetzungen
 
-- Mac mit Apple Silicon oder Linux mit NVIDIA-Karte, wie für den Rest des Repos (ohne beides:
-  Fernbetrieb, unten)
+- Mac mit Apple Silicon oder Linux mit NVIDIA-Karte, wie für den Rest des Repos (ohne beides,
+  auch unter Windows: Fernbetrieb, unten)
 - `./einrichten.sh` einmal ausgeführt
 - Claude Code mit Hooks (Stop-Hooks bekommen den Antworttext im Feld `last_assistant_message`)
 
@@ -45,9 +45,9 @@ neu; Hugging Face setzt eine Datei nicht fort.
 ```
 
 Der Befehl zeigt, was er in `~/.claude/settings.json` eintragen und wohin er `sprechen.md`
-verlinken würde, und nennt einen Prüfwert. Ändern tut er nichts. Geschrieben wird erst mit
-`--anwenden <Prüfwert>` und denselben Optionen, und nur, wenn Datei und Link noch so sind wie beim
-Zeigen; Claude Code schreibt die Datei zwischendurch selbst. Vor dem Schreiben legt er eine
+verlinken würde (unter Windows kopieren, siehe „Unter Windows“), und nennt einen Prüfwert.
+Ändern tut er nichts. Geschrieben wird erst mit `--anwenden <Prüfwert>` und denselben Optionen,
+und nur, wenn Datei und Link noch so sind wie beim Zeigen; Claude Code schreibt die Datei zwischendurch selbst. Vor dem Schreiben legt er eine
 Sicherung `settings.json.stimmwerk-<Datum>-<Uhrzeit>` daneben (Rechte 600, die letzten fünf
 bleiben). Ist `settings.json` ein Symlink, etwa aus einem Repo mit Dotfiles, schreibt er dessen
 Ziel, und der Link bleibt. Laufende Sitzungen übernehmen geänderte Hooks meist sofort
@@ -340,8 +340,8 @@ Einrichtung dauert dort über eine Minute, weil MLX seine Kernel einmal überset
    Befehl aus `SPRECHEN_PLAYER`, der 16-Bit-PCM mit 24 kHz mono von stdin spielt. `ffplay`
    braucht FFmpeg 5.1 oder neuer (Option `-ch_layout`) und verwirft unter macOS die ersten
    Sekunden eines Stroms, der erst nach und nach ankommt; deshalb dort zuerst `ffmpeg`. Geprüft
-   sind `paplay` unter Linux und `ffmpeg` 9.1 unter macOS; `pw-play` und `aplay` sind
-   ungeprüft (Stand 27.11.2026). Fehlen auf einem Mac `ffmpeg` und `ffplay`, spielt das
+   sind `paplay` unter Linux, `ffmpeg` 9.1 unter macOS und `ffplay` 9.0.2 unter Windows;
+   `pw-play` und `aplay` sind ungeprüft (Stand 30.11.2026). Fehlen auf einem Mac `ffmpeg` und `ffplay`, spielt das
    Python des Kerns über sounddevice, im Klon aus `.venv`; geprüft am 29.11.2026 direkt auf
    dem Mac. Auf einem Gerät aus `SPRECHEN_GERAETE` nimmt der Player das Python der Mac-App,
    wenn sie dort unter `/Applications` liegt; dieser Weg über ssh ist ungeprüft.
@@ -374,6 +374,56 @@ klingt, was der Dienst auf dem Mac selbst abspielt, und, mit Gerätewahl, den Pl
 Eingabe baut nie eine auf. Fehler der Wiedergabe stehen in `wiedergabe.log` im selben Ordner, jede Zeile mit Datum und Uhrzeit, dazu Auftrag, Beginn und Ende jeder Wiedergabe. Der Mac
 muss wach und erreichbar sein; ist er es nicht, bleibt es still, und die Sitzung läuft weiter.
 
+### Unter Windows
+
+Windows rechnet nicht selbst, spielt aber im Fernbetrieb wie oben: Ein Mac mit Apple Silicon oder
+ein Linux-Rechner mit NVIDIA-Karte rechnet, `ffplay` spielt hier. Die Hook-Einträge sind dieselben
+Shell-Befehle wie auf Mac und Linux und brauchen Git Bash.
+
+1. Python, FFmpeg und Git installieren (Git bringt Git Bash mit, das Claude Code unter Windows
+   ohnehin braucht):
+
+   ```
+   winget install Python.Python.3.12 Gyan.FFmpeg Git.Git
+   ```
+
+   Danach ein neues Terminal öffnen. Das Skript mit `py -3` starten, nicht mit `python`: Ohne
+   weitere Einstellung ist `python` unter Windows nur ein Platzhalter, der den Microsoft Store
+   öffnet.
+2. Dieses Repo klonen. Für den Rechner einen ssh-Schlüssel und einen Eintrag in
+   `%USERPROFILE%\.ssh\config` anlegen; `ssh <RECHNER> true` muss ohne Rückfrage durchlaufen.
+3. In Git Bash im Repo-Ordner einstellen, eintragen und prüfen. Den Pfad dort in einfache
+   Anführungszeichen setzen, sonst macht Git Bash aus `~` den Ordner hier:
+
+   ```bash
+   py -3 integrationen/claude-code/claude_sprechen.py einstellen SPRECHEN_ENTFERNT=<RECHNER>
+   py -3 integrationen/claude-code/claude_sprechen.py einstellen SPRECHEN_ENTFERNT_REPO='~/<REPO DORT>'
+   py -3 integrationen/claude-code/claude_sprechen.py eintragen    # zeigt den Plan und den Prüfwert
+   py -3 integrationen/claude-code/claude_sprechen.py eintragen --anwenden <PRUEFWERT>
+   py -3 integrationen/claude-code/claude_sprechen.py pruefen
+   ```
+
+Was unter Windows anders ist:
+
+- **`/sprechen` ist eine Kopie**, kein Link: Einen Symlink darf unter Windows nur ein Administrator
+  oder der Entwicklermodus anlegen. Nach einem Update des Repos `eintragen` noch einmal ausführen;
+  `pruefen` meldet eine ältere Kopie.
+- **Kein „Nochmal“.** `taste-stopp` und `taste-stumm` wirken, Stoppwort und Stummschalter ebenso.
+- **Windows ist kein Gerät für andere.** In `SPRECHEN_GERAETE` darf `hier` stehen (die Leerlaufzeit
+  kommt aus Windows selbst), ein Mac oder Linux-Rechner kann aber nicht über ssh hier abspielen.
+- **`/sprechen datei`** holt den Ton über ssh und legt die Datei unter
+  `%USERPROFILE%\.cache\stimmwerk\dateien\` ab.
+- Einstellungen und Zustand liegen wie unter Linux unter `%USERPROFILE%\.config\stimmwerk\` und
+  `%USERPROFILE%\.cache\stimmwerk\`.
+
+Geprüft am 30.11.2026 auf Windows 11 (Build 26300) mit Python 3.12.10, FFmpeg 9.0.2 aus winget
+und dem ssh von Windows (OpenSSH 9.5p2), gerechnet auf einem Mac mini M4 Pro: Einrichtung,
+`pruefen`, `/sprechen datei`, das Stoppwort für die eigene und eine fremde Sitzung, `taste-stopp`,
+`/sprechen stumm` und `laut`, die Gerätewahl mit `hier` und mit einem Mac als Gerät, jeweils über
+Git Bash aufgerufen. Claude Code 2.1.322 startet die Hooks dort mit
+`C:\Program Files\Git\bin\bash.exe`. In einer echten Sitzung mit `/sprechen` klang die Antwort,
+über Remotedesktop mit dem Ton auf dem Mac; ein lokaler Lautsprecher ist ungeprüft.
+
 ## Ton auf dem Gerät, an dem du gerade arbeitest
 
 Läuft Claude Code auf einem Server oder einem anderen Mac und du arbeitest von einem Notebook
@@ -386,7 +436,8 @@ das Gerät, auf dem Claude Code läuft:
 ```
 
 Vor jeder Antwort fragt der Hook die Geräte parallel, wie lange die letzte Eingabe an Tastatur
-oder Maus zurückliegt (macOS: `ioreg`, Linux mit GNOME: Mutter IdleMonitor über D-Bus), und
+oder Maus zurückliegt (macOS: `ioreg`, Linux mit GNOME: Mutter IdleMonitor über D-Bus, Windows
+nur für `hier`: GetLastInputInfo), und
 spielt auf dem zuletzt benutzten. Sind alle länger als `SPRECHEN_LEERLAUF` Sekunden unbenutzt
 (Standard 1800), bleibt die Antwort stumm: Dann wird woanders gearbeitet, etwa am Handy, und
 kein Rechner soll in einen leeren Raum sprechen. Ein schlafendes Gerät antwortet nicht und
@@ -517,6 +568,7 @@ unter `env`, darüber die vor dem Befehl des Stop-Hooks. Je Zeile meldet er:
 | Bereich | Inhalt |
 |---|---|
 | `Hooks` | welche Ereignisse dieses Skript aufrufen, Stop und UserPromptSubmit sind Pflicht; dazu Variablen, die zwischen den Hooks abweichen (siehe unten), Hooks, deren Python oder Skript es nicht gibt, mehrere eingetragene Installationen, doppelte Einträge und Hooks von voicemill daneben (dann spräche jede Antwort doppelt) |
+| `Command` | nur unter Windows und nur als Fehler: `/sprechen` ist eine ältere Kopie, `eintragen` erneuert sie |
 | `Variable` | die Einstellungen, mit denen der Stop-Hook läuft |
 | `Version` | Stand dieses Klons (`git describe`), in der Mac-App aus der Datei `VERSION` |
 | `Rechnen` | mit `SPRECHEN_ENTFERNT`: ob ssh antwortet, Stand des Klons dort und Zustand des Dienstes; sonst der Dienst hier. `aus` ist kein Fehler, der erste Auftrag startet ihn |
