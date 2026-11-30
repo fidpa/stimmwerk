@@ -2,8 +2,9 @@
 //
 // Die App hat keine eigene Logik für Hooks, Einstellungen oder Modelle; sie ruft die Befehle des
 // Kerns mit --json auf (Plan, Abschnitt 1). Kern ist der im Bundle oder ein Klon: Zeigen die
-// Hooks in settings.json auf einen Klon, ruft die App für Probe, Stumm und Nochmal diesen auf,
-// damit nur ein Dienst mit einem Stand spricht (pruefen --json, Feld hooks_kern).
+// Hooks in settings.json auf einen Klon, ruft die App für Probe, Stumm, Stopp, Nochmal, Stimme
+// und Tempo diesen auf, damit nur ein Dienst mit einem Stand spricht (pruefen --json, Feld
+// hooks_kern).
 import Foundation
 
 struct Kern: Equatable {

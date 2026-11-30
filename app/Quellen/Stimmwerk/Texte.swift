@@ -19,6 +19,16 @@ enum Texte {
     static let stopp = "Stopp"
     static let nochmal = "Nochmal"
     static let stimme = "Stimme"
+    static let tempo = "Tempo"
+    /// Eintrag im Menü Tempo: Dezimalkomma, zwei Stellen
+    static func tempoEintrag(_ wert: Double, standard: Bool) -> String {
+        let zahl = String(format: "%.2f", wert).replacingOccurrences(of: ".", with: ",")
+        return standard ? "\(zahl) (Standard)" : zahl
+    }
+    static func tempoVonHand(_ text: String) -> String { "\(text) (von Hand eingestellt)" }
+    static func tempoUngueltig(_ text: String) -> String {
+        "\(text.isEmpty ? "leer" : text) (ungültig, siehe Prüfen)"
+    }
     static let probeSprechen = "Probe sprechen"
     static let probeSatz = "So klingt Stimmwerk, wenn Claude antwortet."
     static let gespraechsmodus = "Gesprächsmodus"
@@ -36,8 +46,14 @@ enum Texte {
     static let ok = "OK"
     static let abbrechen = "Abbrechen"
     static let ueberstimmt = "Gespeichert, gilt aber noch nicht"
-    static func ueberstimmtText(_ quellen: [String]) -> String {
-        "Die Stimme steht in der Einstellungsdatei. Vorrang hat \(quellen.joined(separator: ", "))."
+    static let dieStimme = "Die Stimme"
+    static let dasTempo = "Das Tempo"
+    static func ueberstimmtText(_ was: String, _ quellen: [String]) -> String {
+        "\(was) steht in der Einstellungsdatei. Vorrang hat \(quellen.joined(separator: ", "))."
+    }
+    static func ueberstimmtEntferntText(_ was: String, _ quellen: [String]) -> String {
+        "\(was) steht nicht mehr in der Einstellungsdatei. Vorrang hat "
+            + "\(quellen.joined(separator: ", "))."
     }
     static let pruefenTitel = "Prüfung des Gesprächsmodus"
     static let pruefenAllesDa = "Alles da."
@@ -104,8 +120,8 @@ enum Texte {
         + "Stimmwerk, etwa einen Klon des Repos. Beide zugleich sprächen jede Antwort doppelt."
     static let behalten = "Behalten"
     static let umstellen = "Auf die App umstellen"
-    static let behaltenText = "Die App benutzt die eingetragene Installation für Probe, Stumm "
-        + "und Nochmal."
+    static let behaltenText = "Die App benutzt die eingetragene Installation für Probe, Stumm, "
+        + "Stopp, Nochmal, Stimme und Tempo."
     static let eingetragen = "Eingetragen."
 
     static let fertigImmerAn = "Öffne Claude Code und stelle eine Frage. Die erste Antwort "

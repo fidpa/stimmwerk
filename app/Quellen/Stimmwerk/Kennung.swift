@@ -18,10 +18,17 @@ enum Kennung {
     static let stimmenOrdner = "stimmen"
 
     /// Vorgaben des Stop-Hooks (STIMME, TEMPO, LAUTER in claude_sprechen.py); die Probe klingt
-    /// wie eine Antwort
+    /// wie eine Antwort. probeTempo gilt für die Probe der Einrichtung, für die Probe im Menü,
+    /// solange kein gültiges Tempo gelesen ist, und markiert im Menü Tempo den Standard
     static let standardStimme = "kollege"
     static let probeTempo = "1.1"
     static let probeLauter = "8"
+
+    /// Auswahl im Menü Tempo; der Kern nimmt 0.5 bis 2.0 (TEMPO_BEREICH). Geschrieben, wie
+    /// einstellen sie in die Einstellungsdatei schreibt
+    static let tempoWerte = ["0.85", "0.9", "0.95", "1.0", "1.05", "1.1", "1.15", "1.2", "1.25"]
+    /// Bereich der Zeile, mit der pruefen --json ein ungültiges Tempo meldet
+    static let tempoBereich = "Tempo"
 
     private static let home = FileManager.default.homeDirectoryForCurrentUser
     /// Ordner von Socket und Zustandsdatei (DEFAULT_SOCKET in sprechdienst.py)

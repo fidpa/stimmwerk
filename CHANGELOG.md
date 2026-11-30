@@ -6,6 +6,42 @@ dokumentiert.
 Das Format orientiert sich an [Keep a Changelog](https://keepachangelog.com/de/1.1.0/),
 und dieses Projekt folgt [Semantic Versioning](https://semver.org/lang/de/).
 
+## [0.28.0] - 2026-11-30: Sprechtempo im Menü der Mac-App
+
+### Hinzugefügt
+
+- **Menü „Tempo“ in der Mac-App.** Neun Werte von 0,85 bis 1,25 in Schritten von 0,05, der
+  geltende mit Häkchen. Die Wahl schreibt `SPRECHEN_TEMPO` in die Einstellungsdatei, wie
+  `einstellen` im Terminal; „1,10 (Standard)“ entfernt die Zeile, damit das Gerät einer
+  späteren Änderung des Standards folgt. Ein von Hand gesetzter Wert außerhalb der Liste steht
+  als eigener Eintrag darunter, ein ungültiger ohne Häkchen mit Verweis auf „Prüfen“.
+- **Feld `gilt` in `einstellen --json`:** der Wert, mit dem der Stop-Hook nach dem Schreiben
+  läuft (Einstellungsdatei, darüber `env` aus `settings.json`, darüber das Präfix vor dem
+  Stop-Hook), `null`, wenn keines ihn setzt.
+
+### Geändert
+
+- **Die Probe im Menü spricht im eingestellten Tempo** und spielt nach der Wahl eines Tempos
+  einmal, damit man es gleich hört. Bisher sprach sie immer mit 1,1. Die Hörprobe der
+  Einrichtung bleibt bei 1,1.
+- **Das Häkchen bei Stimme und Tempo folgt dem Wert, der gilt.** Überstimmt `env` oder das
+  Präfix vor dem Stop-Hook die Wahl, bleibt es auf dem geltenden Wert, und die Meldung nennt die
+  Quelle. Bisher sprang das Häkchen bei der Stimme auf die gewählte, auch wenn sie nicht galt.
+  Steht der Wert nur vor einem anderen Hook, meldet die App kein Überstimmen mehr.
+
+### Behoben
+
+- **Ein ungültiges Tempo ließ jede Antwort still scheitern.** `SPRECHEN_TEMPO=1,0` mit Komma
+  nahm `einstellen` an, und eine leere Zeile `SPRECHEN_TEMPO=` in der Datei wirkte ebenso: Der
+  Sprechdienst lehnte danach jeden Auftrag ab. `einstellen` lehnt jetzt jeden Wert außerhalb von
+  0.5 bis 2.0 ab, und `pruefen` meldet ein ungültiges Tempo als Fehler im Bereich `Tempo`.
+
+### Gemessen
+
+- **Tempo ohne ffmpeg an den Rändern der Auswahl:** Bei 0,85 und 1,25 klang das Tempo aus WSOLA
+  (der Weg der App ohne Homebrew) im Hörvergleich mit ffmpeg atempo gut, je dieselbe Antwort
+  der Stimme `kollegin` mit angeglichener Lautheit. Bisher war es nur bei 1,1 angehört.
+
 ## [0.27.0] - 2026-11-30: Atem-Absenkung ohne PyTorch, auch in der Mac-App
 
 ### Geändert
@@ -843,6 +879,7 @@ und dieses Projekt folgt [Semantic Versioning](https://semver.org/lang/de/).
 - **Test der Hörfassung** mit einem selbst erzeugten Test-PDF und erwarteter Ausgabe von
   `hoerfassung.py` und `pruefen.py`, als eigener Job in der CI
 
+[0.28.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.28.0
 [0.27.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.27.0
 [0.26.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.26.0
 [0.25.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.25.0

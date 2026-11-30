@@ -53,7 +53,8 @@ steht in README.md daneben; hier nur das Nötigste zum Lesen des Codes:
   dieses Skript, bleibt unberührt und ist ein Konflikt. Vor dem Schreiben entsteht eine
   Sicherung; ein Symlink settings.json bleibt ein Symlink.
 - einstellen schreibt eine Zeile in die Einstellungsdatei und meldet, wenn settings.json den
-  Wert überstimmt.
+  Wert überstimmt, mit --json auch den Wert, der für den Stop-Hook gilt (gilt). Eine Stimme,
+  die es nicht gibt, und ein Tempo außerhalb von TEMPO_BEREICH lehnt es ab.
 - Der SessionStart- und der Prompt-Hook starten im Modus an oder datei den Dienst vor
   (sprechen.sh --vorstart), wenn er hier läuft und noch nicht gestartet ist: Das Modell lädt,
   während Claude schreibt.
@@ -75,7 +76,8 @@ der Datei (konfig_anwenden):
                      ("stimmwerk=dozent notizen=erzaehler"); Projekt ist der Ordnername wie bei
                      der Ansage, ohne Paar gilt SPRECHEN_STIMME (projekt_stimme)
     SPRECHEN_ANSAGE  0: kein „Aus <Projekt>.“ beim Wechsel der Sitzung (Standard: Ansage an)
-    SPRECHEN_TEMPO   Sprechtempo 0.5 bis 2.0 (Standard: 1.1)
+    SPRECHEN_TEMPO   Sprechtempo 0.5 bis 2.0 (Standard: 1.1); das Menü der App bietet eine
+                     Auswahl daraus an (Kennung.tempoWerte)
     SPRECHEN_LAUTER  Anhebung in dB, 0 bis 15 (Standard: 8). Die Stimmen liegen bei rund
                      -21 LUFS; 8 dB mit Limiter bringen sie auf rund -14 LUFS, so laut wie
                      Musik bei Streamingdiensten, damit sie daneben hörbar bleiben.
@@ -195,6 +197,8 @@ LOG_ZEIT = "%Y-%m-%d %H:%M:%S"
 MARKE = re.compile(r"<!--\s*(?:sprechen|speak)\s*:(.*?)-->", re.DOTALL | re.IGNORECASE)
 STIMME = "kollege"
 TEMPO = "1.1"
+# Wie sprechdienst.py; ein Test hält beide gleich. Außerhalb lehnt der Dienst jeden Auftrag ab
+TEMPO_BEREICH = (0.5, 2.0)
 LAUTER = "8"
 TIMEOUT = 30  # Sekunden; sprechen.sh kehrt nach dem Annehmen des Auftrags zurück
 # Fernbetrieb: Der Prompt-Hook hat 10 s; ssh darf ihn nicht aufbrauchen, wenn der Mac schläft
@@ -1835,6 +1839,24 @@ def hooks_lesen(daten: dict) -> tuple[dict[str, str], dict[str, list[str]],
     return umgebung, eingetragen, praefixe
 
 
+def geltender_wert(name: str, datei: dict[str, str], umgebung: dict[str, str],
+                   praefixe: dict[str, dict[str, str]]) -> str | None:
+    """Wert, mit dem der Stop-Hook läuft: die Einstellungsdatei, darüber env aus settings.json,
+    darüber das Präfix vor dem Stop-Hook; None, wenn keines ihn setzt. Dieselbe Reihenfolge wie
+    in pruefen, ein Test hält beide gleich. Die Umgebung des Terminals kennt nur Claude Code."""
+    return {**datei, **umgebung, **praefixe.get("Stop", {})}.get(name)
+
+
+def tempo_gueltig(wert: str) -> bool:
+    """Ob der Sprechdienst das Tempo annimmt: eine Zahl in TEMPO_BEREICH. nan und inf fallen
+    durch den Vergleich."""
+    try:
+        zahl = float(wert)
+    except ValueError:
+        return False
+    return TEMPO_BEREICH[0] <= zahl <= TEMPO_BEREICH[1]
+
+
 def _abweichungen(umgebung: dict[str, str], praefixe: dict[str, dict[str, str]],
                   datei: dict[str, str] | None = None) -> list[tuple[str, bool]]:
     """Variablen, die zwischen den Hooks abweichen, die sie nutzen, als Text und ob das ein
@@ -1988,6 +2010,11 @@ def pruefen(als_json: bool = False) -> int:
     if aus:
         melden("Variable", "SPRECHEN_AUS=1: alle Hooks tun nichts, gedacht für Dienste ohne Nutzer",
                hinweis=True)
+    # Eigener Bereich: Die Mac-App liest das Tempo aus den Zeilen unter Variable
+    tempo = os.environ.get("SPRECHEN_TEMPO")
+    if tempo is not None and not tempo_gueltig(tempo):
+        melden("Tempo", f"SPRECHEN_TEMPO={tempo!r} ist keine Zahl von {TEMPO_BEREICH[0]} bis "
+               f"{TEMPO_BEREICH[1]}, jede Antwort scheitert", True)
     paare, falsch = stimmen_paare(os.environ.get("SPRECHEN_STIMMEN", ""))
     vorhanden = vorhandene_stimmen()
     for teil in falsch:
@@ -2682,8 +2709,10 @@ def einrichten(befehl: str, argumente: list[str]) -> int:
 
 def einstellen(argumente: list[str]) -> int:
     """Eine Zeile NAME=WERT in der Einstellungsdatei setzen, ohne WERT entfernen; andere Zeilen
-    und Kommentare bleiben. Meldet, wenn settings.json den Wert überstimmt. Exit 0 geschrieben,
-    1 Fehler, 2 falscher Aufruf."""
+    und Kommentare bleiben. Meldet, wenn settings.json den Wert überstimmt, und unter gilt den
+    Wert, mit dem der Stop-Hook danach läuft (None: nicht gesetzt); danach setzt die Mac-App ihr
+    Häkchen. Eine Stimme, die es nicht gibt, und ein ungültiges Tempo lehnt es ab. Exit 0
+    geschrieben, 1 Fehler, 2 falscher Aufruf."""
     parser = argparse.ArgumentParser(prog="claude_sprechen.py einstellen")
     parser.add_argument("zuweisung", metavar="NAME=WERT")
     parser.add_argument("--json", action="store_true", help="Ergebnis als JSON")
@@ -2714,6 +2743,9 @@ def einstellen(argumente: list[str]) -> int:
     if name == "SPRECHEN_STIMME" and wert and vorhandene_stimmen() \
             and wert not in vorhandene_stimmen():
         return ende(1, f"Stimme {wert} gibt es nicht ({', '.join(sorted(vorhandene_stimmen()))})")
+    if name == "SPRECHEN_TEMPO" and wert and not tempo_gueltig(wert):
+        return ende(1, f"Tempo {wert} ist keine Zahl von {TEMPO_BEREICH[0]} bis "
+                       f"{TEMPO_BEREICH[1]}")
     try:
         alt = pfad.read_text(encoding="utf-8-sig") if pfad.is_file() else ""
     except (OSError, UnicodeDecodeError) as e:
@@ -2739,6 +2771,8 @@ def einstellen(argumente: list[str]) -> int:
     ueberstimmt = (["env in settings.json"] if name in umgebung else []) + \
         [f"das Präfix vor dem {e}-Hook" for e, p in praefixe.items() if name in p]
     ergebnis["ueberstimmt"] = ueberstimmt
+    # Die Datei frisch gelesen, wie der nächste Hook sie liest
+    ergebnis["gilt"] = geltender_wert(name, konfig_lesen(pfad)[0], umgebung, praefixe)
     return ende(0)
 
 

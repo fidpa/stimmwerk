@@ -53,13 +53,31 @@ Schritt der Einrichtung ruft einen Befehl des Kerns auf und liest dessen JSON:
 | Einrichtung, Hörprobe; Menü „Probe sprechen“, „Dienst beenden“ | `sprechen.sh` |
 | Einrichtung, Gesprächsmodus; Menü „Entfernen …“ | `claude_sprechen.py eintragen`, `austragen`, je mit `--json` |
 | Menü „Stimme“ | `claude_sprechen.py einstellen SPRECHEN_STIMME=… --json` |
+| Menü „Tempo“ | `claude_sprechen.py einstellen SPRECHEN_TEMPO=… --json` |
 | Menü „Stumm“, „Stopp“, „Nochmal“ | `claude_sprechen.py taste-stumm`, `taste-stopp`, `nochmal` |
-| Menü „Prüfen“, Wahl des Kerns beim Start | `claude_sprechen.py pruefen --json` |
+| Menü „Prüfen“; beim Start Wahl des Kerns, Stimme und Tempo | `claude_sprechen.py pruefen --json` |
 
 **Welcher Kern spricht:** Zeigen die Hooks auf einen Klon (`hooks_kern` aus `pruefen --json`),
-ruft die App für Probe, Stumm, Stopp, Nochmal und Stimme diesen auf, sonst den Kern im Bundle.
-Einrichten und Entfernen betreffen immer die Einträge der App. Den Kern startet sie mit einem
-`PATH` ohne Homebrew (`/usr/bin:/bin:/usr/sbin:/sbin`) und nur den Variablen, die er braucht.
+ruft die App für Probe, Stumm, Stopp, Nochmal, Stimme und Tempo diesen auf, sonst den Kern im
+Bundle. Einrichten und Entfernen betreffen immer die Einträge der App. Den Kern startet sie mit
+einem `PATH` ohne Homebrew (`/usr/bin:/bin:/usr/sbin:/sbin`) und nur den Variablen, die er braucht.
+
+**Stimme und Tempo:** Die App liest beide beim Start aus den Zeilen von `pruefen --json`
+(Bereich `Variable`). Das Häkchen steht auf dem Wert, mit dem der Stop-Hook läuft; nach einer Wahl
+übernimmt sie ihn aus `gilt` von `einstellen --json`. Überstimmt `env` oder ein Präfix in
+`settings.json` die Wahl, bleibt das Häkchen, und eine Meldung nennt die Quelle.
+
+Das Menü „Tempo“ bietet neun Werte von 0,85 bis 1,25 (`Kennung.tempoWerte`). „1,10 (Standard)“
+entfernt die Zeile aus der Einstellungsdatei. Ein anderer Wert steht als eigener Eintrag
+darunter, ein ungültiger ohne Häkchen mit Verweis auf „Prüfen“. Die Probe im Menü spricht mit
+Stimme und Tempo, die gelten, und spielt nach der Wahl eines Tempos einmal. Die Hörprobe der
+Einrichtung spricht mit 1,1.
+
+Grenzen: Was im Terminal per `einstellen` geändert wird, zeigt das Menü erst nach einem Neustart
+der App. Die App liest die Einstellungsdatei unter ihrem eigenen `XDG_CONFIG_HOME`, und
+`SPRECHEN_TEMPO` oder `SPRECHEN_STIMME` in der Umgebung des Terminals, aus dem Claude Code startet,
+sieht sie nicht. Im Fernbetrieb gilt das Tempo des Geräts, auf dem die Sitzung läuft, nicht das
+des Macs mit der App.
 
 **Zustand am Symbol:** Der Dienst schreibt bei jedem Wechsel `sprechdienst.zustand` neben seinen
 Socket (Docstring von `werkzeuge/sprechdienst.py`); die App beobachtet diesen Ordner und

@@ -104,6 +104,31 @@ class Vorgaben(unittest.TestCase):
         self.assertEqual((werte.get("standardStimme"), werte.get("probeTempo"),
                           werte.get("probeLauter")), (STIMME, TEMPO, LAUTER))
 
+    def test_tempo_werte_der_app(self):
+        # Das Menü Tempo der App: neun Werte im Abstand 0,05, jeder gültig, der Standard
+        # darunter (sonst fehlte der Eintrag „(Standard)“), und TEMPO_BEREICH wie im Dienst
+        import re
+        from decimal import Decimal
+        from itertools import pairwise
+
+        from claude_sprechen import TEMPO, TEMPO_BEREICH, tempo_gueltig
+        repo = SKRIPT.parent.parent.parent
+        kennung = (repo / "app" / "Quellen" / "Stimmwerk" / "Kennung.swift").read_text(
+            encoding="utf-8")
+        liste = re.search(r"static let tempoWerte = \[([^\]]*)\]", kennung)
+        self.assertIsNotNone(liste)
+        werte = re.findall(r'"([^"]*)"', liste.group(1))
+        self.assertEqual(len(werte), 9, werte)
+        self.assertTrue(all(tempo_gueltig(w) for w in werte), werte)
+        abstaende = {Decimal(b) - Decimal(a) for a, b in pairwise(werte)}
+        self.assertEqual(abstaende, {Decimal("0.05")}, werte)
+        self.assertIn(TEMPO, werte)
+        dienst = (repo / "werkzeuge" / "sprechdienst.py").read_text(encoding="utf-8")
+        grenzen = re.findall(r"if not (\S+) <= (?:args\.)?tempo <= (\S+):", dienst)
+        self.assertEqual(len(grenzen), 2, grenzen)
+        for unten, oben in grenzen:
+            self.assertEqual((float(unten), float(oben)), TEMPO_BEREICH)
+
     def test_jede_stimme_vollstaendig_und_dokumentiert(self):
         # Jede Stimme braucht Aufnahme und Text, mono 24 kHz, 10 bis 20 Sekunden (README,
         # „Eigene Stimme“), und steht mit Beschreibung im README, in der Liste der Lizenzen und
@@ -2105,6 +2130,61 @@ class Pruefen(unittest.TestCase):
         self.assertNotIn("schlaeft", aus)
         self.assertNotIn("terminal", aus)
 
+    def _pruefen_json(self) -> tuple[int, dict]:
+        lauf = subprocess.run([sys.executable, str(SKRIPT), "pruefen", "--json"],
+                              stdin=subprocess.DEVNULL, text=True, capture_output=True,
+                              env=self.env, timeout=30)
+        return lauf.returncode, json.loads(lauf.stdout.splitlines()[-1])
+
+    def test_ungueltiges_tempo(self):
+        # Die Mac-App liest das Tempo aus der Zeile unter Variable; die Fehlerzeile steht in
+        # einem eigenen Bereich, sonst läse die App sie als Tempo
+        self._standard()
+        datei = self.tmp / ".config" / "stimmwerk" / "sprechen.conf"
+        datei.parent.mkdir(parents=True)
+        for wert, gueltig in (("1,0", False), ("''", False), ("1.0", True), ("2.0", True)):
+            with self.subTest(wert=wert):
+                datei.write_text(f"SPRECHEN_TEMPO={wert}\n", encoding="utf-8")
+                rc, ergebnis = self._pruefen_json()
+                zeilen = ergebnis["zeilen"]
+                variable = [z for z in zeilen if z["bereich"] == "Variable"
+                            and z["text"].startswith("SPRECHEN_TEMPO=")]
+                self.assertEqual(len(variable), 1, zeilen)
+                self.assertEqual(variable[0]["stufe"], "ok")
+                fehler = [z for z in zeilen if z["bereich"] == "Tempo"]
+                self.assertEqual(len(fehler), 0 if gueltig else 1, zeilen)
+                self.assertEqual(rc, 0 if gueltig else 1, zeilen)
+                if not gueltig:
+                    self.assertEqual(fehler[0]["stufe"], "fehler")
+
+    def test_geltender_wert_wie_pruefen(self):
+        # einstellen --json meldet unter gilt denselben Wert, den pruefen als Variable zeigt
+        import claude_sprechen
+        skript = "python3 $HOME/hg/integrationen/claude-code/claude_sprechen.py"
+        settings = {
+            "env": {"SPRECHEN_TEMPO": "1.15", "SPRECHEN_LAUTER": "5"},
+            "hooks": {"Stop": self._hook(f"SPRECHEN_ENTFERNT=mac SPRECHEN_TEMPO=1.2 {skript} stop"),
+                      "UserPromptSubmit": self._hook(f"SPRECHEN_ENTFERNT=mac {skript} prompt"),
+                      "Notification": self._hook(f"SPRECHEN_STIMME=dozent {skript} notification")}}
+        (self.tmp / ".claude").mkdir(exist_ok=True)
+        (self.tmp / ".claude" / "settings.json").write_text(json.dumps(settings),
+                                                            encoding="utf-8")
+        datei = self.tmp / ".config" / "stimmwerk" / "sprechen.conf"
+        datei.parent.mkdir(parents=True)
+        datei.write_text("SPRECHEN_TEMPO=1.05\nSPRECHEN_LAUTER=7\nSPRECHEN_STIMME=andacht\n",
+                         encoding="utf-8")
+        _, ergebnis = self._pruefen_json()
+        gezeigt = dict(z["text"].split("=", 1) for z in ergebnis["zeilen"]
+                       if z["bereich"] == "Variable")
+        umgebung, _, praefixe = claude_sprechen.hooks_lesen(settings)
+        werte, _ = claude_sprechen.konfig_lesen(datei)
+        for name in ("SPRECHEN_TEMPO", "SPRECHEN_LAUTER", "SPRECHEN_STIMME", "SPRECHEN_ANSAGE"):
+            with self.subTest(name=name):
+                self.assertEqual(claude_sprechen.geltender_wert(name, werte, umgebung, praefixe),
+                                 gezeigt.get(name))
+        self.assertEqual(gezeigt["SPRECHEN_TEMPO"], "1.2")
+        self.assertEqual(gezeigt["SPRECHEN_STIMME"], "andacht")  # Präfix nur vor Notification
+
     def test_hooks_lesen(self):
         import claude_sprechen
         umgebung, eingetragen, praefixe = claude_sprechen.hooks_lesen({
@@ -2222,7 +2302,10 @@ class Einrichtung(unittest.TestCase):
         self.config = self.tmp / "claude"
         self.config.mkdir()
         self.settings = self.config / "settings.json"
-        self.env = {**os.environ, "CLAUDE_CONFIG_DIR": str(self.config), "HOME": str(self.tmp),
+        # Ohne SPRECHEN_* aus der Umgebung des Entwicklers: Sie gälte vor der Einstellungsdatei,
+        # und eine Gerätewahl oder ein Fernbetrieb ließe pruefen echte Geräte fragen
+        eigene = {k: v for k, v in os.environ.items() if not k.startswith("SPRECHEN_")}
+        self.env = {**eigene, "CLAUDE_CONFIG_DIR": str(self.config), "HOME": str(self.tmp),
                     "XDG_CONFIG_HOME": str(self.tmp / "xdg")}
 
     def _lauf(self, *argumente: str) -> subprocess.CompletedProcess:
@@ -2369,6 +2452,44 @@ class Einrichtung(unittest.TestCase):
         self.assertEqual(self._lauf("einstellen", "GIBT_ES_NICHT=1").returncode, 2)
         self.assertEqual(self._lauf("einstellen", "SPRECHEN_STIMME=niemand").returncode, 1)
         self.assertEqual(self._lauf("einstellen").returncode, 2)
+
+    def test_einstellen_prueft_das_tempo(self):
+        # Ein Tempo, das der Dienst ablehnt, ließe jede Antwort scheitern
+        conf = self.tmp / "xdg" / "stimmwerk" / "sprechen.conf"
+        for wert in ("0.5", "0.85", "1.0", "2.0"):
+            with self.subTest(wert=wert):
+                rc, ergebnis = self._json("einstellen", f"SPRECHEN_TEMPO={wert}")
+                self.assertEqual(rc, 0, ergebnis)
+                self.assertEqual(conf.read_text(encoding="utf-8"), f"SPRECHEN_TEMPO={wert}\n")
+        for wert in ("1,0", "abc", "0.49", "2.01", "nan", "inf"):
+            with self.subTest(wert=wert):
+                rc, ergebnis = self._json("einstellen", f"SPRECHEN_TEMPO={wert}")
+                self.assertEqual(rc, 1, ergebnis)
+                self.assertIn("keine Zahl", ergebnis["fehler"])
+                self.assertEqual(conf.read_text(encoding="utf-8"), "SPRECHEN_TEMPO=2.0\n")
+
+    def test_einstellen_meldet_was_gilt(self):
+        # Danach setzt die Mac-App ihr Häkchen: Datei, darüber env, darüber das Präfix vor Stop
+        rc, ergebnis = self._json("einstellen", "SPRECHEN_TEMPO=1.2")
+        self.assertEqual((rc, ergebnis["gilt"], ergebnis["ueberstimmt"]), (0, "1.2", []))
+        self._schreiben({"env": {"SPRECHEN_TEMPO": "1.0"}})
+        rc, ergebnis = self._json("einstellen", "SPRECHEN_TEMPO=1.25")
+        self.assertEqual((rc, ergebnis["gilt"]), (0, "1.0"))
+        self.assertEqual(ergebnis["ueberstimmt"], ["env in settings.json"])
+        rc, ergebnis = self._json("einstellen", "SPRECHEN_TEMPO=")
+        self.assertEqual((rc, ergebnis["gilt"]), (0, "1.0"))
+        # Ein Präfix nur vor dem Notification-Hook überstimmt die Antworten nicht
+        def hook(befehl: str) -> list:
+            return [{"hooks": [{"type": "command", "command": befehl}]}]
+
+        self._schreiben({"hooks": {
+            "Stop": hook(f"{sys.executable} {SKRIPT} stop"),
+            "Notification": hook(f"SPRECHEN_TEMPO=0.9 {sys.executable} {SKRIPT} notification")}})
+        rc, ergebnis = self._json("einstellen", "SPRECHEN_TEMPO=1.15")
+        self.assertEqual((rc, ergebnis["gilt"]), (0, "1.15"))
+        self.assertEqual(ergebnis["ueberstimmt"], ["das Präfix vor dem Notification-Hook"])
+        rc, ergebnis = self._json("einstellen", "SPRECHEN_TEMPO=")
+        self.assertEqual((rc, ergebnis["gilt"]), (0, None))
 
     def test_pruefen_meldet_doppelte_installation_und_fehlendes_skript(self):
         eigen = f"{sys.executable} {SKRIPT} stop"

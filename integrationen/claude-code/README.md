@@ -255,7 +255,8 @@ Notification-Hook lesen dieselben Werte. Eine Variable in der Umgebung oder als 
 der Datei. `SPRECHEN_AUS` gehört nicht in die Datei, sie machte das ganze Gerät stumm; sie bleibt
 in der Umgebung des Dienstes ohne Nutzer. Zeilen, die nicht gelten (unbekannter Name, offenes
 Anführungszeichen, `export` davor), meldet der Hook auf stderr und `pruefen` als Fehler; die
-übrigen gelten weiter.
+übrigen gelten weiter. Ein Tempo, das keine Zahl von 0.5 bis 2.0 ist (etwa `1,0` mit Komma),
+lehnt der Sprechdienst ab, und jede Antwort bliebe stumm; `pruefen` meldet es im Bereich `Tempo`.
 
 Die Datei liest keine Shell: `~` und `$HOME` bleiben stehen, wie sie geschrieben sind. Für
 `SPRECHEN_ENTFERNT_REPO` ist das richtig, `~/` meint dort das Home auf dem Mac. Einen eigenen
@@ -266,7 +267,7 @@ Player in `SPRECHEN_PLAYER` mit vollem Pfad angeben, `~/bin/player` fände der H
 | `SPRECHEN_STIMME` | `kollege` | Stimme aus `stimmen/`, sachlicher Gesprächston; `kollegin` klingt ebenso mit einer Frauenstimme |
 | `SPRECHEN_STIMMEN` | leer | eigene Stimme je Projekt, Paare `Projekt=Stimme`, siehe unten |
 | `SPRECHEN_ANSAGE` | leer | `0`: kein „Aus <Projekt>.“, wenn eine andere Sitzung spricht als zuletzt |
-| `SPRECHEN_TEMPO` | `1.1` | Sprechtempo, 0.5 bis 2.0 |
+| `SPRECHEN_TEMPO` | `1.1` | Sprechtempo, 0.5 bis 2.0; in der Mac-App im Menü „Tempo“ wählbar |
 | `SPRECHEN_LAUTER` | `8` | Anhebung in dB, 0 bis 15, mit Limiter |
 | `SPRECHEN_UNTERBRECHEN` | leer | `1`: jede neue Eingabe bricht die laufende Ausgabe ab, wie bis v0.6.1 |
 | `SPRECHEN_AUS` | leer | `1`: alle Hooks tun nichts, für Dienste ohne Nutzer: kein Modus von Anfang an, kein Ton, kein Stoppwort |
@@ -283,7 +284,7 @@ eigene kommen nach `stimmen/` dazu. Die Ansage „Aus <Projekt>.“ bleibt, sola
 nicht gibt, meldet `pruefen` als Fehler; der Hook spricht dann mit `SPRECHEN_STIMME`, statt zu
 schweigen. Im Fernbetrieb prüft keiner der beiden die Stimme, denn sie liegt in `stimmen/` auf dem
 Mac aus `SPRECHEN_ENTFERNT`. Die Zeile gehört auf jedes Gerät, auf dem die Sitzungen laufen, denn der Stop-Hook dort
-wählt die Stimme. Der Datei-Modus nutzt weiter die Stimme, die `sprechen.md` nennt.
+wählt die Stimme. Der Datei-Modus nutzt weiter die Stimme und das Tempo, die `sprechen.md` nennt.
 
 **Dienst länger warm halten:** Nach dem Ende des Dienstes lädt der nächste Auftrag das Modell
 neu. Der erste Ton kam dann im Protokoll eines Macs nach rund 6 Sekunden statt nach rund 2
@@ -570,6 +571,7 @@ unter `env`, darüber die vor dem Befehl des Stop-Hooks. Je Zeile meldet er:
 | `Hooks` | welche Ereignisse dieses Skript aufrufen, Stop und UserPromptSubmit sind Pflicht; dazu Variablen, die zwischen den Hooks abweichen (siehe unten), Hooks, deren Python oder Skript es nicht gibt, mehrere eingetragene Installationen, doppelte Einträge und Hooks von voicemill daneben (dann spräche jede Antwort doppelt) |
 | `Command` | nur unter Windows und nur als Fehler: `/sprechen` ist eine ältere Kopie, `eintragen` erneuert sie |
 | `Variable` | die Einstellungen, mit denen der Stop-Hook läuft |
+| `Tempo` | nur als Fehler: `SPRECHEN_TEMPO` ist keine Zahl von 0.5 bis 2.0, jede Antwort scheitert |
 | `Version` | Stand dieses Klons (`git describe`), in der Mac-App aus der Datei `VERSION` |
 | `Rechnen` | mit `SPRECHEN_ENTFERNT`: ob ssh antwortet, Stand des Klons dort und Zustand des Dienstes; sonst der Dienst hier. `aus` ist kein Fehler, der erste Auftrag startet ihn |
 | `Player` | im Fernbetrieb der Player hier |
@@ -590,7 +592,10 @@ Grenze: Hooks in den Einstellungen eines Projekts (`.claude/settings.json`) und 
 **Einstellungen setzen:** `claude_sprechen.py einstellen NAME=WERT` schreibt eine Zeile in die
 Einstellungsdatei (siehe „Einstellungen“), lässt Kommentare und andere Zeilen stehen und meldet,
 wenn `env` oder ein Präfix in `settings.json` den Wert überstimmt; `NAME=` ohne Wert entfernt die
-Zeile. Ist die Datei ein Symlink, schreibt der Befehl ihr Ziel.
+Zeile. Ist die Datei ein Symlink, schreibt der Befehl ihr Ziel. Eine Stimme, die es nicht gibt,
+und ein Tempo außerhalb von 0.5 bis 2.0 lehnt er mit Exit 1 ab. Mit `--json` nennt `gilt` den Wert,
+mit dem der Stop-Hook danach läuft (Datei, darüber `env`, darüber das Präfix vor dem Stop-Hook;
+`null`, wenn keines ihn setzt); danach setzt die Mac-App ihr Häkchen.
 
 ## Fehlerbilder
 
