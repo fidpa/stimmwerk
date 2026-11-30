@@ -263,7 +263,7 @@ Player in `SPRECHEN_PLAYER` mit vollem Pfad angeben, `~/bin/player` fände der H
 
 | Variable | Standard | Bedeutung |
 |---|---|---|
-| `SPRECHEN_STIMME` | `kollege` | Stimme aus `stimmen/`, sachlicher Gesprächston |
+| `SPRECHEN_STIMME` | `kollege` | Stimme aus `stimmen/`, sachlicher Gesprächston; `kollegin` klingt ebenso mit einer Frauenstimme |
 | `SPRECHEN_STIMMEN` | leer | eigene Stimme je Projekt, Paare `Projekt=Stimme`, siehe unten |
 | `SPRECHEN_ANSAGE` | leer | `0`: kein „Aus <Projekt>.“, wenn eine andere Sitzung spricht als zuletzt |
 | `SPRECHEN_TEMPO` | `1.1` | Sprechtempo, 0.5 bis 2.0 |
@@ -277,7 +277,7 @@ Player in `SPRECHEN_PLAYER` mit vollem Pfad angeben, `~/bin/player` fände der H
 **Eigene Stimme je Projekt:** `SPRECHEN_STIMMEN='stimmwerk=dozent notizen=erzaehler'` lässt
 jedes genannte Projekt mit seiner Stimme sprechen, alle anderen mit `SPRECHEN_STIMME`. Projekt ist
 der Ordnername, den auch die Ansage nennt (letzter Teil von `CLAUDE_PROJECT_DIR`), groß oder klein
-geschrieben. Mitgeliefert sind fünf Stimmen, `andacht`, `dozent`, `erzaehler`, `kollege` und `marketing`;
+geschrieben. Mitgeliefert sind sechs Stimmen, `andacht`, `dozent`, `erzaehler`, `kollege`, `kollegin` und `marketing`;
 eigene kommen nach `stimmen/` dazu. Die Ansage „Aus <Projekt>.“ bleibt, solange
 `SPRECHEN_ANSAGE=0` sie nicht abschaltet. Ein Teil ohne `=` oder eine Stimme, die es in `stimmen/`
 nicht gibt, meldet `pruefen` als Fehler; der Hook spricht dann mit `SPRECHEN_STIMME`, statt zu

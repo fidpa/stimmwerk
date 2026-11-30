@@ -6,6 +6,29 @@ dokumentiert.
 Das Format orientiert sich an [Keep a Changelog](https://keepachangelog.com/de/1.1.0/),
 und dieses Projekt folgt [Semantic Versioning](https://semver.org/lang/de/).
 
+## [0.26.0] - 2026-11-30: Stimme kollegin für den Gesprächsmodus
+
+### Hinzugefügt
+
+- **Stimme `kollegin`.** Das Gegenstück zu `kollege` mit einer Frauenstimme: derselbe sachliche
+  Gesprächston, derselbe Referenztext. Im Gesprächsmodus wählbar mit `SPRECHEN_STIMME=kollegin`,
+  je Projekt über `SPRECHEN_STIMMEN` oder im Menü der Mac-App; Standard bleibt `kollege`.
+  Ausgewählt aus neun Läufen mit drei Beschreibungen. Die Beschreibung im README unter „Eigene
+  Stimme“ steht auf Englisch, weil das Modell bei den beiden deutschen in vier von sechs Läufen
+  eine Männerstimme lieferte, bei der englischen in keinem von drei.
+- **Test für alle Stimmen.** Jede Aufnahme in `stimmen/` braucht ihren Text, mono 24 kHz und
+  10 bis 20 Sekunden, und steht im README unter „Eigene Stimme“, in `THIRD_PARTY_LICENSES.md`
+  und in der Liste der Stimmen im README des Gesprächsmodus.
+
+### Gemessen
+
+- **`kollegin` gegen `kollege`** auf einem Mac mini M4 Pro. Grundton 187 statt 110 Hz,
+  Tonhöhenumfang über den Referenztext 10,7 statt 10,9 Halbtöne (`librosa.pyin`). Die Aufnahme
+  ist um 2,9 dB abgesenkt, damit sie wie `kollege.wav` bei −23,1 LUFS liegt; mit Tempo 1.1 und
+  8 dB Anhebung lagen zwei Antworten bei −16,6 und −15,9 LUFS, mit `kollege` bei −16,8 und
+  −17,1. Die Atem-Absenkung fand in denselben 14 Sätzen 20 Atemzüge, bei `kollege` 16; keiner
+  der abgesenkten Abschnitte enthielt Sprache.
+
 ## [0.25.0] - 2026-11-30: Gesprächsmodus unter Windows
 
 ### Hinzugefügt
@@ -773,6 +796,7 @@ und dieses Projekt folgt [Semantic Versioning](https://semver.org/lang/de/).
 - **Test der Hörfassung** mit einem selbst erzeugten Test-PDF und erwarteter Ausgabe von
   `hoerfassung.py` und `pruefen.py`, als eigener Job in der CI
 
+[0.26.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.26.0
 [0.25.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.25.0
 [0.24.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.24.0
 [0.23.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.23.0

@@ -104,6 +104,31 @@ class Vorgaben(unittest.TestCase):
         self.assertEqual((werte.get("standardStimme"), werte.get("probeTempo"),
                           werte.get("probeLauter")), (STIMME, TEMPO, LAUTER))
 
+    def test_jede_stimme_vollstaendig_und_dokumentiert(self):
+        # Jede Stimme braucht Aufnahme und Text, mono 24 kHz, 10 bis 20 Sekunden (README,
+        # „Eigene Stimme“), und steht mit Beschreibung im README, in der Liste der Lizenzen und
+        # in der Liste der mitgelieferten Stimmen im README des Gesprächsmodus
+        import wave
+
+        repo = SKRIPT.parent.parent.parent
+        readme = (repo / "README.md").read_text(encoding="utf-8")
+        lizenzen = (repo / "THIRD_PARTY_LICENSES.md").read_text(encoding="utf-8")
+        gespraech = (repo / "integrationen" / "claude-code" / "README.md").read_text(
+            encoding="utf-8")
+        namen = sorted(p.stem for p in (repo / "stimmen").glob("*.wav"))
+        self.assertIn("kollegin", namen)
+        for name in namen:
+            with self.subTest(stimme=name):
+                text = (repo / "stimmen" / f"{name}.txt").read_text(encoding="utf-8").strip()
+                self.assertTrue(text)
+                with wave.open(str(repo / "stimmen" / f"{name}.wav"), "rb") as w:
+                    self.assertEqual((w.getnchannels(), w.getframerate()), (1, 24000))
+                    self.assertTrue(10 <= w.getnframes() / w.getframerate() <= 20)
+                # assertTrue statt assertIn: Die Meldung gäbe sonst die ganze Datei aus
+                self.assertTrue(f"- `{name}`: „" in readme, "README.md, Eigene Stimme")
+                self.assertTrue(f"`stimmen/{name}.wav`" in lizenzen, "THIRD_PARTY_LICENSES.md")
+                self.assertTrue(f"`{name}`" in gespraech, "integrationen/claude-code/README.md")
+
 
 class Hook(unittest.TestCase):
     def setUp(self):
