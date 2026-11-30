@@ -54,8 +54,8 @@ Stimmwerk verbindet eine natürliche Stimme, die vollständig auf dem Mac läuft
 ## Voraussetzungen
 
 - **Ein Mac mit Apple Silicon** (M1 oder neuer) **oder Linux x86_64 mit NVIDIA-Karte** (Treiber ab 580, RTX 20xx oder neuer, rund 7 GB freier Grafikspeicher, glibc ab 2.35: Ubuntu 22.04, Debian 12, Fedora 36 oder neuer, nicht RHEL 9 und nicht Alpine; geprüft ist Ubuntu 24.04)
-- **Platz:** rund 1,5 GB für die Programme (unter Linux 4,5 GB) und 3 GB für die Sprachmodelle
-- **Internet nur beim ersten Lauf,** für den Download der Modelle; danach läuft alles offline
+- **Platz:** rund 0,5 GB für die Programme (unter Linux 3,4 GB) und 3 GB für die Sprachmodelle
+- **Internet nur, solange Modelle fehlen,** für deren Download beim ersten Lauf; danach läuft alles offline
 - [Homebrew](https://brew.sh) mit `ffmpeg` (`brew install ffmpeg`), für Word- und Markdown-Dateien zusätzlich `pandoc`; unter Linux `sudo apt install ffmpeg libportaudio2 pandoc` (Fedora: `sudo dnf install ffmpeg-free portaudio pandoc`)
 - [uv](https://docs.astral.sh/uv/) (`brew install uv`, empfohlen, besorgt Python selbst) oder Python 3.10 bis 3.12 (`brew install python@3.12`)
 - Optional: [Claude Code](https://claude.com/claude-code) für die geführte Einrichtung
@@ -159,7 +159,7 @@ echo "Text" | ./sprechen.sh -v dozent -t 1.1       # Text von stdin, andere Stim
 ./sprechen.sh --beenden
 ```
 
-Der erste Aufruf startet im Hintergrund einen Dienst (`werkzeuge/sprechdienst.py`), der das Modell geladen hält und über einen Unix-Socket Aufträge annimmt. Er teilt den Text in Sätze und erzeugt den nächsten, während der vorige klingt. Nach 20 Minuten ohne Auftrag beendet er sich und gibt den Speicher frei; `SPRECHDIENST_LEERLAUF` (Sekunden, in der Umgebung oder in `~/.config/stimmwerk/sprechen.conf`) setzt eine andere Zeit. Stimmen, Tempo und Atem-Absenkung sind dieselben wie bei `vorlesen.sh`, ebenso die Prüfung je Stück; ein Stück, das zweimal misslingt, wird übersprungen statt den Auftrag abzubrechen. Das Tempo rechnet ffmpeg (atempo) wie bei `vorlesen.sh`; ohne ffmpeg, etwa in der Mac-App ohne Homebrew, rechnet es der Dienst selbst (WSOLA in numpy). Fehlt die Atemerkennung, etwa ohne PyTorch, spricht er mit Atem; `--status` nennt dann `"atem": "fehlt"`, dazu `version` und `kern`, den Ort des Dienstes. Das Protokoll des Dienstes steht in `~/Library/Logs/stimmwerk/sprechdienst.log`, unter Linux in `~/.local/state/stimmwerk/sprechdienst.log`. Unter Linux spielt der Dienst über das Standardgerät von PortAudio; `SPRECHEN_AUSGABE` (Name oder Nummer aus `python -m sounddevice`) wählt ein anderes.
+Der erste Aufruf startet im Hintergrund einen Dienst (`werkzeuge/sprechdienst.py`), der das Modell geladen hält und über einen Unix-Socket Aufträge annimmt. Er teilt den Text in Sätze und erzeugt den nächsten, während der vorige klingt. Nach 20 Minuten ohne Auftrag beendet er sich und gibt den Speicher frei; `SPRECHDIENST_LEERLAUF` (Sekunden, in der Umgebung oder in `~/.config/stimmwerk/sprechen.conf`) setzt eine andere Zeit. Stimmen, Tempo und Atem-Absenkung sind dieselben wie bei `vorlesen.sh`, ebenso die Prüfung je Stück; ein Stück, das zweimal misslingt, wird übersprungen statt den Auftrag abzubrechen. Das Tempo rechnet ffmpeg (atempo) wie bei `vorlesen.sh`; ohne ffmpeg, etwa in der Mac-App ohne Homebrew, rechnet es der Dienst selbst (WSOLA in numpy). Die Gewichte der Atemerkennung lädt er beim Start mit; fehlen sie, etwa beim ersten Start ohne Netz, spricht er mit Atem, und `--status` nennt `"atem": "fehler"`, dazu `version` und `kern`, den Ort des Dienstes. Wie viele Atemzüge er je Auftrag abgesenkt hat, steht im Protokoll unter `atemzuege`. Das Protokoll des Dienstes steht in `~/Library/Logs/stimmwerk/sprechdienst.log`, unter Linux in `~/.local/state/stimmwerk/sprechdienst.log`. Unter Linux spielt der Dienst über das Standardgerät von PortAudio; `SPRECHEN_AUSGABE` (Name oder Nummer aus `python -m sounddevice`) wählt ein anderes.
 
 **Lautstärke:** Die Stimmen liegen bei rund −21 LUFS (Lautheit nach EBU R 128), Musik bei Streamingdiensten bei rund −14 LUFS. Neben Musik geht die Stimme deshalb unter. `--lauter DB` hebt sie um 0 bis 15 dB an, ein Limiter hält die Spitzen bei −1,5 dBFS. Beides rechnet der Dienst selbst, ohne ffmpeg. Mit `--lauter 8` lag `marketing.wav` bei −14,0 LUFS und einer Spitze von −1,3 dBTP (gemessen am 29.11.2026 mit `ffmpeg -af ebur128`). Ohne die Option bleibt der Pegel wie erzeugt. Eine Kurzform gibt es nicht, weil `-l` bei `vorlesen.sh` die Stimmen auflistet.
 
@@ -242,7 +242,7 @@ werkzeuge/pdf_zu_text.py    Fließtext aus PDF (PyMuPDF, für Scans Tesseract)
 werkzeuge/pruefen.py        Problemstellen finden, Länge und Rechenzeit schätzen
 integrationen/claude-code/  Gesprächsmodus für Claude Code: Hook-Skript, /sprechen, Anleitung
 app/                        Mac-App für die Menüleiste: Bau, Signatur, Hülle in Swift
-tests/                      Test-PDF und erwartete Hörfassung; Sprechdienst, Hook-Skript und modelle.py ohne Modell
+tests/                      Test-PDF und erwartete Hörfassung; Sprechdienst, Hook-Skript, modelle.py und Atemerkennung ohne Modell
 ```
 
 ## Wie geprüft wurde
@@ -254,6 +254,8 @@ Eine Spracherkennung schreibt aber oft die richtige Schreibweise zurück, auch w
 Die Mac-App wurde am 29.11.2026 in zwei virtuellen Maschinen (Parallels) mit macOS 15.8 und 26.7 geprüft, die zweite ohne Homebrew und zunächst ohne Command Line Tools: Download der Modelle über die App, Einrichtung im Fenster, eine echte Sitzung von Claude Code, die über die App sprach, das notarisierte DMG mit dem Quarantäne-Attribut eines Downloads. Die virtuelle Grafik ist deutlich langsamer als ein echter Mac (rund 0,5 Sekunden Audio je Sekunde Rechenzeit statt 2,6); auf einem M1 mit macOS 15 ist die App noch ungeprüft.
 
 Auf einem MacBook Pro M1 mit macOS 15 liefen außerdem die Einrichtung ohne uv (mit Python 3.12 aus Homebrew), eine Hörprobe und ein Text mit 5 100 Wörtern, der nach der Hälfte abgebrochen und fortgesetzt wurde. Nicht ausprobiert sind Macs mit M2 und M3, echte Scans und erzählende Texte wie Romane.
+
+Die Atemerkennung rechnet mit numpy und scipy. Gegen einen Nachbau desselben Netzes mit PyTorch und librosa fand sie am 30.11.2026 in 25 Dateien dieselben Atemzüge, die Grenzen lagen höchstens 10 ms auseinander: die sechs Stimmen, elf Antworten des Dienstes, eine Datei mit 145 Sekunden, eine Stereo-MP3 mit 44,1 kHz und Randfälle wie Stille und Eingaben unter 30 ms. In einem blinden Hörvergleich von zehn Antworten klang die abgesenkte Fassung nie schlechter als die mit Atem. Die Tests prüfen Merkmale und Netz gegen Werte aus jenem Nachbau (`tests/atem_referenz.py`).
 
 Die Hörfassung prüft zusätzlich ein automatischer Test bei jeder Änderung. Ein selbst erzeugtes Test-PDF läuft durch `hoerfassung.py` und `pruefen.py`. Beide Ausgaben müssen Zeichen für Zeichen den Dateien in `tests/erwartet/` entsprechen. Die Vertonung prüft der Test nicht, weil sie nur auf Apple Silicon läuft. Die Zeitmarken prüft er trotzdem an einem echten Lauf von `qwen.py`: Liegen alle Stücke schon fertig im Stückordner, lädt `qwen.py` kein Modell, und der Test vergleicht jede Marke samt Pausen.
 
@@ -276,6 +278,8 @@ Für den Sprechdienst prüfen die Tests alles außer der Sprache selbst: wie der
 Fehlerberichte und Vorschläge bitte als Issue. Besonders hilfreich sind Berichte von Macs mit M2 oder M3 (Chip, Rechengeschwindigkeit aus der Ausgabe von `vorlesen.sh`) und Stellen, die die Hörfassung falsch aufbereitet, jeweils mit einem kurzen Textausschnitt.
 
 Wer eine Regel der Hörfassung ändert, lässt danach `.venv/bin/python -m unittest discover -s tests` laufen. Ist die neue Hörfassung gewollt, schreibt derselbe Befehl mit `ERWARTUNG_NEU=1` davor die Erwartung neu. Der Unterschied in `tests/erwartet/` gehört dann in den Pull Request.
+
+Wer an der Atemerkennung in `werkzeuge/atem.py` etwas ändert, vergleicht gegen den Nachbau mit PyTorch: `tests/atem_referenz.py` schreibt die Referenzwerte neu und braucht dafür torch, torchaudio und librosa, die nicht in `requirements.txt` stehen (Aufruf im Kopf der Datei).
 
 ## Lizenz
 

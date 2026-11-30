@@ -31,8 +31,9 @@ Aufbau:
       qwen.py, damit es nur einen Qwen-Weg gibt.
     - Tempo wie in vorlesen.sh über ffmpeg atempo (Tonhöhe bleibt gleich); ohne ffmpeg
       rechnet es wsola in numpy. Atem wie dort über atem.py abgesenkt; --mit-atem lässt ihn
-      unverändert. Fehlt atem.py oder sein Modell (etwa ohne PyTorch im Bundle der App),
-      spricht der Dienst mit Atem, und der Status meldet "atem": "fehlt" oder "fehler".
+      unverändert. Die Gewichte der Erkennung lädt der Dienst beim Start nach dem Modell
+      (ladezeit_s enthält sie). Fehlen sie (etwa ohne Netz und ohne Cache), spricht der Dienst
+      mit Atem, und der Status meldet "atem": "fehlt" oder "fehler".
     - --lauter DB hebt die Stimme an, etwa gegen Musik im Hintergrund; ein Limiter in numpy
       hält die Spitzen unter LIMIT_DB (anheben, ohne ffmpeg). Ohne die Option bleibt der
       Pegel wie erzeugt.
@@ -67,6 +68,8 @@ Protokoll: eine JSON-Zeile je Verbindung, eine JSON-Zeile als Antwort.
     Die Antwort auf status nennt zustand, fehler, ladezeit_s, spricht, warteschlange,
     letzter_auftrag, dazu version (VERSION im Bundle, im Klon leer), kern (Pfad dieser Datei)
     und atem ("lädt", "an", "fehlt", "fehler"; "ungeprüft", wenn schon das Modell nicht lud).
+    letzter_auftrag (wie das Ergebnis mit warten) nennt unter atemzuege die abgesenkten
+    Atemzüge; null heißt, es wurde nicht abgesenkt (mit_atem, Absenkung aus oder gescheitert).
     Neben dem Socket liegt, solange der Dienst läuft, sprechdienst.zustand mit einer JSON-Zeile
     {"zustand": "lädt" | "bereit" | "spricht" | "fehler", "pid": ..., "version": ..., "kern": ...},
     ersetzt bei jedem Wechsel und beim Ende gelöscht. Die Mac-App beobachtet sie; nach einem
@@ -821,19 +824,27 @@ class Dienst:
                 self._zustand_melden()
 
     def _atem_laden(self):
-        """attenuate aus atem.py, oder None, wenn die Erkennung fehlt (etwa ohne PyTorch im Bundle
-        der App). Der Dienst spricht dann ohne Absenkung; der Status nennt es."""
+        """attenuate aus atem.py samt geladenen Gewichten, oder None, wenn die Erkennung fehlt.
+        Geladen wird hier und nicht beim ersten Satz: Nach einem Update holt so der Start den
+        Download, und der Status sagt erst „an“, wenn die Gewichte da sind."""
         try:
-            from atem import attenuate
-        # Breit, weil hinter atem.py torch, torchaudio und librosa stehen, die beim Import auf
-        # vielerlei Art scheitern; jeder dieser Fehler soll nur die Absenkung kosten, nicht den
-        # Dienst. Der Status und pruefen im Hook-Skript nennen ihn
+            import atem
+        # Breit, weil der Import von numpy und scipy auf vielerlei Art scheitern kann; jeder
+        # dieser Fehler soll nur die Absenkung kosten, nicht den Dienst. Der Status und
+        # pruefen im Hook-Skript nennen ihn
         except Exception as e:
             log.warning("Atem-Absenkung nicht verfügbar, spreche mit Atem: %s", e)
             self.atem = "fehlt"
             return None
-        self.atem = "an" if attenuate is not None else "fehlt"
-        return attenuate
+        try:
+            atem.load()
+        # Ebenso breit: kein Netz, nichts im Cache, eine fremde Datei; der Dienst spricht weiter
+        except Exception as e:
+            log.warning("Gewichte der Atemerkennung nicht ladbar, spreche mit Atem: %s", e)
+            self.atem = "fehler"
+            return None
+        self.atem = "an"
+        return atem.attenuate
 
     def _sprechen(self, model, auftrag: Auftrag, ref_audio, ref_text: str, attenuate) -> None:
         # Gesperrt wird vor dem ersten Stück: Wartet der Auftrag, kostet das Rechnen danach
@@ -892,6 +903,7 @@ class Dienst:
         erster_ton = None
         rechnen = atem = audio_s = 0.0
         ausgelassen = 0
+        atemzuege = None if attenuate is None else 0  # None: nicht abgesenkt
         for satz, absatzende in plan:
             if auftrag.ziel is None and LETZTE_PCM.with_name(STUMM).exists():
                 # Auch für einen Auftrag, der nach dem Stopp des Stummschalters ankam
@@ -913,7 +925,8 @@ class Dienst:
             if attenuate is not None:
                 t = time.monotonic()
                 try:
-                    audio, _ = attenuate(audio, qwen.SAMPLE_RATE)
+                    audio, n = attenuate(audio, qwen.SAMPLE_RATE)
+                    atemzuege += n
                 except Exception:
                     # Etwa das Modell der Erkennung nicht ladbar, weil das Netz fehlt: Der Satz
                     # klingt dann mit Atem, statt dass der ganze Auftrag scheitert. Danach bleibt
@@ -922,6 +935,7 @@ class Dienst:
                     log.exception("Atem nicht abgesenkt, bis zum Neustart des Dienstes aus")
                     self.atem = "fehler"
                     self.attenuate = attenuate = None
+                    atemzuege = None
                 atem += time.monotonic() - t
             audio = nachbearbeiten(audio, auftrag.tempo, auftrag.lauter)
             pause = PAUSE_ABSATZ if absatzende else PAUSE_SATZ
@@ -959,7 +973,7 @@ class Dienst:
         auftrag.ergebnis = self.letzter = {
             "stuecke": len(plan), "ausgelassen": ausgelassen,
             "erster_ton_s": round(erster_ton or 0.0, 2),
-            "rechenzeit_s": round(rechnen, 2), "atem_s": round(atem, 2),
+            "rechenzeit_s": round(rechnen, 2), "atem_s": round(atem, 2), "atemzuege": atemzuege,
             "audio_s": round(audio_s, 1), "abgebrochen": auftrag.vorbei(self.runde),
             "geliefert": auftrag.ziel is not None}
         log.info("Auftrag: %s", json.dumps(self.letzter, ensure_ascii=False))

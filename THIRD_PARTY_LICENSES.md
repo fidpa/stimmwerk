@@ -44,6 +44,34 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
+Die Merkmale rechnet `atem.py` in numpy so, wie librosa sie berechnet: Mel-Filter nach Slaney,
+Spektrum und Pegel in dB. Die Rechenwege folgen librosa 1.0.0:
+
+```
+librosa, https://github.com/librosa/librosa
+
+ISC License
+
+Copyright (c) 2013--2026, librosa development team.
+
+Permission to use, copy, modify, and/or distribute this software for any
+purpose with or without fee is hereby granted, provided that the above
+copyright notice and this permission notice appear in all copies.
+
+THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+```
+
+Den Conformer bildet `atem.py` nach dem Aufbau von `torchaudio.models.Conformer` nach
+(torchaudio, BSD-2-Clause), ohne dessen Code zu übernehmen. `tests/atem_referenz.py` erzeugt
+die Referenzwerte der Tests mit PyTorch, torchaudio und librosa, die dafür von Hand installiert
+werden; `requirements.txt` enthält sie nicht.
+
 ## Bei der Einrichtung oder beim ersten Lauf geholt
 
 Diese Bestandteile liegen nicht im Repo und werden nicht mit ihm weitergegeben. Es
@@ -63,16 +91,14 @@ gelten die Bedingungen der jeweiligen Quelle.
 | [mlx-audio](https://github.com/Blaizzy/mlx-audio) | Qwen3-TTS auf MLX | MIT |
 | [MLX](https://github.com/ml-explore/mlx) | Rechnen auf dem Grafikprozessor des Macs | MIT |
 | [PyMuPDF](https://github.com/pymupdf/PyMuPDF) | Text aus PDFs | AGPL-3.0 oder kommerziell |
-| [PyTorch](https://github.com/pytorch/pytorch) | Atemerkennung | Apache 2.0, mit Bestandteilen unter BSD und weiteren freien Lizenzen |
-| [torchaudio](https://github.com/pytorch/audio) | Atemerkennung | BSD |
-| [librosa](https://github.com/librosa/librosa) | Merkmale für die Atemerkennung | ISC |
+| [SciPy](https://github.com/scipy/scipy) | Atemerkennung (Resampling, Filter) | BSD-3-Clause, mit Bestandteilen unter weiteren freien Lizenzen |
 | [transformers](https://github.com/huggingface/transformers), huggingface-hub | Modelle laden | Apache 2.0 |
 | [NumPy](https://github.com/numpy/numpy) | Audiodaten | BSD-3-Clause, mit Bestandteilen unter weiteren freien Lizenzen |
 | [soundfile](https://github.com/bastibe/python-soundfile) | WAV lesen und schreiben | BSD-3-Clause |
 | [sounddevice](https://github.com/spatialaudio/python-sounddevice) | Wiedergabe des Sprechdienstes, bringt PortAudio mit | MIT; PortAudio ebenfalls MIT |
 
 PyMuPDF ist der Grund für die AGPL dieses Repos. Die Lizenzangaben stammen aus den
-Paketdaten der getesteten Versionen (24.10.2026, sounddevice 26.11.2026).
+Paketdaten der getesteten Versionen (24.10.2026, sounddevice 26.11.2026, SciPy 30.11.2026).
 
 ### Zusätzlich unter Linux (aus `requirements-linux.txt`)
 
@@ -81,8 +107,7 @@ Paketdaten der getesteten Versionen (24.10.2026, sounddevice 26.11.2026).
 | [mlx-cuda-13](https://pypi.org/project/mlx-cuda-13/) | MLX über CUDA auf einer NVIDIA-Karte | MIT |
 | nvidia-cublas, -cuda-runtime, -cuda-nvrtc, -cudnn-cu13, -cufft, -cusolver, -cusparse, -nccl-cu13, -nvjitlink | CUDA-Bibliotheken, die mlx-cuda-13 nachlädt | proprietär (NVIDIA, `LicenseRef-NVIDIA-Proprietary`) |
 
-PyTorch und torchaudio kommen unter Linux als Fassung ohne CUDA aus dem CPU-Index von PyTorch,
-mit denselben Lizenzen wie oben. Die NVIDIA-Bibliotheken installiert pip oder uv beim
+Die NVIDIA-Bibliotheken installiert pip oder uv beim
 Einrichten von PyPI; dieses Repo enthält und verteilt sie nicht. Angaben aus den Paketdaten
 der getesteten Versionen (30.11.2026). Unter Linux kommen ffmpeg, pandoc, tesseract und
 PortAudio (`libportaudio2`, MIT) aus der Paketverwaltung des Systems.
@@ -95,7 +120,7 @@ PortAudio (`libportaudio2`, MIT) aus der Paketverwaltung des Systems.
 ## In der Mac-App enthalten
 
 Das DMG der Mac-App (`app/`) gibt weiter, was oben nur geholt wird: ein eigenes Python und die
-Pakete aus `app/pakete.lock`, ohne PyTorch, torchaudio, librosa und PyMuPDF. Die
+Pakete aus `app/pakete.lock`, ohne PyMuPDF. Die
 Lizenzdateien aller Pakete legt `app/bauen.sh` in `Stimmwerk.app/Contents/Resources/Lizenzen/`
 ab. Die Modelle lädt auch die App erst beim ersten Start. Der Quelltext der App ist der Tag
 der jeweiligen Release, samt `app/bauen.sh`, `app/signieren.sh` und `app/pakete.lock`.

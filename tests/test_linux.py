@@ -78,13 +78,14 @@ exit 0''')
         return subprocess.run([BASH, str(self.repo / "einrichten.sh")], env=umgebung,
                               capture_output=True, text=True, timeout=60)
 
-    def test_linux_mit_karte_nimmt_linux_pins_und_cpu_index(self):
+    def test_linux_mit_karte_nimmt_linux_pins_ohne_index(self):
+        # Alle Pakete kommen von PyPI; ein zweiter Index (etwa der von PyTorch) ist nicht nötig
         r = self.lauf()
         self.assertEqual(r.returncode, 0, r.stderr)
         aufrufe = self.log.read_text(encoding="utf-8")
         self.assertIn("requirements-linux.txt", aufrufe)
-        self.assertIn("--extra-index-url https://download.pytorch.org/whl/cpu", aufrufe)
-        self.assertIn("--index-strategy unsafe-best-match", aufrufe)
+        self.assertNotIn("extra-index-url", aufrufe)
+        self.assertNotIn("index-strategy", aufrufe)
 
     def test_mac_ohne_index(self):
         self.system("Darwin", "arm64")

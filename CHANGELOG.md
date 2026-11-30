@@ -6,6 +6,53 @@ dokumentiert.
 Das Format orientiert sich an [Keep a Changelog](https://keepachangelog.com/de/1.1.0/),
 und dieses Projekt folgt [Semantic Versioning](https://semver.org/lang/de/).
 
+## [0.27.0] - 2026-11-30: Atem-Absenkung ohne PyTorch, auch in der Mac-App
+
+### Geändert
+
+- **Die Atemerkennung rechnet mit numpy und scipy statt mit PyTorch.** Netz und Merkmale von
+  Respiro-en sind nachgebaut, die Gewichte liest ein eingeschränkter Unpickler aus derselben
+  Datei, nur nach geprüfter Prüfsumme; ändert sich die Datei auf Hugging Face, lädt
+  `atem.py` den geprüften Stand. Damit senkt auch die Mac-App den Atem ab; bisher sprach sie
+  mit Atem, weil ihr Bundle kein PyTorch mitbringt.
+- **Kleinere Einrichtung.** torch, torchaudio und librosa fallen aus `requirements.txt` und
+  `requirements-linux.txt`, scipy kommt dazu. Die `.venv` belegt auf dem Mac rund 0,5 statt
+  1,3 GB, unter Linux 3,4 statt 4,5 GB; den CPU-Index von PyTorch braucht `einrichten.sh` nicht
+  mehr. Eine vorhandene `.venv` läuft weiter; wer den Platz zurückhaben will, löscht sie und
+  ruft `./einrichten.sh` erneut auf.
+- **Der Sprechdienst lädt die Gewichte der Atemerkennung beim Start** und meldet erst danach
+  `"atem": "an"`. Fehlen sie, etwa beim ersten Start ohne Netz, spricht er mit Atem und meldet
+  `"fehler"`. In der Mac-App lädt der erste Start nach dem Update dafür einmal 34 MB.
+- **`modelle.py` führt Respiro-en immer mit**, auch in der App.
+
+### Hinzugefügt
+
+- **Feld `atemzuege` im Ergebnis eines Auftrags** (`--warten`, `letzter_auftrag` im Status, Protokoll):
+  die Zahl der abgesenkten Atemzüge, `null`, wenn nicht abgesenkt wurde.
+- **Tests der Atemerkennung** (`tests/test_atem.py`): Unpickler mit geteiltem Speicher und
+  fremden Inhalten, Merkmale und Netz gegen Werte aus dem Nachbau mit PyTorch und librosa
+  (`tests/erwartet/atem_referenz.json`, erzeugt mit `tests/atem_referenz.py`), Tiefpass,
+  kurze Eingaben, Absenkung.
+
+### Behoben
+
+- **Eingaben unter 30 ms** (480 Samples bei 16 kHz) brachen die Erkennung mit einem Fehler ab
+  und schalteten die Absenkung im Dienst bis zum Neustart aus. Sie ergeben jetzt keine Treffer.
+
+### Gemessen
+
+- **Gleiche Erkennung wie mit PyTorch** auf einem Mac mini M4 Pro: in 25 Dateien (sechs
+  Stimmen, elf Antworten des Dienstes, eine Datei mit 145 Sekunden, eine Stereo-MP3 mit
+  44,1 kHz, Stille und sehr kurze Eingaben) dieselben Atemzüge, Grenzen höchstens 10 ms
+  auseinander. Je Antwort von 8 bis 19 Sekunden braucht die Erkennung 0,05 bis 0,14 Sekunden,
+  im Median so lange wie mit PyTorch. Das Resampling auf 16 kHz nimmt einen Filter nach den
+  Kenndaten von soxr_hq; der Standardfilter von scipy fand in einer Antwort einen Atemzug mehr.
+- **Blinder Hörvergleich** von zehn Antworten der Stimme `kollege`, je mit und ohne Absenkung
+  aus derselben Aufnahme: Die abgesenkte Fassung klang nie schlechter und mehrmals besser, am
+  deutlichsten bei einer Antwort mit vier Atemzügen.
+- **Unter Linux** (Ubuntu, RTX 2000 Ada) findet die Erkennung auf den Stimmen dieselben
+  Atemzüge wie auf dem Mac; `einrichten.sh` lief in 34 Sekunden.
+
 ## [0.26.0] - 2026-11-30: Stimme kollegin für den Gesprächsmodus
 
 ### Hinzugefügt
@@ -796,6 +843,7 @@ und dieses Projekt folgt [Semantic Versioning](https://semver.org/lang/de/).
 - **Test der Hörfassung** mit einem selbst erzeugten Test-PDF und erwarteter Ausgabe von
   `hoerfassung.py` und `pruefen.py`, als eigener Job in der CI
 
+[0.27.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.27.0
 [0.26.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.26.0
 [0.25.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.25.0
 [0.24.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.24.0

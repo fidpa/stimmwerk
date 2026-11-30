@@ -28,7 +28,6 @@ from __future__ import annotations
 
 import argparse
 import fcntl
-import importlib.util
 import json
 import os
 import shutil
@@ -39,8 +38,7 @@ from pathlib import Path
 
 import qwen
 
-# Respiro-en lädt atem.py beim ersten Satz selbst; sie gehört nur dazu, wenn die Erkennung
-# laufen kann (torch und librosa da sind)
+# Respiro-en für die Atemerkennung; atem.py lädt sie beim Start des Dienstes auch selbst
 ATEM_MODELL = ("DongYANG/Respiro-en", ["respiro-en.pt"])
 RESERVE = 500 * 1024 * 1024  # Bytes, die nach dem Download frei bleiben sollen
 TAKT = 0.5  # Sekunden zwischen zwei Meldungen des Fortschritts
@@ -50,10 +48,7 @@ HUB = ("huggingface.co", 443)
 def modelle() -> list[tuple[str, list[str]]]:
     """(Repo, Muster der Dateien) für jedes Modell, das der Dienst braucht."""
     from mlx_audio.utils import DEFAULT_ALLOW_PATTERNS  # dieselben Muster wie load_model
-    liste = [(qwen.MODEL, list(DEFAULT_ALLOW_PATTERNS))]
-    if importlib.util.find_spec("torch") and importlib.util.find_spec("librosa"):
-        liste.append(ATEM_MODELL)
-    return liste
+    return [(qwen.MODEL, list(DEFAULT_ALLOW_PATTERNS)), ATEM_MODELL]
 
 
 def cache_ordner(repo: str) -> Path:

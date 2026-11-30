@@ -46,14 +46,15 @@ jobs:
 
       # Die Hörfassung braucht nur PyMuPDF, die Vertonung (MLX) bleibt außen vor.
       # numpy und soundfile lassen die Tests des Sprechdienstes (Satzteilung, Protokoll,
-      # Stopp je Quelle) mitlaufen; ohne sie überspringen sie sich. Der Job behält seinen
-      # Namen, damit eine Pflichtprüfung auf ihn nicht ins Leere zeigt. Die Versionen
-      # kommen aus requirements.txt, damit sie nur dort stehen.
-      - name: Install PyMuPDF, numpy, soundfile
+      # Stopp je Quelle) mitlaufen, scipy die der Atemerkennung; ohne sie überspringen sie
+      # sich. Der Job behält seinen Namen, damit eine Pflichtprüfung auf ihn nicht ins Leere
+      # zeigt. Die Versionen kommen aus requirements.txt, damit sie nur dort stehen.
+      - name: Install PyMuPDF, numpy, soundfile, scipy
         run: |
           pip install "$(grep -E '^pymupdf==' requirements.txt)" \
                       "$(grep -E '^numpy==' requirements.txt)" \
-                      "$(grep -E '^soundfile==' requirements.txt)"
+                      "$(grep -E '^soundfile==' requirements.txt)" \
+                      "$(grep -E '^scipy==' requirements.txt)"
 
       # Zwei Tests überspringen sich hier immer (einer braucht mlx-audio). Mehr heißt: Ein
       # Test hat still eine Abhängigkeit verloren, und die CI prüft weniger, als sie zeigt.
@@ -92,8 +93,8 @@ jobs:
 
       # Das README verspricht getestete Paketversionen. Ein Eintrag ohne == würde
       # dieses Versprechen still brechen. Extras ([cuda13]) und lokale Versionen
-      # (+cpu) sind erlaubt, Optionen wie --extra-index-url nicht: Den Index gibt
-      # einrichten.sh an.
+      # (+cpu) sind erlaubt, Optionen wie --extra-index-url nicht: Gebraucht wird nur
+      # der Index von PyPI.
       - name: Every requirement must be pinned with ==
         run: |
           for datei in requirements.txt requirements-linux.txt; do

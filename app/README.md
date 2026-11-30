@@ -15,7 +15,8 @@ gilt, wenn beide auf einem Mac liegen, steht unter [Klon und App](#klon-und-app)
 Beide nutzen denselben Sprechdienst über `~/Library/Caches/stimmwerk/sprechdienst.sock`. Es läuft
 immer nur einer; wer zuerst spricht, startet ihn aus seinem Kern, und er bedient danach alle.
 `sprechen.sh --status` nennt ihn im Feld `kern`. Der Dienst aus der App kennt keine Stimmen, die nur
-im `stimmen/` des Klons liegen, und senkt ohne PyTorch den Atem nicht ab; `pruefen` meldet das.
+im `stimmen/` des Klons liegen. Den Atem senkt er ab wie der Klon; fehlen die Gewichte der
+Atemerkennung (34 MB, geladen beim Start des Dienstes), meldet `pruefen` das.
 Ffmpeg nutzt er wie der Klon, wenn es unter `/opt/homebrew/bin` liegt, sonst rechnet er das Tempo selbst (WSOLA in numpy).
 
 ## Bauen

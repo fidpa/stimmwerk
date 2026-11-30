@@ -728,7 +728,7 @@ class SprecherUebersteht(unittest.TestCase):
             "mlx_audio.tts.utils": modul("mlx_audio.tts.utils", load_model=lambda _: object()),
             "mlx_audio.utils": modul("mlx_audio.utils",
                                      load_audio=lambda *_, **__: np.zeros(10, np.float32)),
-            "atem": modul("atem", attenuate=None),
+            "atem": modul("atem", attenuate=None, load=lambda: None),
         }
         dienst = sprechdienst.Dienst(Path(tempfile.gettempdir()) / "unbenutzt.sock", 60)
         gesprochen: list[str] = []
@@ -875,6 +875,30 @@ class Liefern(unittest.TestCase):
                 self.assertLogs("sprechdienst", "INFO"):
             self.dienst._sprechen(None, auftrag, None, "", None)
         self.assertTrue(auftrag.ergebnis["abgebrochen"])
+
+    def _atemzuege(self, attenuate):
+        # Geschlossener Aufrufer: Nach dem ersten Stück endet der Auftrag, abgesenkt ist es da
+        self.aufrufer.close()
+        stueck = self.np.zeros(self.rate // 10, self.np.float32)
+        auftrag = self._auftrag()
+        with unittest.mock.patch.object(self.s.qwen, "synthesize_chunk", return_value=stueck), \
+                self.assertLogs("sprechdienst", "INFO"):
+            self.dienst._sprechen(None, auftrag, None, "", attenuate)
+        return auftrag.ergebnis["atemzuege"]
+
+    def test_ergebnis_zaehlt_die_atemzuege(self):
+        self.assertEqual(self._atemzuege(lambda audio, sr: (audio, 2)), 2)
+
+    def test_ohne_absenkung_sind_die_atemzuege_null(self):
+        # null, nicht 0: „nicht gesucht“ ist etwas anderes als „nichts gefunden“
+        self.assertIsNone(self._atemzuege(None))
+
+    def test_gescheiterte_absenkung_setzt_die_atemzuege_auf_null(self):
+        def kaputt(audio, sr):
+            raise RuntimeError("Gewichte nicht ladbar")
+
+        self.assertIsNone(self._atemzuege(kaputt))
+        self.assertEqual(self.dienst.atem, "fehler")
 
     def test_stopp_loest_ein_haengendes_senden(self):
         # Liest der Aufrufer nicht mehr (Netz weg, Player haengt), wartete sendall bis
@@ -1100,11 +1124,35 @@ class Bundle(unittest.TestCase):
         self.assertIn("version", antwort)
 
     def test_ohne_atem_py_spricht_der_dienst_mit_atem(self):
-        # None in sys.modules lässt den Import scheitern, wie ein fehlendes torch im Bundle
+        # None in sys.modules lässt den Import scheitern, wie ein kaputtes scipy im Bundle
         with unittest.mock.patch.dict(sys.modules, {"atem": None}), \
                 self.assertLogs("sprechdienst", "WARNING"):
             self.assertIsNone(self.dienst._atem_laden())
         self.assertEqual(self.dienst.atem, "fehlt")
+
+    def _atem_attrappe(self, load):
+        import types
+        attrappe = types.ModuleType("atem")
+        attrappe.load = load
+        attrappe.attenuate = lambda audio, sr: (audio, 0)
+        return attrappe
+
+    def test_ohne_gewichte_spricht_der_dienst_mit_atem(self):
+        # Etwa nach einem Update ohne Netz: Die Gewichte fehlen im Cache
+        def laden():
+            raise OSError("keine Verbindung zu Hugging Face")
+
+        with unittest.mock.patch.dict(sys.modules, {"atem": self._atem_attrappe(laden)}), \
+                self.assertLogs("sprechdienst", "WARNING"):
+            self.assertIsNone(self.dienst._atem_laden())
+        self.assertEqual(self.dienst.atem, "fehler")
+
+    def test_atem_an_erst_nach_den_gewichten(self):
+        geladen: list[bool] = []
+        attrappe = self._atem_attrappe(lambda: geladen.append(True))
+        with unittest.mock.patch.dict(sys.modules, {"atem": attrappe}):
+            self.assertIs(self.dienst._atem_laden(), attrappe.attenuate)
+        self.assertEqual((geladen, self.dienst.atem), ([True], "an"))
 
     def test_ohne_modell_bleibt_der_atem_ungeprueft(self):
         # atem.py lädt erst nach dem Modell; „fehlt“ behauptete etwas, das keiner geprüft hat
