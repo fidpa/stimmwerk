@@ -45,7 +45,9 @@ Aufbau:
       Dienst nichts ab, sondern schreibt den Ton Satz für Satz als 16-Bit-PCM (24 kHz, mono)
       nach stdout. Über ssh aufgerufen, rechnet so ein Mac oder ein Linux-Rechner mit
       NVIDIA-Karte für ein anderes Gerät, das den Ton selbst abspielt; Warteschlange und Stopp
-      je Quelle gelten weiter.
+      je Quelle gelten weiter. Kommt ein solcher Aufruf über ssh und mit --quelle, schreibt er
+      den Text in den Verlauf dieses Rechners (fremden_auftrag_merken), damit die Antworten der
+      anderen Geräte auch hier im Menü der App stehen.
       Mit --datei legt der Aufruf den Ton als MP3 (über soundfile, sonst als WAV) in
       DATEI_ORDNER ab und gibt den Pfad aus, für Oberflächen, die eine Audiodatei in der
       Antwort abspielen (etwa T3 Code am Handy). Was der Dienst selbst abspielt, legt er als
@@ -95,6 +97,7 @@ Protokoll: eine JSON-Zeile je Verbindung, eine JSON-Zeile als Antwort.
 
 import argparse
 import hmac
+import importlib.util
 import io
 import json
 import logging
@@ -166,6 +169,12 @@ DATEI_ALTER = 7 * 24 * 3600  # Sekunden; ältere Dateien löscht der nächste Au
 # Ton der letzten eigenen Ausgabe, für „Nochmal“ (claude_sprechen.py nochmal). Derselbe Ort, an
 # dem ein Player unter der Sperre des Hook-Skripts mitschreibt, deshalb ~/.cache
 LETZTE_PCM = Path.home() / ".cache" / "stimmwerk" / "letzte.pcm"
+# Verlauf (fremden_auftrag_merken): geschrieben mit verlauf_merken aus dem Hook-Skript, damit
+# Format und Ort nur dort stehen. Im Bundle liegt es an derselben Stelle (app/bauen.sh)
+VERLAUF_SKRIPT = SCRIPT.parents[1] / "integrationen" / "claude-code" / "claude_sprechen.py"
+VERLAUF_GEMERKT = "SPRECHEN_VERLAUF_GEMERKT"  # wie im Hook-Skript
+# Ansage der Hooks (ansage im Hook-Skript): „Aus <Projekt>.“
+ANSAGE_PROJEKT = re.compile(r"Aus (.+?)\.?")
 # Stummschalter des Hook-Skripts (/sprechen stumm), im selben Ordner wie LETZTE_PCM: Solange
 # die Datei liegt, spielt der Dienst nichts selbst ab. Geliefert wird weiter, über den Ton
 # entscheidet dann das Gerät, das spielt
@@ -1118,6 +1127,31 @@ def pcm(audio: np.ndarray) -> bytes:
     return (np.clip(audio, -1.0, 1.0) * 32767).astype("<i2").tobytes()
 
 
+def fremden_auftrag_merken(text: str, stimme: str, quelle: str, ansage: str) -> None:
+    """Auftrag eines anderen Geräts in den Verlauf dieses Rechners (VERLAUF_SKRIPT,
+    verlauf_merken): Die Sitzung läuft dort, ihr Hook schreibt den Verlauf dort, und im Menü der
+    App hier fehlte sie sonst. Nur über ssh (SSH_CONNECTION), nur mit Quelle (eine Antwort, keine
+    Probe) und nicht, wenn ein Hook dieses Rechners aufruft (VERLAUF_GEMERKT): Der hat den
+    Eintrag schon. Das Projekt kommt aus der Ansage („Aus Notizen.“), die die Hooks auch vor
+    diesem Stand mitschicken; so braucht das andere Gerät kein Update. Ein Fehler kostet nur den
+    Eintrag."""
+    if not quelle or not os.environ.get("SSH_CONNECTION") or os.environ.get(VERLAUF_GEMERKT):
+        return
+    projekt = ANSAGE_PROJEKT.fullmatch(ansage.strip())
+    try:
+        spec = importlib.util.spec_from_file_location("claude_sprechen", VERLAUF_SKRIPT)
+        modul = importlib.util.module_from_spec(spec)
+        # Vor dem Ausführen eintragen: @dataclass sucht das Modul seiner Klassen in sys.modules
+        sys.modules[spec.name] = modul
+        spec.loader.exec_module(modul)
+        modul.verlauf_merken({"session_id": quelle}, text.strip(), stimme,
+                             projekt.group(1) if projekt else "")
+    # Breit, weil das Hook-Skript fehlen oder von einem anderen Stand sein kann; die Antwort
+    # soll trotzdem klingen
+    except Exception as e:
+        log.warning("Auftrag nicht im Verlauf: %s", e)
+
+
 def letzte_schreiben(daten: bytes) -> None:
     """Ton der letzten eigenen Ausgabe nach LETZTE_PCM, auch abgebrochen; ohne Ton nichts."""
     if not daten:
@@ -1445,6 +1479,7 @@ def main() -> int:
                "lauter": args.lauter, "quelle": args.quelle, "ansage": args.ansage,
                "mit_atem": args.mit_atem}
     if args.liefern:
+        fremden_auftrag_merken(text, args.stimme, args.quelle, args.ansage)
         try:
             return empfangen(anfrage, sys.stdout.buffer)
         except (OSError, ValueError) as e:

@@ -6,6 +6,44 @@ dokumentiert.
 Das Format orientiert sich an [Keep a Changelog](https://keepachangelog.com/de/1.1.0/),
 und dieses Projekt folgt [Semantic Versioning](https://semver.org/lang/de/).
 
+## [0.30.0] - 2026-12-01: Verlauf der gesprochenen Antworten
+
+### Hinzugefügt
+
+- **Verlauf der gesprochenen Antworten.** Stop- und Notification-Hook schreiben den Text jeder
+  Sprechmarke nach `~/.cache/stimmwerk/verlauf/`, bevor ein Gerät gewählt wird. Darin steht auch,
+  was nicht klang, weil das Gerät stumm war, keines in Benutzung war oder die Antwort auf einem
+  anderen Gerät lief; solche Einträge tragen den Vermerk „nicht gespielt“. Feste Sätze wie „Claude
+  wartet auf deine Freigabe.“ und der Ersatzsatz ohne Marke kommen nicht hinein. Eine Datei je
+  Antwort mit Rechten 600, der Ordner mit 700; was älter als sieben Tage ist, löscht das nächste
+  Schreiben.
+- **`claude_sprechen.py verlauf`** listet die Einträge, neueste zuerst; mit `--json` und
+  `--anzahl N` als eine JSON-Zeile mit `ok`, `eintraege` und `weitere`, mit `--loeschen` löscht es
+  den Verlauf. Ein nicht lesbarer Verlauf endet mit Exit 1 und `ok: false`, ein fehlender ist
+  leer.
+- **`nochmal N` und `nochmal --kennung ID`** vertonen einen Eintrag neu: mit der Stimme des
+  Eintrags, Tempo und Lautstärke wie eingestellt, ohne Ansage, über die Gerätewahl wie eine
+  Antwort. Die Wiederholung ist inhaltlich gleich, aber nicht wortgleich betont; eine
+  abgebrochene Antwort kommt so ganz. `nochmal` ohne Argument spielt weiter den Ton der letzten
+  Ausgabe dieses Geräts.
+- **Antworten anderer Geräte im Verlauf des Rechners.** Rechnet ein Mac im Fernbetrieb für ein
+  anderes Gerät, schreibt der Aufruf von `sprechen.sh --liefern` über ssh mit `--quelle` den Text
+  in den Verlauf dieses Macs, das Projekt aus der Ansage „Aus …“. Das andere Gerät braucht dafür
+  kein Update.
+- **Menü „Verlauf“ in der Mac-App** mit den letzten 25 Einträgen: Uhrzeit, Projekt in Fettdruck
+  und Textanfang, „(nicht gespielt)“ kursiv, der ganze Text im Tooltip. Ein Klick vertont neu,
+  „Verlauf löschen …“ fragt vorher nach. Die Liste steht beim Öffnen sofort da und wird nur neu
+  aufgebaut, wenn sich etwas änderte; ist der Verlauf nicht lesbar, sagt das Menü es, statt eine
+  leere Liste zu zeigen.
+
+### Geändert
+
+- **Das Menü der Mac-App ist neu gegliedert.** Stimme und Tempo zeigen ihren Wert im Titel
+  („Stimme: kollegin“, „Tempo: 1,00“), ein Trenner steht zwischen Wiedergabe und Klang, und jeder
+  Eintrag trägt ein SF Symbol. „Dienst beenden“ und „Protokoll öffnen“ erscheinen nur, wenn das
+  Menü mit gedrückter Wahltaste aufgeht. Die Statuszeile zeigt nur den Zustand; Version und Kern
+  stehen im Tooltip und unter „Über Stimmwerk“.
+
 ## [0.29.0] - 2026-12-01: Windows rechnet selbst, über Vulkan
 
 ### Hinzugefügt
@@ -930,6 +968,7 @@ es die Referenz bei jedem Satz neu kodiert.
 - **Test der Hörfassung** mit einem selbst erzeugten Test-PDF und erwarteter Ausgabe von
   `hoerfassung.py` und `pruefen.py`, als eigener Job in der CI
 
+[0.30.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.30.0
 [0.29.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.29.0
 [0.28.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.28.0
 [0.27.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.27.0

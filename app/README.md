@@ -50,16 +50,17 @@ Schritt der Einrichtung ruft einen Befehl des Kerns auf und liest dessen JSON:
 | Hülle | Befehl des Kerns |
 |---|---|
 | Einrichtung, Modelle | `werkzeuge/modelle.py pruefen --json`, `laden --json` |
-| Einrichtung, Hörprobe; Menü „Probe sprechen“, „Dienst beenden“ | `sprechen.sh` |
+| Einrichtung, Hörprobe; Menü „Probe sprechen“, „Dienst beenden“ (nur mit ⌥ beim Öffnen, wie „Protokoll öffnen“) | `sprechen.sh` |
 | Einrichtung, Gesprächsmodus; Menü „Entfernen …“ | `claude_sprechen.py eintragen`, `austragen`, je mit `--json` |
 | Menü „Stimme“ | `claude_sprechen.py einstellen SPRECHEN_STIMME=… --json` |
 | Menü „Tempo“ | `claude_sprechen.py einstellen SPRECHEN_TEMPO=… --json` |
 | Menü „Stumm“, „Stopp“, „Nochmal“ | `claude_sprechen.py taste-stumm`, `taste-stopp`, `nochmal` |
+| Menü „Verlauf“ | `claude_sprechen.py verlauf --json --anzahl 25`, ein Klick `nochmal --kennung …`, „Verlauf löschen …“ `verlauf --loeschen --json` |
 | Menü „Prüfen“; beim Start Wahl des Kerns, Stimme und Tempo | `claude_sprechen.py pruefen --json` |
 
 **Welcher Kern spricht:** Zeigen die Hooks auf einen Klon (`hooks_kern` aus `pruefen --json`),
-ruft die App für Probe, Stumm, Stopp, Nochmal, Stimme und Tempo diesen auf, sonst den Kern im
-Bundle. Einrichten und Entfernen betreffen immer die Einträge der App. Den Kern startet sie mit
+ruft die App für Probe, Stumm, Stopp, Nochmal, Verlauf, Stimme und Tempo diesen auf, sonst den
+Kern im Bundle. Einrichten und Entfernen betreffen immer die Einträge der App. Den Kern startet sie mit
 einem `PATH` ohne Homebrew (`/usr/bin:/bin:/usr/sbin:/sbin`) und nur den Variablen, die er braucht.
 
 **Stimme und Tempo:** Die App liest beide beim Start aus den Zeilen von `pruefen --json`

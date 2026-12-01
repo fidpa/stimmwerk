@@ -10,7 +10,7 @@ zu Ende sprechen; „Psst“ als einzige Eingabe bricht sie ab.
 | Teil | Datei | Aufgabe |
 |---|---|---|
 | Sprechdienst | `sprechen.sh`, `werkzeuge/sprechdienst.py` | hält das Modell geladen, spricht Satz für Satz, Stopp je Sitzung |
-| Hook-Skript | `claude_sprechen.py` | Stop: Sprechmarke aus der Antwort an `sprechen.sh`, auf Wunsch über ssh und an das zuletzt benutzte Gerät; UserPromptSubmit: `--stopp` bei einem Stoppwort; SessionStart (optional): Modus von Anfang an; Notification (optional): Ansage, wenn Claude auf eine Freigabe wartet; `pruefen`: Einrichtung prüfen |
+| Hook-Skript | `claude_sprechen.py` | Stop: Sprechmarke aus der Antwort an `sprechen.sh`, auf Wunsch über ssh und an das zuletzt benutzte Gerät; UserPromptSubmit: `--stopp` bei einem Stoppwort; SessionStart (optional): Modus von Anfang an; Notification (optional): Ansage, wenn Claude auf eine Freigabe wartet; Stop und Notification schreiben jede Sprechmarke in den Verlauf; `pruefen`: Einrichtung prüfen |
 | Command | `sprechen.md` | `/sprechen` schaltet den Modus ein, `/sprechen datei` auf Audiodateien in der Antwort um, `/sprechen aus` wieder aus |
 
 Im Gesprächsmodus schreibt Claude ans Ende jeder Antwort einen HTML-Kommentar
@@ -435,7 +435,8 @@ Was unter Windows anders ist:
 - **`/sprechen` ist eine Kopie**, kein Link: Einen Symlink darf unter Windows nur ein Administrator
   oder der Entwicklermodus anlegen. Nach einem Update des Repos `eintragen` noch einmal ausführen;
   `pruefen` meldet eine ältere Kopie.
-- **Kein „Nochmal“.** `taste-stopp` und `taste-stumm` wirken, Stoppwort und Stummschalter ebenso.
+- **Kein „Nochmal“ für die letzte Ausgabe.** `taste-stopp` und `taste-stumm` wirken, Stoppwort und
+  Stummschalter ebenso, und der Verlauf (unten) vertont frühere Antworten neu.
 - **Windows ist kein Gerät für andere.** In `SPRECHEN_GERAETE` darf `hier` stehen (die Leerlaufzeit
   kommt aus Windows selbst), ein Mac oder Linux-Rechner kann aber nicht über ssh hier abspielen.
 - **`/sprechen datei`** holt den Ton über ssh (oder vom Dienst hier, wenn er selbst rechnet) und
@@ -523,7 +524,7 @@ Drei Befehle für Tastenkürzel auf dem Gerät, das spielt. Sie lesen kein stdin
 | Befehl | Wirkung |
 |---|---|
 | `python3 <REPO>/integrationen/claude-code/claude_sprechen.py taste-stopp` | beendet, was auf diesem Gerät klingt: den Player, der die Sperre hält, und, wo der Dienst läuft, dessen eigene Wiedergabe. Wartende Antworten bleiben |
-| `python3 <REPO>/integrationen/claude-code/claude_sprechen.py nochmal` | spielt die letzte Antwort, die dieses Gerät gespielt hat, noch einmal, unter derselben Sperre; kehrt sofort zurück. Bei stummem Gerät nicht |
+| `python3 <REPO>/integrationen/claude-code/claude_sprechen.py nochmal` | spielt die letzte Antwort, die dieses Gerät gespielt hat, noch einmal, unter derselben Sperre; kehrt sofort zurück. Bei stummem Gerät nicht. Ältere Antworten: Verlauf (unten) |
 | `python3 <REPO>/integrationen/claude-code/claude_sprechen.py taste-stumm` | legt den Stummschalter um wie `/sprechen stumm` und `/sprechen laut`, je nachdem, ob dieses Gerät gerade stumm ist, und gibt die Meldung aus. Die Geräte liest es aus der Einstellungsdatei und aus `settings.json`; ssh muss ohne Rückfrage durchgehen |
 
 Für „Nochmal“ schreibt der Player unter der Sperre den Ton mit
@@ -544,6 +545,40 @@ PATH, weil die App ohne startet. Die Bezeichnungen in der Oberfläche können je
 abweichen.
 
 **Linux mit GNOME:** Einstellungen, Tastatur, „Eigene Tastenkürzel“, mit demselben Befehl.
+
+## Verlauf: frühere Antworten noch einmal
+
+Stop- und Notification-Hook schreiben den Text jeder Sprechmarke in einen Verlauf, bevor sie
+ein Gerät wählen. Im Verlauf steht deshalb auch, was nicht klang: bei stummem Gerät, wenn kein
+Gerät in Benutzung war oder wenn die Antwort auf einem anderen Gerät der Gerätewahl lief. Solche
+Einträge tragen den Vermerk „nicht gespielt“. Rechnet der Mac im Fernbetrieb für ein anderes Gerät
+(`SPRECHEN_ENTFERNT` dort), schreibt er dessen Antworten zusätzlich in seinen eigenen Verlauf, mit
+dem Projekt aus der Ansage „Aus …“. Das andere Gerät braucht dafür kein Update, ohne Ansage
+(`SPRECHEN_ANSAGE=0` dort) fehlt nur das Projekt. Antworten, die dort still blieben, rechnet der
+Mac nicht und kennt sie deshalb nicht. Feste Sätze wie „Claude wartet auf deine Freigabe.“
+und der Ersatzsatz ohne Marke kommen nicht hinein.
+
+| Befehl | Wirkung |
+|---|---|
+| `claude_sprechen.py verlauf` | listet die Einträge, neueste zuerst, mit Nummer, Zeit, Projekt und Textanfang |
+| `claude_sprechen.py verlauf --json [--anzahl N]` | dasselbe als eine JSON-Zeile, für die Mac-App |
+| `claude_sprechen.py nochmal N` | vertont Eintrag N neu (1 ist der neueste) |
+| `claude_sprechen.py nochmal --kennung ID` | vertont den Eintrag mit dieser Kennung neu |
+| `claude_sprechen.py verlauf --loeschen` | löscht den ganzen Verlauf |
+
+Abgespielt wird nicht der Ton von damals, sondern der Text neu vertont: mit der Stimme des
+Eintrags, Tempo und Lautstärke wie jetzt eingestellt, ohne Ansage des Projekts. Qwen3-TTS spricht
+nie zweimal gleich, die Wiederholung ist also inhaltlich gleich, aber nicht wortgleich betont.
+Eine abgebrochene Antwort kommt so ganz. Gespielt wird über die Gerätewahl wie eine Antwort, also
+auf dem Gerät, das zuletzt benutzt wurde, und das ist bei einem Klick im Menü dieses. Ein Stumm
+gilt auch hier, Stoppwort und `taste-stopp` brechen ab. Unter Windows geht der Verlauf ebenso, nur
+`nochmal` ohne Argument nicht.
+
+Der Verlauf liegt in `~/.cache/stimmwerk/verlauf/` auf dem Rechner, auf dem Claude Code läuft,
+eine Datei je Antwort mit Rechten 600, der Ordner mit 700. Was älter als sieben Tage ist, löscht
+das nächste Schreiben; bei rund 250 Antworten am Tag ist das rund 1 MB. Die Texte sind Antworten
+von Claude aus deinen Projekten. Sie verlassen den Rechner nicht, eine Sicherung wie Time Machine
+nimmt sie aber mit, solange `~/.cache` darin eingeschlossen ist.
 
 ## Am Handy: Datei statt Ton (`/sprechen datei`)
 

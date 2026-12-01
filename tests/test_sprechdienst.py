@@ -757,6 +757,71 @@ class SprecherUebersteht(unittest.TestCase):
 
 
 @unittest.skipUnless(ABHAENGIG, "numpy und soundfile fehlen")
+class FremderVerlauf(unittest.TestCase):
+    """Aufträge anderer Geräte (über ssh, mit Quelle) schreibt der Aufruf mit --liefern in den
+    Verlauf dieses Rechners, über verlauf_merken aus dem Hook-Skript. HOME im Testordner."""
+
+    def setUp(self):
+        import sprechdienst
+        self.s = sprechdienst
+        self.tmp = Path(tempfile.mkdtemp(prefix="fremd"))
+        self.ordner = self.tmp / ".cache" / "stimmwerk" / "verlauf"
+        umgebung = {k: v for k, v in os.environ.items() if k != sprechdienst.VERLAUF_GEMERKT}
+        self.env = unittest.mock.patch.dict(os.environ, {**umgebung, "HOME": str(self.tmp),
+                                                         "SSH_CONNECTION": "192.0.2.2 5 192.0.2.1 22"},
+                                            clear=True)
+        self.env.start()
+        # Wie im echten Aufruf: Das Hook-Skript ist noch nicht importiert (am 01.12.2026 ging
+        # es nur im Test, weil test_claude_code es schon geladen hatte)
+        self.module = unittest.mock.patch.dict(sys.modules)
+        self.module.start()
+        sys.modules.pop("claude_sprechen", None)
+
+    def tearDown(self):
+        self.module.stop()
+        self.env.stop()
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _eintraege(self) -> list[dict]:
+        return [json.loads(p.read_text(encoding="utf-8")) for p in self.ordner.glob("*.json")]
+
+    def test_auftrag_eines_anderen_geraets(self):
+        self.s.fremden_auftrag_merken(" Hallo. ", "dozent", "sitzung-b", "Aus Mein Projekt.")
+        [eintrag] = self._eintraege()
+        self.assertEqual({k: eintrag[k] for k in ("projekt", "stimme", "quelle", "text", "still")},
+                         {"projekt": "Mein Projekt", "stimme": "dozent", "quelle": "sitzung-b",
+                          "text": "Hallo.", "still": ""})
+        # Ohne Ansage (SPRECHEN_ANSAGE=0 dort) fehlt nur das Projekt
+        self.s.fremden_auftrag_merken("Zwei.", "kollege", "sitzung-b", "")
+        self.assertEqual(sorted(e["projekt"] for e in self._eintraege()), ["", "Mein Projekt"])
+
+    def test_nur_ueber_ssh_mit_quelle_und_nicht_vom_eigenen_hook(self):
+        self.s.fremden_auftrag_merken("Probe.", "kollege", "", "")
+        with unittest.mock.patch.dict(os.environ, {self.s.VERLAUF_GEMERKT: "1"}):
+            self.s.fremden_auftrag_merken("Hook.", "kollege", "abc", "Aus X.")
+        del os.environ["SSH_CONNECTION"]
+        self.s.fremden_auftrag_merken("Lokal.", "kollege", "abc", "Aus X.")
+        self.assertEqual(self._eintraege(), [])
+
+    def test_fehlendes_hook_skript_kostet_nur_den_eintrag(self):
+        with unittest.mock.patch.object(self.s, "VERLAUF_SKRIPT", self.tmp / "fehlt.py"), \
+                self.assertLogs("sprechdienst", "WARNING"):
+            self.s.fremden_auftrag_merken("Hallo.", "kollege", "abc", "Aus X.")
+        self.assertEqual(self._eintraege(), [])
+
+    def test_liefern_schreibt_vor_dem_ton(self):
+        argv = ["sprechdienst.py", "--liefern", "--quelle", "abc", "--ansage", "Aus Notizen.",
+                "Hallo."]
+        with unittest.mock.patch.object(sys, "argv", argv), \
+                unittest.mock.patch.object(self.s, "dienst_starten", return_value=True), \
+                unittest.mock.patch.object(self.s, "empfangen", return_value=0) as empfangen:
+            self.assertEqual(self.s.main(), 0)
+        empfangen.assert_called_once()
+        self.assertEqual([(e["projekt"], e["text"]) for e in self._eintraege()],
+                         [("Notizen", "Hallo.")])
+
+
+@unittest.skipUnless(ABHAENGIG, "numpy und soundfile fehlen")
 class Datei(unittest.TestCase):
     """--datei: Der gelieferte Ton landet als MP3 (über soundfile, ohne MP3 dort als WAV) im
     festen Ordner,

@@ -29,6 +29,28 @@ enum Kennung {
     static let tempoWerte = ["0.85", "0.9", "0.95", "1.0", "1.05", "1.1", "1.15", "1.2", "1.25"]
     /// Bereich der Zeile, mit der pruefen --json ein ungültiges Tempo meldet
     static let tempoBereich = "Tempo"
+    /// Einträge im Menü Verlauf; ältere listet verlauf im Terminal
+    static let verlaufImMenue = 25
+
+    /// SF Symbols der Menüeinträge, alle ab macOS 13 vorhanden (Mindest-macOS ist 15)
+    static let symbolStatus = "waveform"
+    static let symbolStumm = "speaker.slash"
+    static let symbolStopp = "stop"
+    static let symbolNochmal = "arrow.counterclockwise"
+    static let symbolVerlauf = "clock.arrow.circlepath"
+    static let symbolStimme = "person.wave.2"
+    static let symbolTempo = "metronome"
+    static let symbolProbe = "play"
+    static let symbolGespraechsmodus = "bubble.left.and.bubble.right"
+    static let symbolEinrichten = "gearshape"
+    static let symbolPruefen = "checkmark.circle"
+    static let symbolEntfernen = "trash"
+    static let symbolDienstBeenden = "power"
+    static let symbolAnmeldung = "person.crop.circle.badge.checkmark"
+    static let symbolProtokoll = "doc.text"
+    static let symbolUeber = "info.circle"
+    static let symbolUpdates = "arrow.down.circle"
+    static let symbolBeenden = "xmark.circle"
 
     private static let home = FileManager.default.homeDirectoryForCurrentUser
     /// Ordner von Socket und Zustandsdatei (DEFAULT_SOCKET in sprechdienst.py)

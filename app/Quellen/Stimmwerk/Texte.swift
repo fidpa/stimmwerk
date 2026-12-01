@@ -18,13 +18,46 @@ enum Texte {
     static let stumm = "Stumm"
     static let stopp = "Stopp"
     static let nochmal = "Nochmal"
+    static let verlauf = "Verlauf"
+    static let verlaufLaedt = "Lädt …"
+    static let verlaufLeer = "Noch nichts gesprochen"
+    static let verlaufNichtLesbar = "Verlauf nicht lesbar"
+    static let verlaufOhneAntwort = "Die eingetragene Installation kennt noch keinen Verlauf. "
+        + "Aktualisiere sie oder stelle im Gesprächsmodus auf die App um."
+    /// Eintrag im Menü Verlauf: Zeit, Projekt und Anfang des Textes; still heißt, die Antwort
+    /// klang nicht (stumm, kein Gerät in Benutzung). Als einfacher Text für VoiceOver, das Menü
+    /// zeigt dieselben Teile formatiert (Menue.verlaufTitel)
+    static let verlaufAbstand = "   "
+    static let nichtGespielt = "(nicht gespielt)"
+    static func verlaufEintrag(wann: String, projekt: String, anfang: String,
+                               still: Bool) -> String {
+        [wann, projekt, still ? "\(nichtGespielt) \(anfang)" : anfang]
+            .filter { !$0.isEmpty }.joined(separator: verlaufAbstand)
+    }
+    static func verlaufWeitere(_ n: Int) -> String {
+        "\(n) ältere im Terminal: claude_sprechen.py verlauf"
+    }
+    static let verlaufLoeschen = "Verlauf löschen …"
+    static let verlaufLoeschenTitel = "Verlauf löschen?"
+    static let verlaufLoeschenText = "Stimmwerk löscht die Texte aller gesprochenen Antworten "
+        + "auf diesem Mac. Das lässt sich nicht rückgängig machen."
+    static let loeschen = "Löschen"
     static let stimme = "Stimme"
     static let tempo = "Tempo"
-    /// Eintrag im Menü Tempo: Dezimalkomma, zwei Stellen
-    static func tempoEintrag(_ wert: Double, standard: Bool) -> String {
-        let zahl = String(format: "%.2f", wert).replacingOccurrences(of: ".", with: ",")
-        return standard ? "\(zahl) (Standard)" : zahl
+    /// Tempo mit Dezimalkomma und zwei Stellen
+    static func tempoZahl(_ wert: Double) -> String {
+        String(format: "%.2f", wert).replacingOccurrences(of: ".", with: ",")
     }
+    /// Eintrag im Menü Tempo
+    static func tempoEintrag(_ wert: Double, standard: Bool) -> String {
+        standard ? "\(tempoZahl(wert)) (Standard)" : tempoZahl(wert)
+    }
+    /// Titel eines Untermenüs mit dem geltenden Wert: „Stimme: kollegin“
+    static func mitWert(_ name: String, _ wert: String) -> String {
+        wert.isEmpty ? name : "\(name): \(wert)"
+    }
+    static let ungueltig = "ungültig"
+    static func dienstStand(_ stand: String) -> String { "Sprechdienst: \(stand)" }
     static func tempoVonHand(_ text: String) -> String { "\(text) (von Hand eingestellt)" }
     static func tempoUngueltig(_ text: String) -> String {
         "\(text.isEmpty ? "leer" : text) (ungültig, siehe Prüfen)"
@@ -121,7 +154,7 @@ enum Texte {
     static let behalten = "Behalten"
     static let umstellen = "Auf die App umstellen"
     static let behaltenText = "Die App benutzt die eingetragene Installation für Probe, Stumm, "
-        + "Stopp, Nochmal, Stimme und Tempo."
+        + "Stopp, Nochmal, Verlauf, Stimme und Tempo."
     static let eingetragen = "Eingetragen."
 
     static let fertigImmerAn = "Öffne Claude Code und stelle eine Frage. Die erste Antwort "

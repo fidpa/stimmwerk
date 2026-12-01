@@ -21,6 +21,8 @@ Usage (als Hook, Eingabe ist das Hook-JSON auf stdin; Einrichtung: README.md dan
     .venv/bin/python integrationen/claude-code/claude_sprechen.py einstellen NAME=WERT [--json]
     python3 integrationen/claude-code/claude_sprechen.py taste-stopp  beenden, was hier klingt
     python3 integrationen/claude-code/claude_sprechen.py nochmal      letzte Antwort hier noch einmal
+    python3 integrationen/claude-code/claude_sprechen.py nochmal N | --kennung ID   aus dem Verlauf
+    python3 integrationen/claude-code/claude_sprechen.py verlauf [--json [--anzahl N]] | --loeschen
     python3 integrationen/claude-code/claude_sprechen.py taste-stumm  alle Geräte stumm oder laut
     python3 integrationen/claude-code/claude_sprechen.py datei TEXT   Datei ohne .venv, Ton über ssh
 
@@ -60,6 +62,10 @@ steht in README.md daneben; hier nur das Nötigste zum Lesen des Codes:
   während Claude schreibt.
 - taste-stopp und nochmal sind für Tastenkürzel auf dem Gerät, das spielt: Sie wirken auf
   player.lock und LETZTE_PCM daneben, wo der Dienst läuft auch auf dessen eigene Wiedergabe.
+- Stop- und Notification-Hook schreiben den Text jeder Sprechmarke in den Verlauf
+  (VERLAUF_ORDNER), bevor ein Gerät gewählt wird; feste Sätze nicht. Bleibt die Antwort still,
+  vermerkt das der Eintrag. nochmal N und nochmal --kennung vertonen einen Eintrag neu, über die
+  Gerätewahl wie eine Antwort; verlauf listet und löscht. Die Mac-App zeigt ihn im Menü.
 - /sprechen stumm und /sprechen laut (oder taste-stumm) legen die Datei STUMM neben player.lock
   auf diesem Gerät, auf den Geräten der Gerätewahl und dem Mac, der rechnet, an oder löschen
   sie. Wo sie liegt, spielt nichts (SPERRE_PY, FERN_PLAYER, abspielen, sprechen_lassen, dazu
@@ -68,7 +74,8 @@ steht in README.md daneben; hier nur das Nötigste zum Lesen des Codes:
   ob der Ton aus dem Fernbetrieb kommt oder vom Dienst hier (nach einrichten.sh, Vulkan-Karte;
   er liefert nur, kern_befehl). Der Hintergrundprozess sperrt mit msvcrt, nennt sich in
   _spielt_pfad, und ein Stopp beendet ihn mit taskkill. ssh läuft dort über Named Pipes
-  (_popen), der Command ist eine Kopie statt eines Links (link_lage). „Nochmal“ gibt es dort nicht.
+  (_popen), der Command ist eine Kopie statt eines Links (link_lage). „Nochmal“ ohne Argument
+  gibt es dort nicht, den Verlauf schon.
 
 Einstellungen über Umgebungsvariablen oder je Gerät in ~/.config/stimmwerk/sprechen.conf
 (XDG_CONFIG_HOME, eine Zeile NAME=WERT je Variable, außer SPRECHEN_AUS); die Umgebung gilt vor
@@ -284,6 +291,24 @@ FERN_BIN = ":/opt/homebrew/bin:/usr/local/bin"
 FERN_PATH = f'PATH="$PATH{FERN_BIN}"; '
 # Datei-Modus ohne MLX (datei): Frist der Ablage wie DATEI_ALTER im Dienst
 DATEI_ALTER = 7 * 24 * 3600  # Sekunden
+# Verlauf: jede Sprechmarke als Text, geschrieben vor der Gerätewahl, damit auch steht, was still
+# blieb (stumm, kein Gerät in Benutzung, auf einem anderen Gerät gespielt). nochmal --kennung
+# vertont neu; der Ton ist deshalb nicht wortgleich. Unter HOME wie player.lock, nicht unter
+# XDG_RUNTIME_DIR, das unter Linux mit dem Abmelden verschwindet. Je Eintrag <kennung>.json
+# mit Rechten 600, die Kennung ist die Zeit in Nanosekunden und die PID
+VERLAUF_ORDNER = Path(".cache") / "stimmwerk" / "verlauf"
+VERLAUF_ALTER = 7 * 24 * 3600  # Sekunden; rund 250 Antworten am Tag sind rund 1 MB je Woche
+VERLAUF_MAX = 5000  # Sicherung, falls an einem Tag ungewöhnlich viel gesprochen wird
+VERLAUF_KENNUNG = re.compile(r"\d+-\d+\Z")
+VERLAUF_ANFANG = 60  # Zeichen des Textanfangs in Menü und Liste
+VERLAUF_QUELLE = "verlauf"  # Quelle beim Neuvertonen, für Stoppwort und taste-stopp
+# Aufträge, die über ssh von einem anderen Gerät kommen, schreibt sprechdienst.py auf dem Mac, der
+# rechnet, in dessen Verlauf. Ist der Aufrufer selbst ein Hook dieses Skripts, steht der Eintrag
+# schon hier; die Variable sagt das dem Kind, auch wenn Claude Code in einer ssh-Sitzung läuft.
+# Über ssh kommt sie nicht mit, ssh reicht keine Umgebung weiter
+VERLAUF_GEMERKT = "SPRECHEN_VERLAUF_GEMERKT"
+STILL_STUMM = "stumm"
+STILL_KEIN_GERAET = "kein-geraet"
 SPIELER_WAHL = (
     "if command -v paplay >/dev/null 2>&1; then "
     "exec paplay --raw --rate=24000 --channels=1 --format=s16le; "
@@ -979,16 +1004,18 @@ def _kennung(quelle: str) -> str:
     return hashlib.sha256(quelle.encode()).hexdigest()[:16] if quelle else "ohne"
 
 
-def wiedergabe_starten(args: list[str], text: str, quelle: str) -> None:
+def wiedergabe_starten(args: list[str], text: str, quelle: str, kennung: str = "") -> None:
     """Wiedergabe an einen eigenen Prozess in eigener Sitzung übergeben und zurückkehren:
-    Ein Hook, der bis zum Ende der Ausgabe liefe, stieße an das Zeitlimit von Claude Code."""
+    Ein Hook, der bis zum Ende der Ausgabe liefe, stieße an das Zeitlimit von Claude Code.
+    kennung nennt den Eintrag im Verlauf, in dem der Prozess eine stille Antwort vermerkt."""
     ordner = zustand_ordner()
     ordner.mkdir(parents=True, exist_ok=True)
     with open(ordner / "wiedergabe.log", "a", encoding="utf-8") as protokoll:
         kind = subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "abspielen"],
                                 stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
                                 stderr=protokoll, **_hintergrund())
-    kind.stdin.write(json.dumps({"args": args, "text": text, "quelle": quelle}).encode())
+    kind.stdin.write(json.dumps({"args": args, "text": text, "quelle": quelle,
+                                 "kennung": kennung}).encode())
     kind.stdin.close()
 
 
@@ -1012,10 +1039,12 @@ def abspielen(auftrag: dict) -> int:
             geraet = geraet_waehlen(geraete())
             if geraet is None:
                 log.info("kein Gerät in Benutzung, die Antwort bleibt stumm")
+                verlauf_still(str(auftrag.get("kennung") or ""), STILL_KEIN_GERAET)
                 return 0
         if geraet in (None, HIER) and stumm_seit() is not None:
             # Spielt ein anderes Gerät, prüft dessen Halter (SPERRE_PY) seine eigene Datei
             log.info("stumm geschaltet, die Antwort bleibt still")
+            verlauf_still(str(auftrag.get("kennung") or ""), STILL_STUMM)
             return 0
         if geraet == HIER and not ziel and not WINDOWS:
             # Rechnet und spielt dieses Gerät, spielt der Dienst selbst wie ohne Gerätewahl.
@@ -1077,6 +1106,7 @@ def abspielen(auftrag: dict) -> int:
                 # Endet der Player vorzeitig, stirbt ssh an SIGPIPE; kein Fehler des Macs
                 if spieler.returncode == STUMM_RC:
                     log.info("%s ist stumm geschaltet, die Antwort bleibt still", geraet or HIER)
+                    verlauf_still(str(auftrag.get("kennung") or ""), STILL_STUMM)
                 elif spieler.returncode == 0 and ssh.returncode != 0:
                     log.error("sprechen.sh auf %s endete mit %s", ziel or HIER, ssh.returncode)
                 elif spieler.returncode != 0:
@@ -1603,29 +1633,266 @@ def taste_stumm() -> int:
     return 0
 
 
-def sprechen_lassen(eingabe: dict, text: str) -> None:
-    """Text mit Stimme, Sitzung und Ansage an den Dienst, über Gerätewahl oder Fernbetrieb in
-    einem Hintergrundprozess, sonst direkt."""
+def sprechen_lassen(eingabe: dict, text: str, marke: str = "") -> None:
+    """Text mit Stimme, Sitzung und Ansage an den Dienst. marke ist der Teil des Textes, der aus
+    einer Sprechmarke stammt; nur er kommt in den Verlauf, feste Sätze nicht."""
     sitzung = str(eingabe.get("session_id") or "")
-    quelle = ["--quelle", sitzung] if sitzung else []
-    name = ansage(eingabe) if quelle and os.environ.get("SPRECHEN_ANSAGE") != "0" else ""
-    sprechen = ["-v", projekt_stimme(eingabe),
+    name = ansage(eingabe) if sitzung and os.environ.get("SPRECHEN_ANSAGE") != "0" else ""
+    stimme = projekt_stimme(eingabe)
+    kennung = verlauf_merken(eingabe, marke, stimme) if marke else ""
+    vertonen(text, stimme, sitzung, name, kennung)
+
+
+def vertonen(text: str, stimme: str, quelle: str, name: str = "", kennung: str = "") -> int:
+    """Text an den Dienst, über Gerätewahl oder Fernbetrieb in einem Hintergrundprozess, sonst
+    direkt. kennung nennt den Eintrag im Verlauf, den eine stille Antwort vermerkt. Exit-Code:
+    0 übergeben oder still, sonst 1."""
+    sprechen = ["-v", stimme,
                 "-t", os.environ.get("SPRECHEN_TEMPO", TEMPO),
-                "--lauter", os.environ.get("SPRECHEN_LAUTER", LAUTER), *quelle,
-                *(["--ansage", name] if name else [])]
+                "--lauter", os.environ.get("SPRECHEN_LAUTER", LAUTER),
+                *(["--quelle", quelle] if quelle else []),
+                *(["--ansage", name] if name and quelle else [])]
     if WINDOWS and not os.environ.get("SPRECHEN_ENTFERNT") and kern_python() is None:
         log.error(OHNE_RECHNER_WINDOWS)
-    elif os.environ.get("SPRECHEN_ENTFERNT") or geraete() or WINDOWS:
+        return 1
+    if os.environ.get("SPRECHEN_ENTFERNT") or geraete() or WINDOWS:
         # Unter Windows auch ohne Fernbetrieb: Der Dienst dort liefert nur, gespielt wird im
         # Hintergrundprozess mit ffplay wie im Fernbetrieb
         try:
-            wiedergabe_starten(sprechen, text, sitzung)
+            wiedergabe_starten(sprechen, text, quelle, kennung)
         except OSError as e:
             log.error("Wiedergabe nicht startbar: %s", e)
-    elif stumm_seit() is not None:
+            return 1
+        return 0
+    if stumm_seit() is not None:
         log.info("stumm geschaltet, die Antwort bleibt still")
+        verlauf_still(kennung, STILL_STUMM)
+        return 0
+    return 0 if aufrufen([*sprechen, "-"], text) == 0 else 1
+
+
+# --- Verlauf -----------------------------------------------------------------------------
+
+def verlauf_ordner() -> Path:
+    """VERLAUF_ORDNER unter HOME, bei jedem Aufruf neu: Tests mit eigenem HOME treffen so nie
+    den echten Verlauf."""
+    return Path.home() / VERLAUF_ORDNER
+
+
+def _verlauf_schreiben(pfad: Path, eintrag: dict) -> None:
+    """Eintrag mit Rechten 600 unter einem Zwischennamen schreiben, dann ersetzen: Wer liest,
+    sieht nie eine halbe Datei."""
+    neu = pfad.with_name(f"{pfad.name}.{os.getpid()}")
+    with open(neu, "w", encoding="utf-8") as datei:
+        os.chmod(neu, 0o600)
+        json.dump(eintrag, datei, ensure_ascii=False)
+    os.replace(neu, pfad)
+
+
+def _verlauf_aufraeumen(ordner: Path) -> None:
+    """Dateien älter als VERLAUF_ALTER löschen, dazu die ältesten über VERLAUF_MAX hinaus. Die
+    Kennung beginnt mit der Zeit in Nanosekunden, nach Namen sortiert ist das die Zeitfolge."""
+    grenze = time.time() - VERLAUF_ALTER
+    bleiben = []
+    for datei in ordner.iterdir():
+        try:
+            if datei.stat().st_mtime < grenze:
+                datei.unlink()
+            elif datei.name.endswith(".json"):
+                bleiben.append(datei)
+        except OSError:
+            pass  # eine zweite Sitzung räumt gerade dieselbe Datei weg
+    for datei in sorted(bleiben)[:max(0, len(bleiben) - VERLAUF_MAX + 1)]:
+        datei.unlink(missing_ok=True)
+
+
+def verlauf_merken(eingabe: dict, text: str, stimme: str, projekt_name: str | None = None) -> str:
+    """Text einer Sprechmarke in den Verlauf, bevor ein Gerät gewählt wird: So steht dort auch,
+    was still blieb. Gibt die Kennung zurück, leer, wenn nichts geschrieben wurde. Ein Fehler
+    hält die Antwort nicht auf. projekt_name ersetzt das Projekt aus der Eingabe; so ruft es
+    sprechdienst.py für Aufträge anderer Geräte auf (fremden_auftrag_merken)."""
+    kennung = f"{time.time_ns()}-{os.getpid()}"
+    name = projekt(eingabe) if projekt_name is None else projekt_name
+    eintrag = {"zeit": time.time(), "projekt": name, "stimme": stimme,
+               "quelle": str(eingabe.get("session_id") or ""), "text": text, "still": ""}
+    ordner = verlauf_ordner()
+    try:
+        ordner.mkdir(parents=True, exist_ok=True)
+        os.chmod(ordner, 0o700)
+        _verlauf_aufraeumen(ordner)
+        _verlauf_schreiben(ordner / f"{kennung}.json", eintrag)
+    except OSError as e:
+        log.error("Verlauf nicht geschrieben: %s", e)
+        return ""
+    return kennung
+
+
+def verlauf_still(kennung: str, grund: str) -> None:
+    """Vermerkt im Eintrag, dass die Antwort still blieb (STILL_STUMM, STILL_KEIN_GERAET)."""
+    if not kennung:
+        return
+    pfad = verlauf_ordner() / f"{kennung}.json"
+    try:
+        eintrag = json.loads(pfad.read_text(encoding="utf-8"))
+        if isinstance(eintrag, dict):
+            eintrag["still"] = grund
+            _verlauf_schreiben(pfad, eintrag)
+    except FileNotFoundError:
+        pass  # inzwischen gelöscht
+    except (OSError, ValueError) as e:
+        log.error("Verlauf nicht ergänzt: %s", e)
+
+
+def verlauf_lesen() -> list[dict]:
+    """Alle Einträge, neueste zuerst, je mit kennung. Fehlt der Ordner, ist die Liste leer; ist
+    er nicht lesbar, OSError. Eine Datei, die beim Lesen verschwindet oder kaputt ist, fehlt."""
+    ordner = verlauf_ordner()
+    try:
+        namen = os.listdir(ordner)
+    except FileNotFoundError:
+        return []
+    eintraege = []
+    for name in namen:
+        kennung = name[:-5]
+        if not name.endswith(".json") or not VERLAUF_KENNUNG.match(kennung):
+            continue
+        try:
+            eintrag = json.loads((ordner / name).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(eintrag, dict) or not isinstance(eintrag.get("text"), str):
+            continue
+        zeit = eintrag.get("zeit")
+        eintrag["zeit"] = float(zeit) if isinstance(zeit, (int, float)) else 0.0
+        eintrag["kennung"] = kennung
+        eintraege.append(eintrag)
+    eintraege.sort(key=lambda e: (e["zeit"], e["kennung"]), reverse=True)
+    return eintraege
+
+
+def _wann(zeit: float, jetzt: float) -> str:
+    """Uhrzeit, wenn der Eintrag von heute ist, sonst mit Tag und Monat."""
+    t = time.localtime(zeit)
+    if t[:3] == time.localtime(jetzt)[:3]:
+        return time.strftime("%H:%M", t)
+    return time.strftime("%d.%m. %H:%M", t)
+
+
+def _anfang(text: str) -> str:
+    """Anfang des Textes für Menü und Liste, gekürzt an einer Wortgrenze."""
+    text = " ".join(text.split())
+    if len(text) <= VERLAUF_ANFANG:
+        return text
+    schnitt = text.rfind(" ", 0, VERLAUF_ANFANG)
+    if schnitt < VERLAUF_ANFANG // 2:
+        schnitt = VERLAUF_ANFANG
+    return text[:schnitt].rstrip(" ,;:-") + " …"
+
+
+def verlauf_befehl(argumente: list[str]) -> int:
+    """verlauf: Liste der gesprochenen Antworten, neueste zuerst; --loeschen löscht sie.
+    Exit 0, 1 bei nicht lesbarem Verlauf, 2 bei falschem Aufruf. Mit --json immer eine Zeile
+    mit ok und eintraege (oder geloescht), damit die App leer von kaputt unterscheidet."""
+    parser = argparse.ArgumentParser(prog="claude_sprechen.py verlauf",
+                                     description="Verlauf der gesprochenen Antworten")
+    parser.add_argument("--json", action="store_true", help="Ergebnis als JSON")
+    parser.add_argument("--anzahl", type=int, default=0, metavar="N",
+                        help="nur die neuesten N Einträge (Standard: alle)")
+    parser.add_argument("--loeschen", action="store_true", help="den ganzen Verlauf löschen")
+    args = parser.parse_args(argumente)
+    if args.anzahl < 0:
+        parser.error("--anzahl muss 0 oder größer sein")
+
+    def fehler(text: str) -> int:
+        if args.json:
+            print(json.dumps({"ok": False, "fehler": text}, ensure_ascii=False))
+        log.error("%s", text)
+        return 1
+
+    ordner = verlauf_ordner()
+    if args.loeschen:
+        try:
+            anzahl = sum(1 for n in os.listdir(ordner) if n.endswith(".json"))
+            shutil.rmtree(ordner)
+        except FileNotFoundError:
+            anzahl = 0
+        except OSError as e:
+            return fehler(f"Verlauf nicht gelöscht: {e}")
+        if args.json:
+            print(json.dumps({"ok": True, "geloescht": anzahl}))
+        else:
+            print(f"{anzahl} Einträge gelöscht.")
+        return 0
+    try:
+        eintraege = verlauf_lesen()
+    except OSError as e:
+        return fehler(f"Verlauf nicht lesbar: {e}")
+    gezeigt = eintraege[:args.anzahl] if args.anzahl else eintraege
+    jetzt = time.time()
+    if args.json:
+        print(json.dumps({"ok": True, "weitere": len(eintraege) - len(gezeigt), "eintraege": [
+            {"kennung": e["kennung"], "wann": _wann(e["zeit"], jetzt),
+             "projekt": str(e.get("projekt") or ""), "anfang": _anfang(e["text"]),
+             "text": e["text"], "still": str(e.get("still") or "")} for e in gezeigt]},
+            ensure_ascii=False))
+        return 0
+    if not gezeigt:
+        print("Der Verlauf ist leer.")
+        return 0
+    breite = max(len(str(e.get("projekt") or "")) for e in gezeigt)
+    for nummer, e in enumerate(gezeigt, 1):
+        projekt_name = str(e.get("projekt") or "")
+        still = "(nicht gespielt) " if e.get("still") else ""
+        print(f"{nummer:>3}  {_wann(e['zeit'], jetzt):>12}  "
+              f"{projekt_name:<{breite}}  {still}{_anfang(e['text'])}")
+    return 0
+
+
+def verlauf_spielen(eintrag: dict) -> int:
+    """Eintrag neu vertonen, über die Gerätewahl wie eine Antwort: Wer im Menü klickt, hat das
+    Gerät gerade benutzt. Stimme aus dem Eintrag, Tempo und Lautstärke wie eingestellt, Quelle
+    VERLAUF_QUELLE (Stoppwort und taste-stopp treffen sie), keine Ansage, kein neuer Eintrag."""
+    if stumm_seit() is not None:
+        log.error("Dieses Gerät ist stumm geschaltet, /sprechen laut hebt es auf")
+        return 1
+    standard = os.environ.get("SPRECHEN_STIMME", STIMME)
+    stimme = str(eintrag.get("stimme") or standard)
+    vorhanden = vorhandene_stimmen()
+    if vorhanden and stimme not in vorhanden:
+        stimme = standard
+    return vertonen(eintrag["text"], stimme, VERLAUF_QUELLE)
+
+
+def nochmal_befehl(argumente: list[str]) -> int:
+    """nochmal: ohne Argument die letzte Ausgabe dieses Geräts (letzte.pcm), mit N oder
+    --kennung einen Eintrag des Verlaufs, neu vertont. Exit 0, 1 Fehler, 2 falscher Aufruf."""
+    parser = argparse.ArgumentParser(prog="claude_sprechen.py nochmal",
+                                     description="eine frühere Antwort noch einmal")
+    gruppe = parser.add_mutually_exclusive_group()
+    gruppe.add_argument("nummer", nargs="?", type=int,
+                        help="Eintrag des Verlaufs, 1 ist der neueste")
+    gruppe.add_argument("--kennung", help="Eintrag des Verlaufs mit dieser Kennung")
+    args = parser.parse_args(argumente)
+    if args.nummer is None and args.kennung is None:
+        return nochmal()
+    if args.kennung is not None and not VERLAUF_KENNUNG.match(args.kennung):
+        log.error("Keine gültige Kennung: %s", args.kennung)
+        return 1
+    if args.nummer is not None and args.nummer < 1:
+        parser.error("die Nummer beginnt bei 1")
+    try:
+        eintraege = verlauf_lesen()
+    except OSError as e:
+        log.error("Verlauf nicht lesbar: %s", e)
+        return 1
+    if args.kennung is not None:
+        eintrag = next((e for e in eintraege if e["kennung"] == args.kennung), None)
     else:
-        aufrufen([*sprechen, "-"], text)
+        eintrag = eintraege[args.nummer - 1] if args.nummer <= len(eintraege) else None
+    if eintrag is None:
+        log.error("Diesen Eintrag gibt es im Verlauf nicht (mehr)")
+        return 1
+    return verlauf_spielen(eintrag)
 
 
 def hinweis(eingabe: dict) -> str:
@@ -2142,7 +2409,7 @@ def pruefen(als_json: bool = False) -> int:
 
     if als_json:
         # hooks_kern: die Hook-Skripte, die settings.json aufruft. Die App ruft für Probe,
-        # Stumm und Nochmal diese Installation auf, nicht unbedingt die eigene
+        # Stumm, Nochmal und Verlauf diese Installation auf, nicht unbedingt die eigene
         print(json.dumps({"ok": not probleme, "probleme": probleme, "hinweise": hinweise,
                           "kern": str(SKRIPT), "version": hier, "hooks_kern": installationen,
                           "zeilen": zeilen}, ensure_ascii=False))
@@ -2867,6 +3134,9 @@ def utf8_unter_windows() -> None:
 def main() -> int:
     bundle_abschirmen()
     utf8_unter_windows()
+    # Was dieses Skript an sprechen.sh gibt, merkt es selbst oder will es nicht im Verlauf
+    # (nochmal); sprechdienst.py schreibt dann keinen zweiten Eintrag
+    os.environ[VERLAUF_GEMERKT] = "1"
     if sys.argv[1:2] == ["datei"]:
         # Ein Befehl mit eigenen Optionen und Text, kein Hook
         logging.basicConfig(stream=sys.stderr, level=logging.INFO, format="%(message)s")
@@ -2879,6 +3149,13 @@ def main() -> int:
     if sys.argv[1:2] == ["einstellen"]:
         logging.basicConfig(stream=sys.stderr, level=logging.INFO, format="%(message)s")
         return einstellen(sys.argv[2:])
+    # Verlauf und Nochmal: Die Einstellungsdatei gilt, weil Gerätewahl und Player daraus kommen
+    if sys.argv[1:2] in (["verlauf"], ["nochmal"]):
+        logging.basicConfig(stream=sys.stderr, level=logging.INFO, format="%(message)s")
+        konfig_anwenden(melden=sys.argv[1] == "nochmal")
+        if sys.argv[1] == "verlauf":
+            return verlauf_befehl(sys.argv[2:])
+        return nochmal_befehl(sys.argv[2:])
     if sys.argv[1:3] == ["pruefen", "--json"]:
         logging.basicConfig(stream=sys.stderr, level=logging.INFO, format="%(message)s")
         konfig_anwenden(melden=False)
@@ -2886,7 +3163,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Claude-Code-Hooks für den Sprechdienst")
     # abspielen ist intern: der Hintergrundprozess des Fernbetriebs
     parser.add_argument("ereignis", choices=["stop", "prompt", "start", "notification",
-                                             "pruefen", "abspielen", "taste-stopp", "nochmal",
+                                             "pruefen", "abspielen", "taste-stopp",
                                              "taste-stumm"])
     try:
         args = parser.parse_args()
@@ -2903,8 +3180,6 @@ def main() -> int:
     # Tastenkürzel lesen kein stdin: Eine Kurzbefehle-App reicht womöglich nichts herein
     if args.ereignis == "taste-stopp":
         return taste_stopp()
-    if args.ereignis == "nochmal":
-        return nochmal()
     if args.ereignis == "taste-stumm":
         return taste_stumm()
 
@@ -3004,6 +3279,8 @@ def main() -> int:
                              ensure_ascii=False))
         return 0
 
+    # Nur Text aus einer Sprechmarke kommt in den Verlauf, keine festen Sätze
+    marke = ""
     if args.ereignis == "notification":
         text = hinweis(eingabe)
         # Erst die Antwort, dann der Satz, warum Claude wartet; hinweis prüft den Modus
@@ -3023,12 +3300,13 @@ def main() -> int:
             return 0
         if text:
             gesprochen_merken(sitzung, text, GESPROCHEN_STOP)
+            marke = text
         if not text and not pausiert(eingabe) and gespraechsmodus(eingabe) == "an":
             # Die Zeile zählt, wie oft Claude die Marke vergisst
             protokollieren(f"Antwort ohne Sprechmarke, Ersatzsatz ({_kennung(sitzung)})")
             text = ERSATZ
     if text:
-        sprechen_lassen(eingabe, text)
+        sprechen_lassen(eingabe, text, marke)
     return 0
 
 

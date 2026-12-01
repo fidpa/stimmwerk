@@ -1684,6 +1684,222 @@ class Tastenkuerzel(unittest.TestCase):
         self.assertFalse((self.ordner / "stumm").exists())
 
 
+class Verlauf(unittest.TestCase):
+    """Verlauf der Sprechmarken: Stop- und Notification-Hook schreiben, verlauf listet und
+    löscht, nochmal N und --kennung vertonen neu. HOME im Testordner, ein falsches sprechen.sh
+    schreibt Argumente und stdin mit."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="verlauf"))
+        self.protokoll = self.tmp / "aufruf.txt"
+        (self.tmp / "sprechen.sh").write_text(
+            f'printf "%s\\n" "$*" > "{self.protokoll}"\ncat >> "{self.protokoll}"\n',
+            encoding="utf-8")
+        self.ordner = self.tmp / ".cache" / "stimmwerk" / "verlauf"
+
+    def tearDown(self):
+        for pfad in (self.ordner, self.ordner.parent):
+            if pfad.exists():
+                pfad.chmod(0o700)
+        shutil.rmtree(self.tmp)
+
+    def _env(self) -> dict:
+        return {"STIMMWERK_DIR": str(self.tmp), "PATH": "/usr/bin:/bin", "HOME": str(self.tmp),
+                "XDG_RUNTIME_DIR": str(self.tmp / "run")}
+
+    def _lauf(self, *argumente: str, eingabe: dict | None = None) -> subprocess.CompletedProcess:
+        self.protokoll.unlink(missing_ok=True)
+        return subprocess.run([sys.executable, str(SKRIPT), *argumente],
+                              input=json.dumps(eingabe or {}), text=True, capture_output=True,
+                              env=self._env(), timeout=30)
+
+    def _aufruf(self) -> str:
+        return self.protokoll.read_text(encoding="utf-8") if self.protokoll.exists() else ""
+
+    def _eintraege(self) -> list[dict]:
+        if not self.ordner.exists():
+            return []
+        return [json.loads(p.read_text(encoding="utf-8"))
+                for p in sorted(self.ordner.glob("*.json"))]
+
+    def _anlegen(self, kennung: str, zeit: float, text: str, **felder) -> None:
+        self.ordner.mkdir(parents=True, exist_ok=True)
+        (self.ordner / f"{kennung}.json").write_text(json.dumps(
+            {"zeit": zeit, "projekt": "notizen", "stimme": "kollege", "quelle": "abc",
+             "text": text, "still": "", **felder}), encoding="utf-8")
+
+    def _liste(self, *argumente: str) -> dict:
+        lauf = self._lauf("verlauf", "--json", *argumente)
+        self.assertEqual(lauf.returncode, 0, lauf.stderr)
+        return json.loads(lauf.stdout)
+
+    def test_stop_mit_marke_legt_einen_eintrag_an(self):
+        lauf = self._lauf("stop", eingabe={"session_id": "abc", "cwd": "/x/projekte/notizen",
+                                           "last_assistant_message": "Text <!-- sprechen: Hallo. -->"})
+        self.assertEqual(lauf.returncode, 0)
+        self.assertTrue(self._aufruf().endswith("\nHallo."))
+        [eintrag] = self._eintraege()
+        self.assertEqual({k: eintrag[k] for k in ("projekt", "stimme", "quelle", "text", "still")},
+                         {"projekt": "notizen", "stimme": "kollege", "quelle": "abc",
+                          "text": "Hallo.", "still": ""})
+        self.assertAlmostEqual(eintrag["zeit"], time.time(), delta=60)
+        self.assertEqual(self.ordner.stat().st_mode & 0o777, 0o700)
+        [datei] = self.ordner.iterdir()
+        self.assertEqual(datei.stat().st_mode & 0o777, 0o600)
+        self.assertRegex(datei.name, r"^\d+-\d+\.json$")
+
+    def test_feste_saetze_kommen_nicht_in_den_verlauf(self):
+        # Gesprächsmodus an, Antwort ohne Marke: Der Ersatzsatz klingt, gemerkt wird nichts
+        self._lauf("start", eingabe={"session_id": "abc", "source": "startup"})
+        self._lauf("stop", eingabe={"session_id": "abc", "last_assistant_message": "Text."})
+        self.assertTrue(self._aufruf().endswith("Fertig, die Antwort steht im Text."))
+        # Ein Hinweis ohne Marke davor ebenso
+        transkript = self.tmp / "sitzung.jsonl"
+        transkript.write_text(json.dumps(START) + "\n", encoding="utf-8")
+        hinweis = {"session_id": "abc", "notification_type": "permission_prompt",
+                   "message": "Claude needs your permission", "transcript_path": str(transkript)}
+        self._lauf("notification", eingabe=hinweis)
+        self.assertTrue(self._aufruf().endswith("Claude wartet auf deine Freigabe."))
+        self.assertEqual(self._eintraege(), [])
+        # Mit Marke davor kommt nur die Marke hinein, nicht der feste Satz
+        frage = {"type": "assistant", "message": {"role": "assistant", "content": [
+            {"type": "text", "text": "Fertig. <!-- sprechen: Darf ich posten? -->"},
+            {"type": "tool_use", "name": "AskUserQuestion", "input": {}}]}}
+        transkript.write_text(json.dumps(START) + "\n" + json.dumps(frage) + "\n",
+                              encoding="utf-8")
+        self._lauf("notification", eingabe=hinweis)
+        self.assertTrue(self._aufruf().endswith("Darf ich posten? Claude wartet auf deine Freigabe."))
+        self.assertEqual([e["text"] for e in self._eintraege()], ["Darf ich posten?"])
+        # Der Stop-Hook danach spricht die Marke nicht noch einmal und merkt sie nicht doppelt
+        self._lauf("stop", eingabe={"session_id": "abc", "last_assistant_message":
+                                    "Fertig. <!-- sprechen: Darf ich posten? -->"})
+        self.assertEqual(len(self._eintraege()), 1)
+
+    def test_stumm_vermerkt_die_stille_antwort(self):
+        (self.tmp / ".cache" / "stimmwerk").mkdir(parents=True)
+        (self.tmp / ".cache" / "stimmwerk" / "stumm").touch()
+        self._lauf("stop", eingabe={"session_id": "abc",
+                                    "last_assistant_message": "<!-- sprechen: Still. -->"})
+        self.assertEqual(self._aufruf(), "")
+        self.assertEqual([(e["text"], e["still"]) for e in self._eintraege()], [("Still.", "stumm")])
+        lauf = self._lauf("verlauf")
+        self.assertIn("(nicht gespielt) Still.", lauf.stdout)
+
+    def test_verlauf_ohne_ordner_ist_leer(self):
+        self.assertEqual(self._liste(), {"ok": True, "weitere": 0, "eintraege": []})
+        self.assertIn("leer", self._lauf("verlauf").stdout)
+
+    @unittest.skipIf(getattr(os, "geteuid", lambda: 1)() == 0, "root liest jeden Ordner")
+    def test_nicht_lesbarer_verlauf_ist_ein_fehler(self):
+        self._anlegen("1-1", 1.0, "Eins.")
+        self.ordner.chmod(0)
+        lauf = self._lauf("verlauf", "--json")
+        self.assertEqual(lauf.returncode, 1)
+        self.assertFalse(json.loads(lauf.stdout)["ok"])
+        self.assertEqual(self._lauf("nochmal", "1").returncode, 1)
+
+    def test_liste_neueste_zuerst_mit_anzahl_und_kurzem_anfang(self):
+        jetzt = time.time()
+        lang = "Das ist ein langer Satz, " * 6
+        self._anlegen("1000-1", jetzt - 3 * 24 * 3600, "Alt.")
+        self._anlegen("3000-1", jetzt, lang)
+        self._anlegen("2000-1", jetzt - 60, "Mitte.", still="kein-geraet")
+        (self.ordner / "4000-1.json").write_text("kaputt", encoding="utf-8")
+        (self.ordner / "fremd.json").write_text("{}", encoding="utf-8")
+        liste = self._liste()
+        self.assertEqual([e["kennung"] for e in liste["eintraege"]], ["3000-1", "2000-1", "1000-1"])
+        neu, mitte, alt = liste["eintraege"]
+        self.assertRegex(neu["wann"], r"^\d\d:\d\d$")
+        self.assertRegex(alt["wann"], r"^\d\d\.\d\d\. \d\d:\d\d$")
+        self.assertEqual(neu["text"], lang)
+        self.assertTrue(neu["anfang"].endswith(" …"), neu["anfang"])
+        self.assertLessEqual(len(neu["anfang"]), 62)
+        self.assertTrue(lang.startswith(neu["anfang"][:-2]))
+        self.assertEqual((mitte["anfang"], mitte["still"], mitte["projekt"]),
+                         ("Mitte.", "kein-geraet", "notizen"))
+        teil = self._liste("--anzahl", "1")
+        self.assertEqual(([e["kennung"] for e in teil["eintraege"]], teil["weitere"]),
+                         (["3000-1"], 2))
+
+    def test_falscher_aufruf_endet_mit_2(self):
+        self.assertEqual(self._lauf("verlauf", "--anzahl", "-1").returncode, 2)
+        self.assertEqual(self._lauf("verlauf", "--gibt-es-nicht").returncode, 2)
+        self.assertEqual(self._lauf("nochmal", "2", "--kennung", "1-1").returncode, 2)
+
+    def test_loeschen(self):
+        self._anlegen("1-1", 1.0, "Eins.")
+        self._anlegen("2-1", 2.0, "Zwei.")
+        lauf = self._lauf("verlauf", "--loeschen", "--json")
+        self.assertEqual((lauf.returncode, json.loads(lauf.stdout)),
+                         (0, {"ok": True, "geloescht": 2}))
+        self.assertFalse(self.ordner.exists())
+        lauf = self._lauf("verlauf", "--loeschen")
+        self.assertIn("0 Einträge gelöscht", lauf.stdout)
+
+    def test_alte_eintraege_raeumt_das_naechste_schreiben_weg(self):
+        self._anlegen("1-1", 1.0, "Alt.")
+        alt = time.time() - 8 * 24 * 3600
+        os.utime(self.ordner / "1-1.json", (alt, alt))
+        self._lauf("stop", eingabe={"session_id": "abc",
+                                    "last_assistant_message": "<!-- sprechen: Neu. -->"})
+        self.assertEqual([e["text"] for e in self._eintraege()], ["Neu."])
+
+    def test_hoechstzahl(self):
+        import claude_sprechen
+        with mock.patch.dict(os.environ, {"HOME": str(self.tmp)}), \
+                mock.patch.object(claude_sprechen, "VERLAUF_MAX", 3):
+            kennungen = [claude_sprechen.verlauf_merken({}, f"Text {i}.", "kollege")
+                         for i in range(5)]
+            self.assertEqual([e["kennung"] for e in claude_sprechen.verlauf_lesen()],
+                             kennungen[:1:-1])
+
+    def test_nochmal_vertont_einen_eintrag_neu(self):
+        self._anlegen("1000-1", 1.0, "Älter.", stimme="dozent")
+        self._anlegen("2000-1", 2.0, "Neuer.")
+        lauf = self._lauf("nochmal", "--kennung", "1000-1")
+        self.assertEqual(lauf.returncode, 0, lauf.stderr)
+        # Stimme aus dem Eintrag, Quelle verlauf, keine Ansage
+        self.assertEqual(self._aufruf(), "-v dozent -t 1.1 --lauter 8 --quelle verlauf -\nÄlter.")
+        self.assertEqual(self._lauf("nochmal", "1").returncode, 0)
+        self.assertTrue(self._aufruf().endswith("\nNeuer."))
+        self.assertEqual(self._lauf("nochmal", "2").returncode, 0)
+        self.assertTrue(self._aufruf().endswith("\nÄlter."))
+        # Neu vertonen schreibt keinen neuen Eintrag
+        self.assertEqual(len(self._eintraege()), 2)
+
+    def test_nochmal_ohne_passenden_eintrag(self):
+        self._anlegen("1000-1", 1.0, "Eins.")
+        for argumente in (["--kennung", "9-9"], ["--kennung", "../1000-1"], ["3"]):
+            lauf = self._lauf("nochmal", *argumente)
+            self.assertEqual(lauf.returncode, 1, argumente)
+            self.assertEqual(self._aufruf(), "", argumente)
+        self.assertEqual(self._lauf("nochmal", "0").returncode, 2)
+
+    def test_nochmal_bei_stummem_geraet(self):
+        self._anlegen("1000-1", 1.0, "Eins.")
+        (self.ordner.parent / "stumm").touch()
+        lauf = self._lauf("nochmal", "1")
+        self.assertEqual((lauf.returncode, self._aufruf()), (1, ""))
+        self.assertIn("stumm", lauf.stderr)
+
+    def test_hook_sagt_dem_dienst_dass_er_selbst_merkt(self):
+        # sprechdienst.py schreibt sonst einen zweiten Eintrag, wenn Claude Code in einer
+        # ssh-Sitzung läuft (fremden_auftrag_merken)
+        (self.tmp / "sprechen.sh").write_text(
+            f'printf "%s\\n" "$SPRECHEN_VERLAUF_GEMERKT" > "{self.protokoll}"\n', encoding="utf-8")
+        self._lauf("stop", eingabe={"session_id": "abc",
+                                    "last_assistant_message": "<!-- sprechen: Hallo. -->"})
+        self.assertEqual(self._aufruf(), "1\n")
+
+    def test_nochmal_liest_die_einstellungsdatei(self):
+        self._anlegen("1000-1", 1.0, "Eins.")
+        konfig = self.tmp / ".config" / "stimmwerk" / "sprechen.conf"
+        konfig.parent.mkdir(parents=True)
+        konfig.write_text("SPRECHEN_TEMPO=1.3\n", encoding="utf-8")
+        self.assertEqual(self._lauf("nochmal", "1").returncode, 0)
+        self.assertTrue(self._aufruf().startswith("-v kollege -t 1.3 "), self._aufruf())
+
+
 class Stummschalter(unittest.TestCase):
     """/sprechen stumm und laut über ein falsches ssh, das den Befehl mit HOME unter
     geraet.<ziel> ausführt; "schlaeft" ist nicht erreichbar. Der Mac, der rechnet, hat sein
@@ -1879,6 +2095,10 @@ class Geraetewahl(unittest.TestCase):
         self.assertTrue(self._warten(lambda: self.log.exists() and
                                      "stumm" in self.log.read_text(encoding="utf-8")))
         self.assertNotIn("--liefern", self.protokoll.read_text(encoding="utf-8"))
+        # Der Verlauf hat die Antwort trotzdem, mit Vermerk
+        verlauf = self.tmp / ".cache" / "stimmwerk" / "verlauf"
+        [eintrag] = [json.loads(p.read_text(encoding="utf-8")) for p in verlauf.glob("*.json")]
+        self.assertEqual((eintrag["text"], eintrag["still"]), ("Hallo.", "kein-geraet"))
 
     def test_ohne_fernziel_rechnet_hier_und_spielt_dort(self):
         self._stop(SPRECHEN_GERAETE="hier buero", IOREG_NS="100000000000", LEERLAUF_buero="3")

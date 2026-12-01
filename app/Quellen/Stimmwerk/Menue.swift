@@ -1,8 +1,9 @@
 // Menue.swift - Symbol und Menü in der Menüleiste
 //
 // Jeder Eintrag ruft einen Befehl des Kerns auf (Plan, Abschnitt 10). Welcher Kern, entscheiden
-// die Hooks: Zeigen sie auf einen Klon, gehen Probe, Stumm, Stopp, Nochmal, Stimme und Tempo
-// dorthin, sonst in das Bundle. Einrichten und Entfernen betreffen immer die Einträge der App.
+// die Hooks: Zeigen sie auf einen Klon, gehen Probe, Stumm, Stopp, Nochmal, Verlauf, Stimme und
+// Tempo dorthin, sonst in das Bundle. Einrichten und Entfernen betreffen immer die Einträge der
+// App.
 import AppKit
 import ServiceManagement
 
@@ -22,12 +23,33 @@ final class Menue: NSObject, NSMenuDelegate {
     /// Zählt die Wahlen im Menü: Ein pruefen, das vor der letzten Wahl startete, ist veraltet
     /// (mit ssh in der Gerätewahl dauert es einige Sekunden)
     private var lesung = 0
+    /// Stand und Herkunft des Kerns aus dem letzten Status des Dienstes, für „Über“
+    private var kernStand = ""
 
     private let statuszeile = NSMenuItem(title: Texte.dienstAus, action: nil, keyEquivalent: "")
-    private lazy var stummEintrag = eintrag(Texte.stumm, #selector(stummSchalten))
+    private lazy var stummEintrag = eintrag(Texte.stumm, #selector(stummSchalten),
+                                            Kennung.symbolStumm)
     private let stimmenMenue = NSMenu()
     private let tempoMenue = NSMenu()
-    private lazy var anmeldeEintrag = eintrag(Texte.beiAnmeldung, #selector(anmeldungSchalten))
+    /// Einträge, deren Titel den geltenden Wert zeigt („Stimme: kollegin“)
+    private let stimmenEintrag = NSMenuItem(title: Texte.stimme, action: nil, keyEquivalent: "")
+    private let tempoEintrag = NSMenuItem(title: Texte.tempo, action: nil, keyEquivalent: "")
+    /// Nur sichtbar, wenn das Menü mit gedrückter Wahltaste aufgeht, wie bei WLAN und Ton
+    private lazy var dienstBeendenEintrag = eintrag(Texte.dienstBeenden, #selector(dienstBeenden),
+                                                    Kennung.symbolDienstBeenden)
+    private lazy var protokollEintrag = eintrag(Texte.protokollOeffnen, #selector(protokoll),
+                                                Kennung.symbolProtokoll)
+    private let verlaufMenue = NSMenu()
+    /// Zuletzt gelesener Verlauf (verlauf --json): Das Menü zeigt ihn sofort und baut das
+    /// Untermenü nur neu, wenn sich etwas änderte; sonst sprängen die Einträge unter dem
+    /// Mauszeiger. nil: noch nicht gelesen
+    private var verlauf: [[String: Any]]?
+    private var verlaufWeitere = 0
+    /// Grund, warum der Verlauf nicht lesbar war; nil, wenn das letzte Lesen klappte
+    private var verlaufFehler: String?
+    private var verlaufLiest = false
+    private lazy var anmeldeEintrag = eintrag(Texte.beiAnmeldung, #selector(anmeldungSchalten),
+                                              Kennung.symbolAnmeldung)
 
     func starten() {
         zustand.geaendert = { [weak self] in self?.symbolSetzen() }
@@ -42,44 +64,69 @@ final class Menue: NSObject, NSMenuDelegate {
         }
     }
 
-    private func eintrag(_ titel: String, _ aktion: Selector, _ taste: String = "") -> NSMenuItem {
+    private func eintrag(_ titel: String, _ aktion: Selector, _ symbol: String? = nil,
+                         _ taste: String = "") -> NSMenuItem {
         let e = NSMenuItem(title: titel, action: aktion, keyEquivalent: taste)
         e.target = self
+        if let symbol { Menue.symbol(e, symbol) }
         return e
     }
 
+    /// Eintrag mit Untermenü
+    private func untermenue(_ e: NSMenuItem, _ menue: NSMenu, _ symbol: String) -> NSMenuItem {
+        e.submenu = menue
+        Menue.symbol(e, symbol)
+        return e
+    }
+
+    /// SF Symbol am Eintrag. macOS 27 blendet Symbole in Menüs aus, außer der Eintrag verlangt
+    /// sie mit preferredImageVisibility .visible (1). Über KVC, weil die CI auf macos-15 mit einem
+    /// SDK baut, das die Eigenschaft nicht kennt; ältere Systeme zeigen das Symbol ohnehin
+    private static func symbol(_ e: NSMenuItem, _ name: String) {
+        e.image = NSImage(systemSymbolName: name, accessibilityDescription: nil)
+        if e.responds(to: NSSelectorFromString("setPreferredImageVisibility:")) {
+            e.setValue(1, forKey: "preferredImageVisibility")
+        }
+    }
+
+    /// Drei Gruppen: Wiedergabe, Klang, Einrichtung und App. Im Hauptmenü und im Untermenü
+    /// Gesprächsmodus trägt jeder Eintrag ein Symbol; gemischt wirkte es unruhig. Die Listen in
+    /// Stimme, Tempo und Verlauf bleiben ohne
     private func menueBauen() -> NSMenu {
         let menue = NSMenu()
         menue.delegate = self
         statuszeile.isEnabled = false
+        Menue.symbol(statuszeile, Kennung.symbolStatus)
         menue.addItem(statuszeile)
         menue.addItem(.separator())
         menue.addItem(stummEintrag)
-        menue.addItem(eintrag(Texte.stopp, #selector(stopp)))
-        menue.addItem(eintrag(Texte.nochmal, #selector(nochmal)))
-        let stimmen = NSMenuItem(title: Texte.stimme, action: nil, keyEquivalent: "")
-        stimmen.submenu = stimmenMenue
-        menue.addItem(stimmen)
-        let tempi = NSMenuItem(title: Texte.tempo, action: nil, keyEquivalent: "")
-        tempi.submenu = tempoMenue
-        menue.addItem(tempi)
-        menue.addItem(eintrag(Texte.probeSprechen, #selector(probe), "p"))
+        menue.addItem(eintrag(Texte.stopp, #selector(stopp), Kennung.symbolStopp))
+        menue.addItem(eintrag(Texte.nochmal, #selector(nochmal), Kennung.symbolNochmal))
+        menue.addItem(untermenue(NSMenuItem(title: Texte.verlauf, action: nil, keyEquivalent: ""),
+                                 verlaufMenue, Kennung.symbolVerlauf))
+        verlaufFuellen()
         menue.addItem(.separator())
-        let modus = NSMenuItem(title: Texte.gespraechsmodus, action: nil, keyEquivalent: "")
+        menue.addItem(untermenue(stimmenEintrag, stimmenMenue, Kennung.symbolStimme))
+        menue.addItem(untermenue(tempoEintrag, tempoMenue, Kennung.symbolTempo))
+        menue.addItem(eintrag(Texte.probeSprechen, #selector(probe), Kennung.symbolProbe, "p"))
+        menue.addItem(.separator())
         let modusMenue = NSMenu()
-        modusMenue.addItem(eintrag(Texte.einrichten, #selector(einrichten)))
-        modusMenue.addItem(eintrag(Texte.pruefen, #selector(pruefen)))
-        modusMenue.addItem(eintrag(Texte.entfernen, #selector(entfernen)))
-        modus.submenu = modusMenue
-        menue.addItem(modus)
-        menue.addItem(eintrag(Texte.dienstBeenden, #selector(dienstBeenden)))
-        menue.addItem(.separator())
+        modusMenue.addItem(eintrag(Texte.einrichten, #selector(einrichten),
+                                   Kennung.symbolEinrichten))
+        modusMenue.addItem(eintrag(Texte.pruefen, #selector(pruefen), Kennung.symbolPruefen))
+        modusMenue.addItem(eintrag(Texte.entfernen, #selector(entfernen),
+                                   Kennung.symbolEntfernen))
+        menue.addItem(untermenue(NSMenuItem(title: Texte.gespraechsmodus, action: nil,
+                                            keyEquivalent: ""),
+                                 modusMenue, Kennung.symbolGespraechsmodus))
+        menue.addItem(dienstBeendenEintrag)
         menue.addItem(anmeldeEintrag)
-        menue.addItem(eintrag(Texte.protokollOeffnen, #selector(protokoll)))
-        menue.addItem(eintrag(Texte.ueber, #selector(ueber)))
-        menue.addItem(eintrag(Texte.updates, #selector(updates)))
+        menue.addItem(protokollEintrag)
         menue.addItem(.separator())
-        menue.addItem(eintrag(Texte.appBeenden, #selector(beenden), "q"))
+        menue.addItem(eintrag(Texte.ueber, #selector(ueber), Kennung.symbolUeber))
+        menue.addItem(eintrag(Texte.updates, #selector(updates), Kennung.symbolUpdates))
+        menue.addItem(.separator())
+        menue.addItem(eintrag(Texte.appBeenden, #selector(beenden), Kennung.symbolBeenden, "q"))
         return menue
     }
 
@@ -94,6 +141,10 @@ final class Menue: NSObject, NSMenuDelegate {
         zustand.lesen()
         stummEintrag.state = zustand.stumm ? .on : .off
         anmeldeEintrag.state = SMAppService.mainApp.status == .enabled ? .on : .off
+        let wahltaste = NSEvent.modifierFlags.contains(.option)
+        dienstBeendenEintrag.isHidden = !wahltaste
+        protokollEintrag.isHidden = !wahltaste
+        werteInTitel()
         stimmenMenue.removeAllItems()
         for name in kern.stimmen {
             let e = eintrag(name, #selector(stimmeWaehlen(_:)))
@@ -101,7 +152,143 @@ final class Menue: NSObject, NSMenuDelegate {
             stimmenMenue.addItem(e)
         }
         tempoMenueFuellen()
+        verlaufLesen()
         Zustand.status { [weak self] status in self?.statuszeileSetzen(status) }
+    }
+
+    // MARK: Verlauf
+
+    /// Liest den Verlauf im Hintergrund; das Ergebnis kommt auf dem Main-Thread. Leer und kaputt
+    /// unterscheidet das Feld eintraege: Fehlt es (Fehler, Kern ohne Verlauf), gilt der Verlauf
+    /// als nicht lesbar
+    private func verlaufLesen() {
+        guard !verlaufLiest else { return }
+        verlaufLiest = true
+        hook(["verlauf", "--json", "--anzahl", String(Kennung.verlaufImMenue)]) { lauf in
+            self.verlaufLiest = false
+            let json = lauf.json
+            let neu = json["eintraege"] as? [[String: Any]]
+            let fehler: String? = neu == nil
+                ? (json.isEmpty && lauf.rc == 0 ? Texte.verlaufOhneAntwort : lauf.meldung) : nil
+            let weitere = json["weitere"] as? Int ?? 0
+            let geaendert = fehler != self.verlaufFehler || weitere != self.verlaufWeitere
+                || Menue.verlaufSchluessel(neu) != Menue.verlaufSchluessel(self.verlauf)
+            guard geaendert else { return }
+            self.verlauf = neu ?? self.verlauf
+            self.verlaufFehler = fehler
+            self.verlaufWeitere = weitere
+            self.verlaufFuellen()
+        }
+    }
+
+    /// Was einen Eintrag im Menü ausmacht: Kennung, Zeit und ob er still blieb
+    private static func verlaufSchluessel(_ liste: [[String: Any]]?) -> [String]? {
+        liste?.map { e in
+            [e["kennung"], e["wann"], e["still"]].map { "\($0 ?? "")" }.joined(separator: "|")
+        }
+    }
+
+    /// Projekt fett, „nicht gespielt“ kursiv, sonst die Schrift des Menüs. Keine Farbe: Grau
+    /// wäre auf der Markierung unter dem Mauszeiger schlecht lesbar
+    private static func verlaufTitel(wann: String, projekt: String, anfang: String,
+                                     still: Bool) -> NSAttributedString {
+        let schrift = NSFont.menuFont(ofSize: 0)
+        let fett = NSFontManager.shared.convert(schrift, toHaveTrait: .boldFontMask)
+        let kursiv = NSFontManager.shared.convert(schrift, toHaveTrait: .italicFontMask)
+        let titel = NSMutableAttributedString()
+        func teil(_ text: String, _ font: NSFont) {
+            titel.append(NSAttributedString(string: text, attributes: [.font: font]))
+        }
+        teil(wann, schrift)
+        if !projekt.isEmpty {
+            teil(Texte.verlaufAbstand, schrift)
+            teil(projekt, fett)
+        }
+        teil(Texte.verlaufAbstand, schrift)
+        if still { teil("\(Texte.nichtGespielt) ", kursiv) }
+        teil(anfang, schrift)
+        return titel
+    }
+
+    /// Nie leer: Ein leeres Untermenü schließt sich sofort
+    private func verlaufFuellen() {
+        verlaufMenue.removeAllItems()
+        func grau(_ titel: String, _ tipp: String? = nil) {
+            let e = NSMenuItem(title: titel, action: nil, keyEquivalent: "")
+            e.toolTip = tipp
+            verlaufMenue.addItem(e)
+        }
+        if let verlaufFehler {
+            grau(Texte.verlaufNichtLesbar, verlaufFehler)
+        }
+        if let verlauf {
+            if verlauf.isEmpty && verlaufFehler == nil { grau(Texte.verlaufLeer) }
+            for e in verlauf {
+                let wann = e["wann"] as? String ?? "", projekt = e["projekt"] as? String ?? ""
+                let anfang = e["anfang"] as? String ?? ""
+                let still = !(e["still"] as? String ?? "").isEmpty
+                let item = eintrag(Texte.verlaufEintrag(wann: wann, projekt: projekt,
+                                                        anfang: anfang, still: still),
+                                   #selector(verlaufSpielen(_:)))
+                item.attributedTitle = Menue.verlaufTitel(wann: wann, projekt: projekt,
+                                                          anfang: anfang, still: still)
+                item.representedObject = e["kennung"] as? String
+                item.toolTip = e["text"] as? String
+                verlaufMenue.addItem(item)
+            }
+            if verlaufWeitere > 0 { grau(Texte.verlaufWeitere(verlaufWeitere)) }
+        } else if verlaufFehler == nil {
+            grau(Texte.verlaufLaedt)
+        }
+        verlaufMenue.addItem(.separator())
+        verlaufMenue.addItem(eintrag(Texte.verlaufLoeschen, #selector(verlaufLoeschen)))
+    }
+
+    @objc private func verlaufSpielen(_ sender: NSMenuItem) {
+        guard let kennung = sender.representedObject as? String else { return }
+        hook(["nochmal", "--kennung", kennung])
+    }
+
+    @objc private func verlaufLoeschen() {
+        let alarm = NSAlert()
+        alarm.messageText = Texte.verlaufLoeschenTitel
+        alarm.informativeText = Texte.verlaufLoeschenText
+        alarm.addButton(withTitle: Texte.loeschen)
+        alarm.addButton(withTitle: Texte.abbrechen)
+        NSApp.activate(ignoringOtherApps: true)
+        guard alarm.runModal() == .alertFirstButtonReturn else { return }
+        hook(["verlauf", "--loeschen", "--json"]) { lauf in
+            // Erfolg nur mit geloescht: Ein Kern ohne Verlauf endete sonst still mit 0
+            guard lauf.json["geloescht"] != nil else {
+                return self.melden(Texte.fehlerTitel,
+                                   lauf.json.isEmpty && lauf.rc == 0 ? Texte.verlaufOhneAntwort
+                                                                     : lauf.meldung)
+            }
+            self.verlauf = []
+            self.verlaufWeitere = 0
+            self.verlaufFehler = nil
+            self.verlaufFuellen()
+        }
+    }
+
+    /// Geltende Stimme und geltendes Tempo im Titel; ohne gelesene Einstellungen nur der Name,
+    /// statt still den Standard zu zeigen
+    private func werteInTitel() {
+        guard tempoBekannt else {
+            stimmenEintrag.title = Texte.stimme
+            tempoEintrag.title = Texte.tempo
+            return
+        }
+        stimmenEintrag.title = Texte.mitWert(Texte.stimme, stimme)
+        let wert: String
+        if tempoUngueltig {
+            wert = Texte.ungueltig
+        } else if let zahl = Double(tempo ?? Kennung.probeTempo) {
+            wert = Texte.tempoZahl(zahl)
+        } else {
+            wert = tempo ?? ""
+        }
+        tempoEintrag.title = Texte.mitWert(Texte.tempo, wert)
     }
 
     private static func gleich(_ a: Double, _ b: Double) -> Bool { abs(a - b) < 0.001 }
@@ -138,6 +325,7 @@ final class Menue: NSObject, NSMenuDelegate {
     private func statuszeileSetzen(_ status: [String: Any]?) {
         guard let status, status["ok"] as? Bool == true else {
             statuszeile.title = Texte.dienstAus
+            statuszeile.toolTip = nil
             return
         }
         let lage: String
@@ -149,8 +337,11 @@ final class Menue: NSObject, NSMenuDelegate {
         }
         let version = status["version"] as? String ?? ""
         let ausApp = (status["kern"] as? String ?? "").contains(".app/Contents/Resources/")
-        statuszeile.title = [lage, version, ausApp ? Texte.ausDerApp : Texte.ausDemKlon]
+        // Sichtbar nur der Zustand; Stand und Herkunft des Kerns für die Fehlersuche im Tooltip
+        statuszeile.title = lage
+        statuszeile.toolTip = [version, ausApp ? Texte.ausDerApp : Texte.ausDemKlon]
             .filter { !$0.isEmpty }.joined(separator: " · ")
+        kernStand = statuszeile.toolTip ?? ""
     }
 
     /// Welcher Kern spricht: der, auf den die Hooks zeigen (pruefen --json, hooks_kern), sonst
@@ -354,7 +545,8 @@ final class Menue: NSObject, NSMenuDelegate {
     @objc private func ueber() {
         let alarm = NSAlert()
         alarm.messageText = "Stimmwerk \(version)"
-        alarm.informativeText = Texte.ueberText
+        alarm.informativeText = kernStand.isEmpty ? Texte.ueberText
+            : "\(Texte.ueberText)\n\n\(Texte.dienstStand(kernStand))"
         alarm.addButton(withTitle: Texte.ok)
         alarm.addButton(withTitle: Texte.quelltext)
         NSApp.activate(ignoringOtherApps: true)
