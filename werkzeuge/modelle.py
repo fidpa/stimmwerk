@@ -4,7 +4,9 @@ modelle.py - Sprachmodelle prüfen und laden, mit Fortschritt für die Mac-App
 Lädt dieselben Dateien wie der Sprechdienst beim ersten Start (mlx-audio, load_model) in denselben
 Cache von Hugging Face (~/.cache/huggingface, HF_HOME setzt einen anderen). Der Dienst lädt sie
 ohnehin selbst; dieser Befehl macht das vorab, mit Fortschritt und klaren Fehlern, damit die
-erste Antwort nicht minutenlang stumm bleibt.
+erste Antwort nicht minutenlang stumm bleibt. Unter Windows lädt der Dienst nichts selbst: Die
+Modelldateien von qwen_gguf.py (feste Liste in fester Revision) kommen nur über diesen Befehl,
+den einrichten.sh aufruft.
 
 Usage:
     .venv/bin/python werkzeuge/modelle.py pruefen [--json]
@@ -27,7 +29,6 @@ der nächste Aufruf von laden weg.
 from __future__ import annotations
 
 import argparse
-import fcntl
 import json
 import os
 import shutil
@@ -37,18 +38,23 @@ import threading
 from pathlib import Path
 
 import qwen
+import sperre
 
 # Respiro-en für die Atemerkennung; atem.py lädt sie beim Start des Dienstes auch selbst
-ATEM_MODELL = ("DongYANG/Respiro-en", ["respiro-en.pt"])
+ATEM_MODELL = ("DongYANG/Respiro-en", ["respiro-en.pt"], None)
 RESERVE = 500 * 1024 * 1024  # Bytes, die nach dem Download frei bleiben sollen
 TAKT = 0.5  # Sekunden zwischen zwei Meldungen des Fortschritts
 HUB = ("huggingface.co", 443)
 
 
-def modelle() -> list[tuple[str, list[str]]]:
-    """(Repo, Muster der Dateien) für jedes Modell, das der Dienst braucht."""
+def modelle() -> list[tuple[str, list[str], str | None]]:
+    """(Repo, Muster der Dateien, Revision oder None) für jedes Modell, das der Dienst braucht."""
+    if qwen.WINDOWS:
+        import qwen_gguf
+        return [(qwen_gguf.MODEL, list(qwen_gguf.MODELL_DATEIEN), qwen_gguf.MODEL_REVISION),
+                ATEM_MODELL]
     from mlx_audio.utils import DEFAULT_ALLOW_PATTERNS  # dieselben Muster wie load_model
-    return [(qwen.MODEL, list(DEFAULT_ALLOW_PATTERNS)), ATEM_MODELL]
+    return [(qwen.MODEL, list(DEFAULT_ALLOW_PATTERNS), None), ATEM_MODELL]
 
 
 def cache_ordner(repo: str) -> Path:
@@ -58,13 +64,22 @@ def cache_ordner(repo: str) -> Path:
 
 
 def geladen(ordner: Path) -> int:
-    """Bytes, die für dieses Modell schon im Cache liegen, angefangene Dateien eingeschlossen."""
+    """Bytes, die für dieses Modell schon im Cache liegen, angefangene Dateien eingeschlossen.
+
+    Gezählt wird blobs/. Unter Windows ohne Entwicklermodus legt huggingface_hub keine Symlinks
+    an, sondern kopiert nach snapshots/; dort zählt dann snapshots/ (ohne Doppelzählung, weil
+    blobs/ in dem Fall nur angefangene Dateien hält)."""
     summe = 0
-    for datei in (ordner / "blobs").glob("*"):
-        try:
-            summe += datei.stat().st_size
-        except FileNotFoundError:
-            pass  # gerade fertig geworden und umbenannt
+    ordner_liste = [ordner / "blobs"]
+    if sys.platform == "win32":
+        ordner_liste.append(ordner / "snapshots")
+    for basis in ordner_liste:
+        for datei in basis.rglob("*"):
+            try:
+                if datei.is_file() and not datei.is_symlink():
+                    summe += datei.stat().st_size
+            except OSError:
+                pass  # gerade fertig geworden und umbenannt
     return summe
 
 
@@ -82,19 +97,19 @@ def reste_wegraeumen(ordner: Path) -> int:
         except FileNotFoundError:
             fd = None
         try:
-            if fd is not None:
-                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            if fd is not None and not sperre.versuchen(fd):
+                continue  # wird gerade geladen
             datei.unlink(missing_ok=True)
             weg += 1
-        except BlockingIOError:
-            pass  # wird gerade geladen
+        except PermissionError:
+            pass  # unter Windows: noch von einem Download geöffnet
         finally:
             if fd is not None:
                 os.close(fd)
     return weg
 
 
-def vollstaendig(repo: str, muster: list[str]) -> bool:
+def vollstaendig(repo: str, muster: list[str], revision: str | None = None) -> bool:
     """Ob der Cache alle Dateien hat, die zu den Mustern gehören, ohne das Netz zu fragen.
 
     Ohne die Dateiliste im Cache (trees/; sie fehlt nach hf_hub_download, so lädt atem.py
@@ -104,25 +119,26 @@ def vollstaendig(repo: str, muster: list[str]) -> bool:
     mit dem Rest."""
     from huggingface_hub import errors, get_cached_repo_tree, snapshot_download
     try:
-        get_cached_repo_tree(repo)
+        get_cached_repo_tree(repo, revision=revision)
         liste = True
     except errors.CachedRepoTreeNotFoundError:
         liste = False
     if not liste and any(set("*?[") & set(m) for m in muster):
         return False
     try:
-        ordner = Path(snapshot_download(repo, allow_patterns=muster, local_files_only=True))
+        ordner = Path(snapshot_download(repo, revision=revision, allow_patterns=muster,
+                                        local_files_only=True))
     except (errors.LocalEntryNotFoundError, errors.IncompleteSnapshotError):
         return False
     return liste or all((ordner / m).is_file() for m in muster)
 
 
-def gesamt(repo: str, muster: list[str]) -> tuple[int, int]:
+def gesamt(repo: str, muster: list[str], revision: str | None = None) -> tuple[int, int]:
     """Größe aller Dateien, die zu den Mustern gehören, laut den Metadaten des Hubs, und wie
     viel davon schon fertig im Cache liegt."""
     from huggingface_hub import HfApi
     from huggingface_hub.utils import filter_repo_objects
-    info = HfApi().model_info(repo, files_metadata=True)
+    info = HfApi().model_info(repo, revision=revision, files_metadata=True)
     dateien = {s.rfilename: s.size or 0 for s in info.siblings or []}
     namen = list(filter_repo_objects(dateien, allow_patterns=muster))
     stand = cache_ordner(repo) / "snapshots" / (info.sha or "")
@@ -200,11 +216,12 @@ def zaehler_klasse(stand: dict[str, int], stumm):
     return Zaehler
 
 
-def laden_eines(repo: str, muster: list[str], ausgabe: Ausgabe) -> str | None:
+def laden_eines(repo: str, muster: list[str], ausgabe: Ausgabe,
+                revision: str | None = None) -> str | None:
     """Ein Modell laden, Fortschritt melden; None oder die Fehlermeldung."""
     ordner = cache_ordner(repo)
     try:
-        ziel, fertig = gesamt(repo, muster)
+        ziel, fertig = gesamt(repo, muster, revision)
     except Exception as e:  # httpx, Fehler des Hubs: jeder soll als ein Satz ankommen
         if not hub_erreichbar():
             return "Keine Verbindung zu Hugging Face. Netz prüfen und erneut versuchen."
@@ -221,7 +238,7 @@ def laden_eines(repo: str, muster: list[str], ausgabe: Ausgabe) -> str | None:
         try:
             from huggingface_hub import snapshot_download
             with open(os.devnull, "w") as stumm:  # dorthin statt ins Terminal
-                snapshot_download(repo, allow_patterns=muster,
+                snapshot_download(repo, revision=revision, allow_patterns=muster,
                                   tqdm_class=zaehler_klasse(stand, stumm))
         except BaseException as e:  # im Faden gefangen, im Hauptfaden gemeldet
             fehler.append(e)
@@ -246,20 +263,18 @@ def laden_eines(repo: str, muster: list[str], ausgabe: Ausgabe) -> str | None:
 
 def laden(als_json: bool) -> int:
     ausgabe = Ausgabe(als_json)
-    for repo, muster in modelle():
+    for repo, muster, revision in modelle():
         ordner = cache_ordner(repo)
         ordner.mkdir(parents=True, exist_ok=True)
         # Zwei gleichzeitige Läufe (App und Terminal) teilten sich die angefangenen Dateien
-        with open(ordner / ".stimmwerk-laden.lock", "w") as sperre:
-            try:
-                fcntl.flock(sperre, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError:
+        with open(ordner / ".stimmwerk-laden.lock", "w") as datei:
+            if not sperre.versuchen(datei):
                 ausgabe.melden("fehler", meldung=f"{repo} wird schon geladen.")
                 return 1
-            if vollstaendig(repo, muster):
+            if vollstaendig(repo, muster, revision):
                 continue
             reste_wegraeumen(ordner)
-            meldung = laden_eines(repo, muster, ausgabe)
+            meldung = laden_eines(repo, muster, ausgabe, revision)
         if meldung:
             ausgabe.melden("fehler", meldung=meldung)
             return 1
@@ -269,8 +284,8 @@ def laden(als_json: bool) -> int:
 
 def pruefen(als_json: bool) -> int:
     from huggingface_hub import constants
-    ergebnis = [{"modell": repo, "vollstaendig": vollstaendig(repo, muster),
-                 "geladen": geladen(cache_ordner(repo))} for repo, muster in modelle()]
+    ergebnis = [{"modell": repo, "vollstaendig": vollstaendig(repo, muster, revision),
+                 "geladen": geladen(cache_ordner(repo))} for repo, muster, revision in modelle()]
     alle = all(m["vollstaendig"] for m in ergebnis)
     if als_json:
         print(json.dumps({"vollstaendig": alle, "cache": constants.HF_HUB_CACHE,

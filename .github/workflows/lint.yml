@@ -27,6 +27,11 @@ jobs:
       - name: Run ruff
         run: ruff check .
 
+      # Der übernommene Rechenweg für Windows ist in ruff.toml ausgenommen (fremder Code, nah
+      # am Original); hier nur echte Fehler: Syntax, Vergleiche, undefinierte Namen
+      - name: Run ruff (übernommener Rechenweg)
+        run: ruff check --isolated --select E9,F63,F7,F82 werkzeuge/qwen3_tts_gguf
+
       # Die Werkzeuge importieren MLX, das hier eine Apple-GPU oder eine NVIDIA-Karte
       # braucht. Der Runner hat keine; deshalb nur die Syntax, nicht das Verhalten.
       - name: Validate Python syntax
@@ -97,7 +102,7 @@ jobs:
       # der Index von PyPI.
       - name: Every requirement must be pinned with ==
         run: |
-          for datei in requirements.txt requirements-linux.txt; do
+          for datei in requirements.txt requirements-linux.txt requirements-windows.txt; do
             if grep -vE '^\s*(#|$)' "$datei" \
                | grep -vE '^[A-Za-z0-9_.-]+(\[[a-z0-9,]+\])?==[0-9][A-Za-z0-9.+]*$'; then
               echo "::error::$datei enthält einen Eintrag ohne =="
@@ -118,3 +123,72 @@ jobs:
             exit 1
           fi
           echo "OK: gleiche Versionen"
+
+      # Windows rechnet mit anderen Paketen (kein mlx), aber was es mit dem Mac teilt, soll
+      # dieselbe Version haben
+      - name: Same versions on Mac and Windows where shared
+        run: |
+          norm() { grep -vE '^\s*(#|$)' "$1" | sed -E 's/\[[^]]*\]//; s/\+[a-z0-9]+$//' | sort; }
+          name() { cut -d= -f1 | tr 'A-Z_' 'a-z-'; }
+          gemeinsam="$(comm -12 <(norm requirements.txt | name | sort) \
+                                <(norm requirements-windows.txt | name | sort))"
+          for paket in $gemeinsam; do
+            mac="$(norm requirements.txt | grep -iE "^${paket}==")"
+            win="$(norm requirements-windows.txt | grep -iE "^${paket}==")"
+            if [ "$mac" != "$win" ]; then
+              echo "::error::$paket: requirements.txt $mac, requirements-windows.txt $win"
+              exit 1
+            fi
+          done
+          echo "OK: gemeinsame Pakete gleich"
+
+  windows:
+    name: Windows (Tests + Einrichtung ohne Grafikkarte)
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install numpy, soundfile, scipy
+        shell: bash
+        run: |
+          pip install "$(grep -E '^numpy==' requirements-windows.txt)" \
+                      "$(grep -E '^soundfile==' requirements-windows.txt)" \
+                      "$(grep -E '^scipy==' requirements-windows.txt)"
+
+      # Unter Windows entfallen fünf Tests (die Attrappen für einrichten.sh, dafür läuft der
+      # echte unten). Andere Zahlen heißen: Ein Test fehlt oder überspringt sich still
+      - name: Run tests
+        shell: bash
+        run: |
+          python -m unittest tests.test_windows tests.test_atem tests.test_zeiten -v 2>&1 \
+            | tee ausgabe.txt
+          grep -qE '^Ran 47 tests' ausgabe.txt || { echo "::error::nicht 47 Tests"; exit 1; }
+          grep -qE '^OK \(skipped=5\)$' ausgabe.txt \
+            || { echo "::error::nicht OK mit genau 5 übersprungenen"; exit 1; }
+
+      # Der Runner hat keine Grafikkarte: einrichten.sh muss die Pakete installieren, die ZIP
+      # von llama.cpp gegen ihre Prüfsumme laden und dann mit Exit 1 auf den Fernbetrieb
+      # verweisen. ffmpeg und ffplay sind Attrappen, die Prüfung gilt dem Weg danach
+      - name: einrichten.sh ohne Grafikkarte
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/attrappen"
+          for p in ffmpeg ffplay; do
+            printf '#!/bin/sh\nexit 0\n' > "$RUNNER_TEMP/attrappen/$p"
+            chmod 755 "$RUNNER_TEMP/attrappen/$p"
+          done
+          export PATH="$RUNNER_TEMP/attrappen:$PATH"
+          ./einrichten.sh > ausgabe.txt 2>&1; rc=$?
+          cat ausgabe.txt
+          [ "$rc" = 1 ] || { echo "::error::Exit $rc statt 1"; exit 1; }
+          grep -q "llama.cpp b10621 liegt in" ausgabe.txt \
+            || { echo "::error::llama.cpp nicht eingerichtet"; exit 1; }
+          grep -q "Fernbetrieb" ausgabe.txt || { echo "::error::kein Hinweis auf den Fernbetrieb"; exit 1; }
+          [ ! -e .venv ] || { echo "::error::.venv blieb liegen"; exit 1; }

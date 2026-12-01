@@ -1,0 +1,13 @@
+# Windows 11 x64 mit Vulkan-Grafikkarte: Talker und Predictor rechnen über llama.cpp (DLLs holt
+# einrichten.sh), der Decoder über ONNX Runtime auf der CPU (werkzeuge/qwen_gguf.py). Kein mlx,
+# kein mlx-audio, keine Wiedergabe im Dienst. Gleiche Pins wie in requirements.txt, wo es
+# dieselben Pakete sind. Getestet am 01.12.2026 (Windows 11, Python 3.12, Intel Arc A310).
+huggingface-hub==2.3.0
+numpy==2.5.4
+soundfile==0.14.0
+scipy==1.18.1
+pymupdf==1.26.6
+# Rechenweg unter Windows (werkzeuge/qwen3_tts_gguf)
+onnxruntime==1.24.4
+gguf==0.19.0
+tokenizers==0.23.3

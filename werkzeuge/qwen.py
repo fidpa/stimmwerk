@@ -2,7 +2,8 @@
 qwen.py - Qwen3-TTS fuer vorlesen.sh (Textdatei -> WAV, 24 kHz mono)
 
 Wird von vorlesen.sh aufgerufen und laeuft im venv .venv dieses Ordners
-(mlx-audio, auf dem Mac über Metal, unter Linux über CUDA auf einer NVIDIA-Karte).
+(mlx-audio, auf dem Mac über Metal, unter Linux über CUDA auf einer NVIDIA-Karte; unter
+Windows über qwen_gguf.py mit llama.cpp und Vulkan).
 
 Usage:
     .venv/bin/python werkzeuge/qwen.py [--voice NAME] [--stuecke ORDNER] [--zeiten DATEI.json]
@@ -65,6 +66,8 @@ if sys.platform.startswith("linux"):
     os.environ.setdefault("MLX_PTX_CACHE_DIR", str(PTX_ORDNER))
 # Dekodieren in Teilen statt am Stück, nur unter Linux (synthesize_chunk)
 IN_TEILEN = sys.platform.startswith("linux")
+# Unter Windows rechnet qwen_gguf.py (llama.cpp über Vulkan) statt mlx-audio
+WINDOWS = sys.platform == "win32"
 MODEL = "mlx-community/Qwen3-TTS-12Hz-1.7B-Base-8bit"
 VOICES_DIR = SCRIPT_DIR.parent / "stimmen"
 DEFAULT_VOICE = "erzaehler"
@@ -126,14 +129,62 @@ def split_paragraph(paragraph: str) -> list[str]:
     return chunks
 
 
-def synthesize_chunk(model, chunk: str, ref_audio, ref_text: str) -> np.ndarray | None:
+def modell_laden():
+    """Das Modell des Rechenwegs dieser Plattform laden.
+
+    Import erst hier: mlx-audio braucht einige Sekunden, qwen_gguf lädt DLLs und ONNX Runtime;
+    für --help und die Tests ohne Modell ist beides unnötig."""
+    if WINDOWS:
+        import qwen_gguf
+        return qwen_gguf.modell_laden()
+    from mlx_audio.tts.utils import load_model
+    return load_model(MODEL)
+
+
+def referenz_laden(model, stimme: str):
+    """Referenz der Stimme aus stimmen/ für synthesize_chunk: (ref_audio, ref_text).
+
+    Unter Windows ist ref_audio der Stimmanker von qwen_gguf (Codes und Sprechervektor)."""
+    wav = VOICES_DIR / f"{stimme}.wav"
+    ref_text = (VOICES_DIR / f"{stimme}.txt").read_text(encoding="utf-8").strip()
+    if WINDOWS:
+        import qwen_gguf
+        return qwen_gguf.referenz_laden(model, wav, ref_text), ref_text
+    from mlx_audio.utils import load_audio
+    return load_audio(str(wav), sample_rate=SAMPLE_RATE), ref_text
+
+
+def modell_kennung() -> str:
+    """Modell samt Revision; trennt die Stücke der Rechenwege in sound_key."""
+    if WINDOWS:
+        import qwen_gguf
+        return f"{qwen_gguf.MODEL}@{qwen_gguf.MODEL_REVISION}"
+    return MODEL
+
+
+def synthesize_chunk(model, chunk: str, ref_audio, ref_text: str,
+                     abbruch=None) -> np.ndarray | None:
     """Ein Stueck erzeugen; None bei leerem Ergebnis oder Abbruch an der Token-Grenze.
 
     Unter Linux (CUDA) dekodiert mlx-audio das Stück in Teilen (stream=True), und der Speicher
     wird danach geleert: Am Stück dekodiert brauchte ein Satz von 145 Zeichen 7,4 GB statt
     4,3 GB, und vorlesen.sh lief auf einer Karte mit 16 GB nach 30 bis 100 Stücken in
-    „out of memory“ (30.11.2026). Auf dem Mac bleibt es beim Dekodieren am Stück."""
+    „out of memory“ (30.11.2026). Auf dem Mac bleibt es beim Dekodieren am Stück.
+
+    Unter Windows rechnet qwen_gguf; Fehler des Rechenwegs werden dort geworfen, nicht zu None.
+    abbruch (threading.Event) beendet die Erzeugung dort nach dem laufenden Schritt."""
     max_tokens = max(MIN_TOKENS, len(chunk) * TOKENS_PER_CHAR)
+    if WINDOWS:
+        import qwen_gguf
+        ton, schritte = qwen_gguf.erzeugen(model, chunk, ref_audio, max_tokens, abbruch)
+        if ton is None:
+            log.warning("Kein Audio für Stück: %.80s", chunk)
+            return None
+        if schritte >= max_tokens:
+            log.warning("Token-Grenze erreicht (%d), Stück vermutlich entgleist: %.80s",
+                        max_tokens, chunk)
+            return None
+        return np.clip(np.asarray(ton, dtype=np.float32), -1.0, 1.0)
     audio: list[np.ndarray] = []
     tokens = 0
     for result in model.generate(text=chunk, lang_code="german", max_tokens=max_tokens,
@@ -156,7 +207,7 @@ def synthesize_chunk(model, chunk: str, ref_audio, ref_text: str) -> np.ndarray 
 def sound_key(ref_audio_path: Path, ref_text: str, keep_breath: bool) -> str:
     """Pruefsumme ueber alles ausser dem Text, was den Klang eines Stuecks bestimmt."""
     h = hashlib.sha256()
-    for part in (MODEL.encode(), ref_audio_path.read_bytes(), ref_text.encode(),
+    for part in (modell_kennung().encode(), ref_audio_path.read_bytes(), ref_text.encode(),
                  b"keep-breath" if keep_breath else b"breath-attenuated"):
         h.update(hashlib.sha256(part).digest())
     return h.hexdigest()
@@ -230,15 +281,11 @@ def main() -> int:
 
     model = ref_audio = attenuate = None
     if any(missing):
-        # Import erst hier: dauert einige Sekunden und ist fuer --help unnoetig
-        from mlx_audio.tts.utils import load_model
-        from mlx_audio.utils import load_audio
-
         if not args.keep_breath:
             from atem import attenuate
 
-        model = load_model(MODEL)
-        ref_audio = load_audio(str(ref_audio_path), sample_rate=SAMPLE_RATE)
+        model = modell_laden()
+        ref_audio, ref_text = referenz_laden(model, args.voice)
     pause_chunk = np.zeros(int(SAMPLE_RATE * PAUSE_CHUNK), dtype=np.float32)
     pause_paragraph = np.zeros(int(SAMPLE_RATE * PAUSE_PARAGRAPH), dtype=np.float32)
 

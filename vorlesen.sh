@@ -1,5 +1,6 @@
 #!/bin/bash
-# vorlesen.sh - Text zu Hörbuch (MP3) mit Qwen3-TTS, lokal (Mac mit Apple Silicon, Linux mit NVIDIA)
+# vorlesen.sh - Text zu Hörbuch (MP3) mit Qwen3-TTS, lokal (Mac mit Apple Silicon, Linux mit NVIDIA,
+# Windows 11 mit Vulkan-Grafikkarte in Git Bash)
 #
 # Usage:
 #   ./vorlesen.sh text.txt                 # -> text.mp3 daneben
@@ -14,8 +15,16 @@
 set -uo pipefail
 
 ORDNER="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PY_REL=".venv/bin/python"
+if [[ "$(uname -s)" == MINGW* ]]; then
+    # Windows-Python versteht /c/... nicht, C:/... versteht auch Git Bash. Andere
+    # Pfade (Eingaben, Temp-Ordner) schreibt Git Bash beim Aufruf selbst um
+    ORDNER="$(cygpath -m "${ORDNER}")"
+    PY_REL=".venv/Scripts/python.exe"
+    export PYTHONUTF8=1
+fi
 readonly ORDNER
-readonly PY="${ORDNER}/.venv/bin/python"
+readonly PY="${ORDNER}/${PY_REL}"
 readonly STANDARD_STIMME="erzaehler"
 # Qwen spricht rund 125 Wörter pro Minute; 1.20 ergibt rund 150 (Tonhöhe bleibt gleich)
 readonly STANDARD_TEMPO="1.20"

@@ -20,8 +20,8 @@ ausschreiben) stehen in `sprechen.md`.
 
 ## Voraussetzungen
 
-- Mac mit Apple Silicon oder Linux mit NVIDIA-Karte, wie für den Rest des Repos (ohne beides,
-  auch unter Windows: Fernbetrieb, unten)
+- Mac mit Apple Silicon, Linux mit NVIDIA-Karte oder Windows 11 mit Vulkan-Karte (experimentell),
+  wie für den Rest des Repos (ohne passende Karte: Fernbetrieb, unten; Windows: „Unter Windows“)
 - `./einrichten.sh` einmal ausgeführt
 - Claude Code mit Hooks (Stop-Hooks bekommen den Antworttext im Feld `last_assistant_message`)
 
@@ -377,9 +377,35 @@ muss wach und erreichbar sein; ist er es nicht, bleibt es still, und die Sitzung
 
 ### Unter Windows
 
-Windows rechnet nicht selbst, spielt aber im Fernbetrieb wie oben: Ein Mac mit Apple Silicon oder
-ein Linux-Rechner mit NVIDIA-Karte rechnet, `ffplay` spielt hier. Die Hook-Einträge sind dieselben
-Shell-Befehle wie auf Mac und Linux und brauchen Git Bash.
+Unter Windows gibt es zwei Wege. In beiden spielt `ffplay` den Ton hier ab, und die Hook-Einträge
+sind dieselben Shell-Befehle wie auf Mac und Linux, die Git Bash ausführt.
+
+**Selbst rechnen (experimentell)**, mit einer Grafikkarte, die Vulkan kann: Talker und Predictor
+rechnen über llama.cpp auf der Karte, der Decoder auf der CPU. Geprüft ist nur eine Intel Arc A310
+mit 4 GB; sie schafft 0,83 Sekunden Ton je Sekunde Rechenzeit, im Gespräch entstehen damit Pausen
+zwischen den Sätzen. Stärkere Karten sind ungeprüft. In Git Bash im Repo-Ordner:
+
+```bash
+winget install Python.Python.3.12 Gyan.FFmpeg Git.Git Microsoft.VCRedist.2015+.x64
+./einrichten.sh                      # Pakete, llama.cpp, 3 GB Modelle, misst zum Schluss die Karte
+.venv/Scripts/python.exe integrationen/claude-code/claude_sprechen.py eintragen
+.venv/Scripts/python.exe integrationen/claude-code/claude_sprechen.py eintragen --anwenden <PRUEFWERT>
+.venv/Scripts/python.exe integrationen/claude-code/claude_sprechen.py pruefen
+```
+
+`einrichten.sh` endet ohne passende Karte mit Exit 1 und nennt den Fernbetrieb. Am Ende nennt es
+den gemessenen Faktor und ordnet ihn ein; `pruefen` zeigt ihn in der Zeile `Tempo`. Der Dienst
+lauscht auf 127.0.0.1 (Port und Token in `%USERPROFILE%\.cache\stimmwerk\sprechdienst.adresse`)
+und liefert nur, das Hook-Skript spielt ab. Ist zusätzlich `SPRECHEN_ENTFERNT` gesetzt, rechnet der
+Rechner dort, und der Dienst hier bleibt aus. Update: `git pull`, `./einrichten.sh` erneut (es
+beendet einen laufenden Dienst vorher), dann `eintragen` erneut für die Kopie von `/sprechen`.
+Deinstallation: `austragen`,
+dann `.venv`, `%USERPROFILE%\.cache\stimmwerk` und im Cache von Hugging Face
+(`%USERPROFILE%\.cache\huggingface\hub`) die Ordner `models--fidpa--stimmwerk-qwen3-tts-1.7b-base-gguf`
+und `models--DongYANG--Respiro-en` löschen.
+
+**Fernbetrieb**, ohne passende Karte: Ein Mac mit Apple Silicon oder ein Linux-Rechner mit
+NVIDIA-Karte rechnet über ssh:
 
 1. Python, FFmpeg und Git installieren (Git bringt Git Bash mit, das Claude Code unter Windows
    ohnehin braucht):
@@ -412,8 +438,8 @@ Was unter Windows anders ist:
 - **Kein „Nochmal“.** `taste-stopp` und `taste-stumm` wirken, Stoppwort und Stummschalter ebenso.
 - **Windows ist kein Gerät für andere.** In `SPRECHEN_GERAETE` darf `hier` stehen (die Leerlaufzeit
   kommt aus Windows selbst), ein Mac oder Linux-Rechner kann aber nicht über ssh hier abspielen.
-- **`/sprechen datei`** holt den Ton über ssh und legt die Datei unter
-  `%USERPROFILE%\.cache\stimmwerk\dateien\` ab.
+- **`/sprechen datei`** holt den Ton über ssh (oder vom Dienst hier, wenn er selbst rechnet) und
+  legt die Datei unter `%USERPROFILE%\.cache\stimmwerk\dateien\` ab.
 - Einstellungen und Zustand liegen wie unter Linux unter `%USERPROFILE%\.config\stimmwerk\` und
   `%USERPROFILE%\.cache\stimmwerk\`.
 
@@ -424,6 +450,11 @@ und dem ssh von Windows (OpenSSH 9.5p2), gerechnet auf einem Mac mini M4 Pro: Ei
 Git Bash aufgerufen. Claude Code 2.1.322 startet die Hooks dort mit
 `C:\Program Files\Git\bin\bash.exe`. In einer echten Sitzung mit `/sprechen` klang die Antwort,
 über Remotedesktop mit dem Ton auf dem Mac; ein lokaler Lautsprecher ist ungeprüft.
+
+Das Selbstrechnen ist am 01.12.2026 auf derselben Windows-11-Maschine mit einer Intel Arc A310
+geprüft: `einrichten.sh`, `pruefen`, `/sprechen datei` mit dem Dienst hier, `sprechen.sh --liefern`
+mit Umlauten und Schrägstrichen im Text, Stopp mitten im Satz, ein hartes Ende des Dienstes und
+eine verborgene Karte.
 
 ## Ton auf dem Gerät, an dem du gerade arbeitest
 
@@ -615,6 +646,8 @@ mit dem der Stop-Hook danach läuft (Datei, darüber `env`, darüber das Präfix
 | Gerätewahl: Ton auf dem falschen Gerät oder keiner | Leerlaufzeiten anders als gedacht, Gerät antwortet nicht, oder alle über `SPRECHEN_LEERLAUF` | Zeile `Gerätewahl:` in `wiedergabe.log` lesen |
 | `wiedergabe.log`: `Wiedergabe auf … abgebrochen (Obergrenze)`, `Player ssh endete mit 255` oder `sprechen.sh auf … nach dem Player nicht, beendet` | Das Gerät schlief während der Wiedergabe ein, oder die Verbindung brach ab. ssh gibt nach etwa 15 s auf, sonst endet die Wiedergabe spätestens an der Obergrenze (zwei Minuten plus eine Viertelsekunde je Zeichen) | nichts zu tun, die nächste Antwort spielt wieder; tritt es oft auf, Schlafeinstellungen des Geräts prüfen |
 | Gerätewahl: Gerät gewählt, aber nichts zu hören | Der Player nimmt die Standardausgabe des Geräts, etwa einen Monitor statt der eingebauten Lautsprecher | Ausgabe am Gerät umstellen (macOS: Systemeinstellungen > Ton > Ausgabe) |
+| Windows, selbst gerechnet: Pausen zwischen den Sätzen | Die Karte rechnet langsamer, als der Ton klingt (`pruefen`, Zeile `Tempo`, Faktor unter 1,3) | hinnehmen, `SPRECHEN_TEMPO` senken oder Fernbetrieb |
+| Windows, selbst gerechnet: `Rechnen hier: … aus` und kein Ton | Der Dienst startete nicht oder endete wegen eines Fehlers im Rechenweg | Protokoll `%USERPROFILE%\.local\state\stimmwerk\sprechdienst.log`; `./sprechen.sh --datei 'Test.'` in Git Bash zeigt den Fehler direkt |
 | `/sprechen datei`: kein Player in der Antwort | Die Einbettung steht nicht allein auf ihrer Zeile, oder die Oberfläche spielt keine Einbettungen ab | Zeile prüfen; ältere T3-Code-Versionen auf dem iPhone zeigen „Image unavailable“ |
 
 ## Tests

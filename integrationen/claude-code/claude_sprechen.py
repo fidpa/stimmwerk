@@ -64,9 +64,11 @@ steht in README.md daneben; hier nur das Nötigste zum Lesen des Codes:
   auf diesem Gerät, auf den Geräten der Gerätewahl und dem Mac, der rechnet, an oder löschen
   sie. Wo sie liegt, spielt nichts (SPERRE_PY, FERN_PLAYER, abspielen, sprechen_lassen, dazu
   der Dienst selbst, sprechdienst.py); der Modus der Sitzungen bleibt, wie er war.
-- Unter Windows (WINDOWS) nur Fernbetrieb, ohne SPERRE_PY: Der Hintergrundprozess sperrt mit
-  msvcrt, nennt sich in _spielt_pfad, und ein Stopp beendet ihn mit taskkill. ssh läuft dort
-  über Named Pipes (_popen), der Command ist eine Kopie statt eines Links (link_lage).
+- Unter Windows (WINDOWS) ohne SPERRE_PY: Gespielt wird immer im Hintergrundprozess mit ffplay,
+  ob der Ton aus dem Fernbetrieb kommt oder vom Dienst hier (nach einrichten.sh, Vulkan-Karte;
+  er liefert nur, kern_befehl). Der Hintergrundprozess sperrt mit msvcrt, nennt sich in
+  _spielt_pfad, und ein Stopp beendet ihn mit taskkill. ssh läuft dort über Named Pipes
+  (_popen), der Command ist eine Kopie statt eines Links (link_lage). „Nochmal“ gibt es dort nicht.
 
 Einstellungen über Umgebungsvariablen oder je Gerät in ~/.config/stimmwerk/sprechen.conf
 (XDG_CONFIG_HOME, eine Zeile NAME=WERT je Variable, außer SPRECHEN_AUS); die Umgebung gilt vor
@@ -128,8 +130,9 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-# Unter Windows rechnet dieses Gerät nie selbst: Es spielt nur, was ein anderer Rechner über ssh
-# liefert (SPRECHEN_ENTFERNT). Die Hook-Einträge sind Befehle für Git Bash, Python von python.org
+# Unter Windows spielt dieses Gerät, was ein anderer Rechner über ssh liefert (SPRECHEN_ENTFERNT)
+# oder der Dienst hier nach einrichten.sh. Die Hook-Einträge sind Befehle für Git Bash, Python von
+# python.org
 WINDOWS = sys.platform == "win32"
 if WINDOWS:
     import msvcrt
@@ -246,9 +249,13 @@ SD_PLAYER_PY = (
     "        strom.write(teil[:ganz])\n")
 # Python der App an ihrem Standardort, für ein Gerät, das über ssh abspielt
 APP_PYTHON = "/Applications/Stimmwerk.app/Contents/Resources/python/bin/python3"
-OHNE_RECHNER_WINDOWS = ("Unter Windows rechnet Stimmwerk nicht selbst: SPRECHEN_ENTFERNT auf einen "
-                        "Mac mit Apple Silicon oder Linux mit NVIDIA-Karte setzen "
-                        "(integrationen/claude-code/README.md, „Windows“)")
+OHNE_RECHNER_WINDOWS = ("Unter Windows rechnet Stimmwerk erst nach ./einrichten.sh selbst (Vulkan-"
+                        "Grafikkarte nötig); ohne sie SPRECHEN_ENTFERNT auf einen Mac mit Apple "
+                        "Silicon oder Linux mit NVIDIA-Karte setzen "
+                        "(integrationen/claude-code/README.md, „Unter Windows“)")
+# Unter Windows: ab diesem Faktor aus der Probe von einrichten.sh spricht der Gesprächsmodus ohne
+# Pausen (wie FAKTOR_FLUESSIG in werkzeuge/qwen_gguf.py)
+WINDOWS_FLUESSIG = 1.3
 # Gerätewahl: "hier" ist dieses Gerät, alles andere ein ssh-Ziel
 HIER = "hier"
 LEERLAUF_MAX = 1800
@@ -679,7 +686,7 @@ def kern_python() -> Path | None:
     neben dem Kern. None, wenn auf diesem Gerät kein Dienst laufen kann (keine .venv, etwa
     Linux ohne NVIDIA-Karte im Fernbetrieb)."""
     ordner = sprechen_sh().parent
-    venv = ordner / ".venv" / "bin" / "python"
+    venv = ordner / ".venv" / ("Scripts/python.exe" if WINDOWS else "bin/python")
     if venv.exists():
         return venv
     gebuendelt = ordner.parent / "python" / "bin" / "python3"
@@ -700,17 +707,32 @@ def bundle_abschirmen() -> None:
     sys.dont_write_bytecode = True
 
 
+def kern_befehl(args: list[str]) -> list[str]:
+    """sprechen.sh mit args auf diesem Gerät. Unter Windows direkt sprechdienst.py mit dem
+    Python der .venv: /bin/bash gibt es dort für CreateProcess nicht, und ein Umweg über
+    bash.exe kostete ein Konsolenfenster mehr. Dort setzt der Aufruf auch, was sonst sprechen.sh
+    setzt: UTF-8 (der Hook läuft unter cp1252, Umlaute kämen sonst falsch an) und leise
+    Meldungen von Hugging Face. Die Umgebung erben alle Kinder dieses Prozesses."""
+    if not WINDOWS:
+        return ["/bin/bash", str(sprechen_sh()), *args]
+    os.environ["PYTHONUTF8"] = "1"
+    os.environ["HF_HUB_VERBOSITY"] = "error"
+    python = kern_python()
+    return [str(python) if python else "python",
+            str(sprechen_sh().parent / "werkzeuge" / "sprechdienst.py"), *args]
+
+
 def aufrufen(args: list[str], text: str | None = None) -> int:
     skript = sprechen_sh()
-    if WINDOWS:
+    if WINDOWS and kern_python() is None:
         log.error(OHNE_RECHNER_WINDOWS)
         return 1
     if not skript.is_file():
         log.error("sprechen.sh fehlt: %s", skript)
         return 1
     try:
-        lauf = subprocess.run(["/bin/bash", str(skript), *args], input=text or "", text=True,
-                              capture_output=True, timeout=TIMEOUT)
+        lauf = subprocess.run(kern_befehl(args), input=text or "", text=True, encoding="utf-8",
+                              capture_output=True, timeout=TIMEOUT, **_ohne_fenster())
     except (OSError, subprocess.TimeoutExpired) as e:
         log.error("sprechen.sh scheiterte: %s", e)
         return 1
@@ -762,7 +784,7 @@ def player_befehl() -> list[str] | None:
 def rechen_befehl(args: list[str]) -> list[str]:
     """sprechen.sh mit --liefern: auf dem Mac aus SPRECHEN_ENTFERNT, sonst auf diesem Gerät."""
     ziel = os.environ.get("SPRECHEN_ENTFERNT", "")
-    return entfernter_befehl(ziel, args) if ziel else ["/bin/bash", str(sprechen_sh()), *args]
+    return entfernter_befehl(ziel, args) if ziel else kern_befehl(args)
 
 
 # --- Gerätewahl --------------------------------------------------------------------------
@@ -910,6 +932,12 @@ def _sperren(datei) -> None:
             time.sleep(0.2)
 
 
+def _ohne_fenster() -> dict:
+    """Popen-Optionen für einen kurzen Aufruf aus dem Hook: unter Windows ohne Konsolenfenster,
+    das sonst bei jedem Stopp oder Status aufblitzte."""
+    return {"creationflags": subprocess.CREATE_NO_WINDOW} if WINDOWS else {}
+
+
 def _hintergrund() -> dict:
     """Popen-Optionen für einen Prozess, der den Hook überlebt und samt Kindern zu beenden ist.
     Unter Windows ohne Konsolenfenster: Sonst blitzte bei jeder Antwort eines auf, auch für ssh
@@ -989,8 +1017,9 @@ def abspielen(auftrag: dict) -> int:
             # Spielt ein anderes Gerät, prüft dessen Halter (SPERRE_PY) seine eigene Datei
             log.info("stumm geschaltet, die Antwort bleibt still")
             return 0
-        if geraet == HIER and not ziel:
-            # Rechnet und spielt dieses Gerät, spielt der Dienst selbst wie ohne Gerätewahl
+        if geraet == HIER and not ziel and not WINDOWS:
+            # Rechnet und spielt dieses Gerät, spielt der Dienst selbst wie ohne Gerätewahl.
+            # Unter Windows spielt der Dienst nie selbst; dort liefert er an den Player unten
             rc = aufrufen([*auftrag["args"], "-"], auftrag["text"])
             if rc == 0:
                 log.info("an den Dienst hier übergeben")
@@ -1193,10 +1222,10 @@ def ist_stoppwort(prompt: str) -> bool:
 
 def _stopp_hier(args: list[str], frist: float) -> str:
     """sprechen.sh --stopp mit --sonst-aktuell; liefert, was der Dienst getroffen hat."""
-    skript = sprechen_sh()
     try:
-        lauf = subprocess.run(["/bin/bash", str(skript), "--stopp", *args], text=True,
-                              stdin=subprocess.DEVNULL, capture_output=True, timeout=frist)
+        lauf = subprocess.run(kern_befehl(["--stopp", *args]), text=True, encoding="utf-8",
+                              stdin=subprocess.DEVNULL, capture_output=True, timeout=frist,
+                              **_ohne_fenster())
     except (OSError, subprocess.TimeoutExpired) as e:
         log.error("sprechen.sh scheiterte: %s", e)
         return ""
@@ -1430,7 +1459,8 @@ def datei_befehl(argumente: list[str]) -> int:
     """Für /sprechen datei auf einem Gerät ohne .venv: Ton vom Rechner aus SPRECHEN_ENTFERNT holen
     (sprechen.sh --liefern, wie der Fernbetrieb), hier als Datei ablegen und den Pfad ausgeben.
     Kein Hook, sondern ein Befehl, den Claude liest: Fehler als ein Satz auf stderr, Exit 1.
-    sprechen.sh ruft ihn bei --datei auf, wenn dort keine Umgebung liegt."""
+    sprechen.sh ruft ihn bei --datei auf, wenn dort keine Umgebung liegt, und unter Windows
+    immer: Ohne SPRECHEN_ENTFERNT rechnet dort der Dienst hier, wenn einrichten.sh lief."""
     _aus_settings()
     parser = argparse.ArgumentParser(prog="claude_sprechen.py datei",
                                      description="Gesprochene Fassung als Datei ablegen")
@@ -1448,7 +1478,7 @@ def datei_befehl(argumente: list[str]) -> int:
         log.error("Kein Text")
         return 1
     ziel = os.environ.get("SPRECHEN_ENTFERNT", "")
-    if not ziel:
+    if not ziel and not (WINDOWS and kern_python() is not None):
         log.error("Kein Rechner zum Rechnen: SPRECHEN_ENTFERNT fehlt in der Umgebung, in %s "
                   "und in %s; auf einem Mac mit Apple Silicon oder unter Linux mit "
                   "NVIDIA-Karte zuerst ./einrichten.sh ausführen",
@@ -1460,15 +1490,15 @@ def datei_befehl(argumente: list[str]) -> int:
                                           "--lauter", args.lauter, "--liefern", "-"]),
                            text.encode(), frist)
     except subprocess.TimeoutExpired:
-        log.error("%s lieferte nach %d s keinen vollständigen Ton", ziel, frist)
+        log.error("%s lieferte nach %d s keinen vollständigen Ton", ziel or HIER, frist)
         return 1
     except OSError as e:
-        log.error("ssh zum Mac %s nicht startbar: %s", ziel, e)
+        log.error("Rechnen auf %s nicht startbar: %s", ziel or HIER, e)
         return 1
     fehler = lauf.stderr.decode("utf-8", "replace").strip().splitlines()
     if lauf.returncode != 0 or not lauf.stdout:
         grund = fehler[-1] if fehler else f"Exit {lauf.returncode}, kein Ton"
-        log.error("Kein Ton von %s: %s", ziel, grund)
+        log.error("Kein Ton von %s: %s", ziel or HIER, grund)
         return 1
     try:
         pfad = _datei_ablegen(lauf.stdout)
@@ -1534,14 +1564,14 @@ def stumm_schalten(stumm: bool) -> str:
         befehle.append(("", [sys.executable, "-c", STOPP_PY, str(player_sperre())]))
     if stumm and kern_python() is not None:
         # Ohne Quelle trifft --stopp alle Aufträge, auch die wartenden
-        befehle.append(("", ["/bin/bash", str(sprechen_sh()), "--stopp"]))
+        befehle.append(("", kern_befehl(["--stopp"])))
     erreicht, fehlt = [], []
     laeufe = []
     for ziel, befehl in befehle:
         try:
             laeufe.append((ziel, subprocess.Popen(befehl, stdin=subprocess.DEVNULL,
                                                   stdout=subprocess.DEVNULL,
-                                                  stderr=subprocess.DEVNULL)))
+                                                  stderr=subprocess.DEVNULL, **_ohne_fenster())))
         except OSError as e:
             log.error("Stummschalter auf %s nicht startbar: %s", ziel or HIER, e)
             if ziel:
@@ -1583,9 +1613,11 @@ def sprechen_lassen(eingabe: dict, text: str) -> None:
                 "-t", os.environ.get("SPRECHEN_TEMPO", TEMPO),
                 "--lauter", os.environ.get("SPRECHEN_LAUTER", LAUTER), *quelle,
                 *(["--ansage", name] if name else [])]
-    if WINDOWS and not os.environ.get("SPRECHEN_ENTFERNT"):
+    if WINDOWS and not os.environ.get("SPRECHEN_ENTFERNT") and kern_python() is None:
         log.error(OHNE_RECHNER_WINDOWS)
-    elif os.environ.get("SPRECHEN_ENTFERNT") or geraete():
+    elif os.environ.get("SPRECHEN_ENTFERNT") or geraete() or WINDOWS:
+        # Unter Windows auch ohne Fernbetrieb: Der Dienst dort liefert nur, gespielt wird im
+        # Hintergrundprozess mit ffplay wie im Fernbetrieb
         try:
             wiedergabe_starten(sprechen, text, sitzung)
         except OSError as e:
@@ -2044,12 +2076,15 @@ def pruefen(als_json: bool = False) -> int:
             version = version.strip() if rc_v == 0 and version.strip() else "unbekannt"
             abweichung = "" if version == hier else f", anders als hier ({hier})"
             melden("Rechnen", f"{ziel}: ssh ok, {version}{abweichung}, {text}", problem)
-    elif WINDOWS:
+    elif WINDOWS and kern_python() is None:
         melden("Rechnen", OHNE_RECHNER_WINDOWS, True)
     else:
-        rc, aus, fehler = _lauf(["/bin/bash", str(sprechen_sh()), "--status"], STOPP_TIMEOUT)
+        rc, aus, fehler = _lauf(kern_befehl(["--status"]), STOPP_TIMEOUT)
         text, problem = _dienst(rc, aus, fehler)
         melden("Rechnen", f"{HIER}: {text}", problem)
+        if WINDOWS:
+            text, hinweis_tempo = _probe_windows()
+            melden("Tempo", text, hinweis=hinweis_tempo)
 
     # Einen Player hier braucht nur der Fernbetrieb; sonst spielt der Dienst selbst
     if ziel and (not geraete() or HIER in geraete()):
@@ -2776,6 +2811,22 @@ def einstellen(argumente: list[str]) -> int:
     return ende(0)
 
 
+def _probe_windows() -> tuple[str, bool]:
+    """Unter Windows: Faktor, den einrichten.sh auf dieser Karte gemessen hat (qwen_gguf.py
+    probe), und ob er für den Gesprächsmodus zu klein ist. Schwellen wie dort."""
+    datei = Path.home() / ".cache" / "stimmwerk" / "qwen-gguf-probe.json"
+    try:
+        probe = json.loads(datei.read_text(encoding="utf-8"))
+        faktor = float(probe["faktor"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return "keine Messung der Karte; einrichten.sh misst sie", True
+    text = (f"{faktor:.2f} Sekunden Ton je Rechensekunde auf {probe.get('geraet', '?')} "
+            f"(gemessen {probe.get('zeit', '?')})")
+    if faktor < WINDOWS_FLUESSIG:
+        return f"{text}; im Gespräch Pausen zwischen den Sätzen", True
+    return text, False
+
+
 def vorstarten() -> None:
     """Dienst im Hintergrund starten, falls er hier läuft und noch aus ist: Das Modell lädt,
     während Claude schreibt, und die erste Antwort kommt schneller. Kehrt sofort zurück, der
@@ -2784,18 +2835,19 @@ def vorstarten() -> None:
     if (os.environ.get("SPRECHEN_ENTFERNT") or os.environ.get("SPRECHEN_VORSTART") == "0"
             or kern_python() is None or stumm_seit() is not None):
         return
-    pfad = Path(os.environ.get("SPRECHDIENST_SOCKET") or DIENST_SOCKET)
+    if not WINDOWS:
+        # Unter Windows gibt es keinen Unix-Socket; dort prüft sprechdienst.py --vorstart selbst
+        pfad = Path(os.environ.get("SPRECHDIENST_SOCKET") or DIENST_SOCKET)
+        try:
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+                s.settimeout(0.5)
+                s.connect(str(pfad))
+            return  # läuft schon
+        except OSError:
+            pass
     try:
-        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
-            s.settimeout(0.5)
-            s.connect(str(pfad))
-        return  # läuft schon
-    except OSError:
-        pass
-    try:
-        subprocess.Popen(["/bin/bash", str(sprechen_sh()), "--vorstart"],
-                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                         stderr=subprocess.DEVNULL, start_new_session=True)
+        subprocess.Popen(kern_befehl(["--vorstart"]), stdin=subprocess.DEVNULL,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **_hintergrund())
     except OSError as e:
         log.error("Vorstart des Dienstes gescheitert: %s", e)
 

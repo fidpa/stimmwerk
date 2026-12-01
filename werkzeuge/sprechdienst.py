@@ -60,6 +60,12 @@ Aufbau:
       Sandbox heraus startet (etwa aus einem Agenten-Werkzeug), bekommt eine Fehlermeldung
       statt Sprache; Hooks oder ein Terminal starten ihn außerhalb. Unter Linux rechnet MLX
       über CUDA; ohne Karte bricht das Laden mit einer Meldung ab, statt auf der CPU zu rechnen.
+    - Unter Windows (WINDOWS) rechnet qwen_gguf.py über Vulkan, und es gibt keine Unix-Sockets:
+      Der Dienst lauscht auf 127.0.0.1 an einem freien Port und schreibt Port, Token und PID in
+      die Datei adresse_pfad() neben dem Socket-Pfad. Jede Anfrage trägt das Token; ohne passendes
+      weist er sie ab. Er spielt dort nichts selbst ab, Aufträge kommen nur mit liefern (oder
+      --datei), das Hook-Skript spielt den Ton mit ffplay wie im Fernbetrieb. Ein Stopp beendet
+      die Erzeugung dort schon mitten im Satz.
 
 Protokoll: eine JSON-Zeile je Verbindung, eine JSON-Zeile als Antwort.
     {"cmd": "sprich", "text": "...", "stimme": "erzaehler", "tempo": 1.2, "lauter": 0,
@@ -70,6 +76,7 @@ Protokoll: eine JSON-Zeile je Verbindung, eine JSON-Zeile als Antwort.
     und atem ("lädt", "an", "fehlt", "fehler"; "ungeprüft", wenn schon das Modell nicht lud).
     letzter_auftrag (wie das Ergebnis mit warten) nennt unter atemzuege die abgesenkten
     Atemzüge; null heißt, es wurde nicht abgesenkt (mit_atem, Absenkung aus oder gescheitert).
+    Unter Windows trägt jede Anfrage zusätzlich "token" aus der Adressdatei.
     Neben dem Socket liegt, solange der Dienst läuft, sprechdienst.zustand mit einer JSON-Zeile
     {"zustand": "lädt" | "bereit" | "spricht" | "fehler", "pid": ..., "version": ..., "kern": ...},
     ersetzt bei jedem Wechsel und beim Ende gelöscht. Die Mac-App beobachtet sie; nach einem
@@ -87,7 +94,7 @@ Protokoll: eine JSON-Zeile je Verbindung, eine JSON-Zeile als Antwort.
 """
 
 import argparse
-import fcntl
+import hmac
 import io
 import json
 import logging
@@ -95,6 +102,7 @@ import math
 import os
 import queue
 import re
+import secrets
 import shlex
 import signal
 import socket
@@ -108,8 +116,12 @@ from pathlib import Path
 
 import numpy as np
 import qwen
+import sperre
 
 SCRIPT = Path(__file__).resolve()
+# Windows: TCP auf 127.0.0.1 mit Token statt Unix-Socket, Wiedergabe nur über liefern
+WINDOWS = sys.platform == "win32"
+ADRESSE_VERSUCHE = 20  # Windows: Versuche, die Adressdatei zu ersetzen, während sie offen ist
 # Ablage je System. Unter Linux nicht unter XDG_RUNTIME_DIR: Die Sperre gegen einen zweiten
 # Dienst liegt neben dem Socket, und über ssh, cron oder nach dem Abmelden fehlt die Variable
 # oder ihr Ordner; dann liefen zwei Dienste mit je mehreren GB auf der Grafikkarte
@@ -174,6 +186,62 @@ log = logging.getLogger("sprechdienst")
 
 def socket_pfad() -> Path:
     return Path(os.environ.get("SPRECHDIENST_SOCKET") or DEFAULT_SOCKET)
+
+
+def adresse_pfad() -> Path:
+    """Windows: Datei mit Port, Token und PID des Dienstes, neben dem Socket-Pfad."""
+    return socket_pfad().with_suffix(".adresse")
+
+
+def _adresse_lesen() -> dict | None:
+    try:
+        adresse = json.loads(adresse_pfad().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(adresse, dict) or not isinstance(adresse.get("port"), int):
+        return None
+    return adresse
+
+
+def _adresse_schreiben(adresse: dict) -> None:
+    """Atomar über eine Zwischendatei. Windows ersetzt keine Datei, die ein Aufrufer gerade
+    liest (PermissionError), deshalb in Runden."""
+    ziel = adresse_pfad()
+    neu = ziel.with_name(f".{ziel.name}.{os.getpid()}")
+    neu.write_text(json.dumps(adresse) + "\n", encoding="utf-8")
+    for _ in range(ADRESSE_VERSUCHE):
+        try:
+            os.replace(neu, ziel)
+            return
+        except PermissionError:
+            time.sleep(0.05)
+    neu.unlink(missing_ok=True)
+    raise PermissionError(f"Adressdatei nicht ersetzbar: {ziel}")
+
+
+def verbinden(timeout: float | None) -> socket.socket:
+    """Verbindung zum Dienst; wirft OSError, wenn er nicht lauscht. Unter Windows über TCP an
+    den Port aus der Adressdatei, sonst über den Unix-Socket."""
+    if WINDOWS:
+        adresse = _adresse_lesen()
+        if adresse is None:
+            raise ConnectionRefusedError(f"Keine Adresse in {adresse_pfad()}")
+        return socket.create_connection(("127.0.0.1", adresse["port"]), timeout=timeout)
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        s.settimeout(timeout)
+        s.connect(str(socket_pfad()))
+    except OSError:
+        s.close()
+        raise
+    return s
+
+
+def _anfrage_zeile(anfrage: dict) -> bytes:
+    """Anfrage als JSON-Zeile; unter Windows mit dem Token aus der Adressdatei."""
+    if WINDOWS:
+        anfrage = {**anfrage, "token": (_adresse_lesen() or {}).get("token", "")}
+    return (json.dumps(anfrage, ensure_ascii=False) + "\n").encode()
 
 
 def kern_version() -> str:
@@ -489,6 +557,9 @@ class Dienst:
         self.version = kern_version()
         self.atem = "lädt"  # "an", "fehlt", nach einem Fehler "fehler", ohne Modell "ungeprüft"
         self.attenuate = None  # aus atem.py, gesetzt nach dem Laden des Modells
+        self.modell = None  # gesetzt vom Sprecher-Thread nach dem Laden
+        # Windows: jede Anfrage muss es tragen (Adressdatei); sonst ungenutzt
+        self.token = secrets.token_hex(16)
 
     # Netz
     def laufen(self) -> int:
@@ -498,9 +569,7 @@ class Dienst:
         # ein liegengebliebener Socket ist ohne Sperre sicher verwaist. Die Datei haengt an
         # self, weil CPython den Deskriptor sonst per Refcount schliesst und die Sperre verliert.
         self._sperre = open(self.pfad.with_suffix(".lock"), "w")
-        try:
-            fcntl.flock(self._sperre, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
+        if not sperre.versuchen(self._sperre):
             self._sperre.close()
             log.info("Dienst läuft schon: %s", self.pfad)
             return 0
@@ -508,21 +577,15 @@ class Dienst:
         try:
             # Im try, damit ein Fehler beim Aufbau (Pfad zu lang, Sandbox) Socket und Sperre
             # ebenfalls freigibt
-            self.pfad.unlink(missing_ok=True)
-            server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-            alt = os.umask(0o077)
-            try:
-                server.bind(str(self.pfad))
-            finally:
-                os.umask(alt)
-            server.listen(8)
+            server = self._server_oeffnen()
             server.settimeout(1.0)
             # signal.signal geht nur im Hauptthread; eingebettet in einem Thread (etwa in den
             # Tests) beendet der Aufrufer den Dienst ueber ende.set() oder {"cmd": "beenden"}
             if threading.current_thread() is threading.main_thread():
                 signal.signal(signal.SIGTERM, lambda *_: self.ende.set())
-            log.info("Dienst lauscht auf %s, endet nach %g s ohne Auftrag", self.pfad,
-                     self.leerlauf)
+            ort = (f"127.0.0.1:{server.getsockname()[1]} ({adresse_pfad()})" if WINDOWS
+                   else str(self.pfad))
+            log.info("Dienst lauscht auf %s, endet nach %g s ohne Auftrag", ort, self.leerlauf)
             self._zustand_melden()
 
             threading.Thread(target=self._sprecher, daemon=True).start()
@@ -542,14 +605,52 @@ class Dienst:
         finally:
             if server is not None:
                 server.close()
-            self.pfad.unlink(missing_ok=True)
+            if WINDOWS:
+                adresse_pfad().unlink(missing_ok=True)
+            else:
+                self.pfad.unlink(missing_ok=True)
             self.zustand_datei().unlink(missing_ok=True)
             if self.player is not None:
                 self.player.flush()
+            if self.modell is not None and hasattr(self.modell, "freigeben"):
+                # Windows: beendet den Decoder-Prozess und gibt die Grafikkarte frei
+                self.modell.freigeben()
             # Erst nach dem Entfernen des Sockets: Solange die Sperre gilt, startet kein
             # zweiter Dienst, der den Socket noch vorfaende
             self._sperre.close()
         return 0
+
+    def _server_oeffnen(self) -> socket.socket:
+        """Lauschender Unix-Socket unter self.pfad, nur für den Besitzer. Unter Windows TCP auf
+        127.0.0.1 an einem freien Port, exklusiv gebunden; die Adressdatei mit Port und Token
+        erst, wenn er lauscht."""
+        if WINDOWS:
+            server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            try:
+                # Sonst könnte ein anderer Prozess denselben Port zusätzlich binden. Die Option
+                # gibt es nur unter Windows; die Tests fahren diesen Weg auch auf Mac und Linux
+                if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+                    server.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+                server.bind(("127.0.0.1", 0))
+                server.listen(8)
+                _adresse_schreiben({"port": server.getsockname()[1], "token": self.token,
+                                    "pid": os.getpid()})
+            except OSError:
+                server.close()
+                raise
+            return server
+        self.pfad.unlink(missing_ok=True)
+        server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        alt = os.umask(0o077)
+        try:
+            server.bind(str(self.pfad))
+            server.listen(8)
+        except OSError:
+            server.close()
+            raise
+        finally:
+            os.umask(alt)
+        return server
 
     def zustand_datei(self) -> Path:
         """Datei neben dem Socket mit dem Zustand als JSON-Zeile, für die Mac-App: Sie beobachtet
@@ -590,7 +691,10 @@ class Dienst:
             conn.settimeout(10)
             try:
                 anfrage = json.loads(_zeile_lesen(conn))
-                antwort = self._bearbeiten(anfrage, conn)
+                if WINDOWS and not self._token_passt(anfrage):
+                    antwort = {"ok": False, "fehler": "Token fehlt oder passt nicht"}
+                else:
+                    antwort = self._bearbeiten(anfrage, conn)
                 if antwort is None:  # --liefern: Kopfzeile und Ton sind schon gesendet
                     return
             except (ValueError, OSError) as e:
@@ -602,6 +706,12 @@ class Dienst:
                 conn.sendall((json.dumps(antwort, ensure_ascii=False) + "\n").encode())
             except OSError:
                 pass
+
+    def _token_passt(self, anfrage) -> bool:
+        """Windows: Auf 127.0.0.1 kann jeder Prozess jedes Benutzers verbinden; das Token aus der
+        Adressdatei (nur im Profil des Benutzers lesbar) weist ihn als berechtigt aus."""
+        token = anfrage.get("token") if isinstance(anfrage, dict) else None
+        return isinstance(token, str) and hmac.compare_digest(token.encode(), self.token.encode())
 
     def _bearbeiten(self, anfrage: dict, conn: socket.socket | None = None) -> dict | None:
         if not isinstance(anfrage, dict):
@@ -643,6 +753,9 @@ class Dienst:
             return {"ok": False, "fehler": str(e)}
         if liefern and (warten or conn is None):
             return {"ok": False, "fehler": "liefern geht nicht zusammen mit warten"}
+        if WINDOWS and not liefern:
+            return {"ok": False, "fehler": "Unter Windows spielt der Dienst nicht selbst ab; "
+                                           "Aufträge nur mit liefern oder --datei"}
         if not text:
             return {"ok": False, "fehler": "Kein Text"}
         if stimme not in stimmen():
@@ -731,6 +844,9 @@ class Dienst:
                     except queue.Empty:
                         break
                 aktuell = self.aktuell
+                if aktuell is not None:
+                    # Unter Windows bricht das die Erzeugung schon mitten im Satz ab
+                    aktuell.abbruch.set()
                 getroffen = "alle"
             if aktuell is not None and aktuell.ziel is not None:
                 # Mit --liefern kann der Sprecher in sendall haengen, wenn der Aufrufer nicht
@@ -762,12 +878,11 @@ class Dienst:
         start = time.monotonic()
         try:
             # Schwere Importe erst hier: Der Socket steht dann schon, und der Aufrufer
-            # muss nicht auf das Laden warten
-            from mlx_audio.tts.audio_player import AudioPlayer
-            from mlx_audio.tts.utils import load_model
-            from mlx_audio.utils import load_audio
+            # muss nicht auf das Laden warten. Unter Windows spielt der Dienst nicht selbst ab
+            if not WINDOWS:
+                from mlx_audio.tts.audio_player import AudioPlayer
 
-            model = load_model(qwen.MODEL)
+            model = self.modell = qwen.modell_laden()
         except Exception as e:  # jeder Ladefehler soll beim Aufrufer ankommen
             self.zustand, self.fehler = "fehler", f"Modell nicht ladbar: {e}"
             # atem.py lädt erst nach dem Modell; ob es da ist, weiß der Dienst hier nicht
@@ -778,8 +893,9 @@ class Dienst:
             return
         self.attenuate = self._atem_laden()
         self.ladezeit = time.monotonic() - start
-        ausgabe_waehlen()
-        self.player = AudioPlayer(sample_rate=qwen.SAMPLE_RATE)
+        if not WINDOWS:
+            ausgabe_waehlen()
+            self.player = AudioPlayer(sample_rate=qwen.SAMPLE_RATE)
         self.zustand = "bereit"
         self._zustand_melden()
         log.info("Modell geladen in %.1f s", self.ladezeit)
@@ -796,11 +912,7 @@ class Dienst:
             self._zustand_melden()
             try:
                 if auftrag.stimme not in refs:
-                    refs[auftrag.stimme] = (
-                        load_audio(str(qwen.VOICES_DIR / f"{auftrag.stimme}.wav"),
-                                   sample_rate=qwen.SAMPLE_RATE),
-                        (qwen.VOICES_DIR / f"{auftrag.stimme}.txt").read_text(
-                            encoding="utf-8").strip())
+                    refs[auftrag.stimme] = qwen.referenz_laden(model, auftrag.stimme)
                 auftrag.text = text_mit_ansage(auftrag, self.letzte_quelle)
                 self._sprechen(model, auftrag, *refs[auftrag.stimme],
                                None if auftrag.mit_atem else self.attenuate)
@@ -811,9 +923,12 @@ class Dienst:
                 # und der Dienst naehme weiter Auftraege an, ohne je zu sprechen
                 log.exception("Auftrag gescheitert")
                 auftrag.ergebnis = {"abgebrochen": True, "fehler": str(e)}
+                if self._rechenweg_tot():
+                    break
                 with self._player_sperre:
                     try:
-                        self.player.flush()
+                        if self.player is not None:
+                            self.player.flush()
                     except Exception:
                         log.exception("Player nicht zurückgesetzt")
             finally:
@@ -822,6 +937,22 @@ class Dienst:
                 self.aktiv = time.monotonic()
                 auftrag.fertig.set()
                 self._zustand_melden()
+
+    def _rechenweg_tot(self) -> bool:
+        """Windows: Lebt der Decoder-Prozess nicht mehr, scheitert jeder weitere Satz. Dann meldet
+        der Dienst fehler und endet; der nächste Auftrag startet einen neuen. Sonst False."""
+        if not WINDOWS or self.modell is None:
+            return False
+        try:
+            self.modell.engine.decoder.check_alive()
+            return False
+        except RuntimeError as e:  # DecoderError aus dem übernommenen Paket
+            self.zustand, self.fehler = "fehler", f"Rechenweg ausgefallen: {e}"
+            log.error("%s, Dienst endet", self.fehler)
+            self._zustand_melden()
+            self._stoppen()
+            self.ende.set()
+            return True
 
     def _atem_laden(self):
         """attenuate aus atem.py samt geladenen Gewichten, oder None, wenn die Erkennung fehlt.
@@ -870,11 +1001,8 @@ class Dienst:
         beginn = time.monotonic()
         try:
             while True:
-                try:
-                    fcntl.flock(datei, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                if sperre.versuchen(datei):
                     break
-                except BlockingIOError:
-                    pass
                 if self.ende.is_set():
                     auftrag.abbruch.set()
                 if auftrag.vorbei(self.runde):
@@ -913,10 +1041,16 @@ class Dienst:
                 break
             t = time.monotonic()
             audio = None
-            for _ in range(qwen.MAX_ATTEMPTS):
-                audio = qwen.synthesize_chunk(model, satz, ref_audio, ref_text)
-                if audio is not None:
-                    break
+            try:
+                for _ in range(qwen.MAX_ATTEMPTS):
+                    audio = qwen.synthesize_chunk(model, satz, ref_audio, ref_text,
+                                                  abbruch=auftrag.abbruch)
+                    if audio is not None:
+                        break
+            except Exception:  # unter Windows endet ein Stopp mitten im Satz mit einer Ausnahme
+                if not auftrag.vorbei(self.runde):
+                    raise
+                break
             rechnen += time.monotonic() - t
             if audio is None:
                 ausgelassen += 1
@@ -1034,6 +1168,14 @@ def _zeile_lesen(conn: socket.socket) -> str:
 
 
 def _erreichbar(pfad: Path) -> bool:
+    """Lauscht der Dienst? Unter Windows erst, wenn er auch das Token annimmt: Eine
+    liegengebliebene Adressdatei kann auf einen Port zeigen, den inzwischen ein anderer Prozess
+    belegt."""
+    if WINDOWS:
+        try:
+            return bool(senden({"cmd": "status"}, timeout=1.0).get("ok"))
+        except (OSError, ValueError):
+            return False
     try:
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
             s.settimeout(1.0)
@@ -1052,11 +1194,9 @@ def ende_abwarten(pfad: Path, frist: float = BEENDEN_WARTEN) -> bool:
     ende = time.monotonic() + frist
     while True:
         try:
-            with open(pfad.with_suffix(".lock"), "a") as sperre:
-                fcntl.flock(sperre, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            return True
-        except BlockingIOError:
-            pass
+            with open(pfad.with_suffix(".lock"), "a") as datei:
+                if sperre.versuchen(datei):
+                    return True
         except OSError:
             return not pfad.exists()
         if time.monotonic() > ende:
@@ -1065,10 +1205,8 @@ def ende_abwarten(pfad: Path, frist: float = BEENDEN_WARTEN) -> bool:
 
 
 def senden(anfrage: dict, timeout: float | None = 10.0) -> dict:
-    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
-        s.settimeout(timeout)
-        s.connect(str(socket_pfad()))
-        s.sendall((json.dumps(anfrage, ensure_ascii=False) + "\n").encode())
+    with verbinden(timeout) as s:
+        s.sendall(_anfrage_zeile(anfrage))
         return json.loads(_zeile_lesen(s) or "{}")
 
 
@@ -1076,9 +1214,8 @@ def empfangen(anfrage: dict, ausgabe) -> int:
     """Auftrag mit liefern senden und den Ton nach ausgabe schreiben, bis der Dienst die
     Verbindung schliesst. Gedacht fuer einen Aufruf ueber ssh, dessen stdout ein Player auf
     einem anderen Geraet liest."""
-    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
-        s.connect(str(socket_pfad()))
-        s.sendall((json.dumps({**anfrage, "liefern": True}, ensure_ascii=False) + "\n").encode())
+    with verbinden(None) as s:
+        s.sendall(_anfrage_zeile({**anfrage, "liefern": True}))
         # Kopfzeile von Hand lesen: _zeile_lesen liest in grossen Stuecken und verschluckte
         # sonst den Anfang des Tons, der direkt hinter dem Zeilenende folgt
         puffer = b""
@@ -1157,6 +1294,27 @@ def datei_schreiben(anfrage: dict) -> Path | None:
     return ziel
 
 
+def _dienst_prozess(logdatei) -> None:
+    """Dienst als eigenen Prozess starten, ohne geerbte Ein- und Ausgaben des Aufrufers (sonst
+    wartet etwa Claude Code auf das Ende der Pipe). Unter Windows ohne Konsolenfenster, in eigener
+    Prozessgruppe, mit UTF-8 und möglichst außerhalb des Job-Objekts des Aufrufers, das den
+    Dienst sonst mit dem Hook beendete; erlaubt der Job das nicht, ohne diese Ablösung."""
+    befehl = [sys.executable, str(SCRIPT), "--dienst"]
+    env = {**os.environ, "HF_HUB_VERBOSITY": "error"}
+    if not WINDOWS:
+        subprocess.Popen(befehl, stdin=subprocess.DEVNULL, stdout=logdatei, stderr=logdatei,
+                         start_new_session=True, env=env)
+        return
+    env["PYTHONUTF8"] = "1"
+    flags = subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP
+    try:
+        subprocess.Popen(befehl, stdin=subprocess.DEVNULL, stdout=logdatei, stderr=logdatei,
+                         creationflags=flags | subprocess.CREATE_BREAKAWAY_FROM_JOB, env=env)
+    except PermissionError:  # der Job des Aufrufers erlaubt keine Ablösung
+        subprocess.Popen(befehl, stdin=subprocess.DEVNULL, stdout=logdatei, stderr=logdatei,
+                         creationflags=flags, env=env)
+
+
 def dienst_starten(warten: bool = True) -> bool:
     """Dienst im Hintergrund starten, falls er nicht läuft; True, sobald er erreichbar ist.
     Ohne warten kehrt der Aufruf gleich nach dem Start zurück (--vorstart)."""
@@ -1165,9 +1323,7 @@ def dienst_starten(warten: bool = True) -> bool:
         return True
     DEFAULT_LOG.parent.mkdir(parents=True, exist_ok=True)
     with open(DEFAULT_LOG, "a", encoding="utf-8") as logdatei:
-        subprocess.Popen([sys.executable, str(SCRIPT), "--dienst"], stdin=subprocess.DEVNULL,
-                         stdout=logdatei, stderr=logdatei, start_new_session=True,
-                         env={**os.environ, "HF_HUB_VERBOSITY": "error"})
+        _dienst_prozess(logdatei)
     if not warten:
         return True
     frist = time.monotonic() + START_WARTEN

@@ -92,15 +92,15 @@ class Modelle(unittest.TestCase):
 
     def _laden(self, **ersatz) -> tuple[int, list[dict]]:
         aus = io.StringIO()
-        standard = {"modelle": lambda: [("a/b", ["*.json"])],
+        standard = {"modelle": lambda: [("a/b", ["*.json"], "abc123")],
                     "cache_ordner": lambda repo: self.ordner,
-                    "vollstaendig": lambda repo, muster: False}
+                    "vollstaendig": lambda repo, muster, revision=None: False}
         with unittest.mock.patch.multiple(self.m, **{**standard, **ersatz}), redirect_stdout(aus):
             rc = self.m.laden(True)
         return rc, [json.loads(z) for z in aus.getvalue().splitlines()]
 
     def test_ohne_netz_ein_satz_und_exit_1(self):
-        def kein_netz(repo, muster):
+        def kein_netz(repo, muster, revision=None):
             raise OSError("getaddrinfo failed")
         rc, ereignisse = self._laden(gesamt=kein_netz, hub_erreichbar=lambda frist=5: False)
         self.assertEqual(rc, 1)
@@ -108,7 +108,7 @@ class Modelle(unittest.TestCase):
         self.assertIn("Keine Verbindung", ereignisse[-1]["meldung"])
 
     def test_zu_wenig_platz(self):
-        rc, ereignisse = self._laden(gesamt=lambda repo, muster: (10 ** 15, 0))
+        rc, ereignisse = self._laden(gesamt=lambda repo, muster, revision=None: (10 ** 15, 0))
         self.assertEqual(rc, 1)
         self.assertIn("Zu wenig Platz", ereignisse[-1]["meldung"])
 
@@ -120,24 +120,29 @@ class Modelle(unittest.TestCase):
 
     def test_fortschritt_beginnt_bei_dem_was_schon_da_ist(self):
         # Kurz warten, damit die erste Meldung kommt, solange der Download noch läuft
-        rc, ereignisse = self._mit_hub(lambda repo, allow_patterns, tqdm_class: time.sleep(0.2),
-                                       gesamt=lambda repo, muster: (100, 60))
+        revisionen = []
+
+        def holen(repo, revision, allow_patterns, tqdm_class):
+            revisionen.append(revision)
+            time.sleep(0.2)
+        rc, ereignisse = self._mit_hub(holen, gesamt=lambda repo, muster, revision=None: (100, 60))
         self.assertEqual(rc, 0)
+        self.assertEqual(revisionen, ["abc123"])  # die gepinnte Revision kommt beim Hub an
         fortschritt = [e["geladen"] for e in ereignisse if e["ereignis"] == "fortschritt"]
         self.assertEqual(fortschritt[0], 60)
         self.assertEqual(fortschritt[-1], 100)
         self.assertEqual(ereignisse[-1], {"ereignis": "fertig"})
 
     def test_gescheiterter_download_ein_satz(self):
-        def scheitert(repo, allow_patterns, tqdm_class):
+        def scheitert(repo, revision, allow_patterns, tqdm_class):
             raise RuntimeError("Prüfsumme falsch")
-        rc, ereignisse = self._mit_hub(scheitert, gesamt=lambda repo, muster: (100, 0),
+        rc, ereignisse = self._mit_hub(scheitert, gesamt=lambda repo, muster, revision=None: (100, 0),
                                        hub_erreichbar=lambda frist=5: True)
         self.assertEqual(rc, 1)
         self.assertIn("gescheitert: Prüfsumme falsch", ereignisse[-1]["meldung"])
 
     def test_vollstaendig_laedt_nichts(self):
-        rc, ereignisse = self._laden(vollstaendig=lambda repo, muster: True)
+        rc, ereignisse = self._laden(vollstaendig=lambda repo, muster, revision=None: True)
         self.assertEqual(rc, 0)
         self.assertEqual(ereignisse, [{"ereignis": "fertig"}])
 

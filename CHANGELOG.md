@@ -6,6 +6,57 @@ dokumentiert.
 Das Format orientiert sich an [Keep a Changelog](https://keepachangelog.com/de/1.1.0/),
 und dieses Projekt folgt [Semantic Versioning](https://semver.org/lang/de/).
 
+## [0.29.0] - 2026-12-01: Windows rechnet selbst, über Vulkan
+
+### Hinzugefügt
+
+- **Windows 11 rechnet selbst (experimentell),** mit jeder Grafikkarte, die Vulkan kann. Talker
+  und Predictor von Qwen3-TTS laufen über llama.cpp auf der Karte, der Decoder über ONNX Runtime
+  auf der CPU in einem eigenen Prozess (`werkzeuge/qwen_gguf.py`). Der Code dafür ist aus
+  Qwen3-TTS-GGUF übernommen und angepasst (`werkzeuge/qwen3_tts_gguf/`, MIT): Fehler des
+  Decoder-Prozesses werfen, statt Sätze still auszulassen, der Prozess endet mit dem Dienst, und
+  ein Stopp bricht schon den laufenden Satz ab.
+- **`einrichten.sh` unter Windows** (Git Bash): installiert `requirements-windows.txt`, holt
+  llama.cpp b10621 und prüft dessen SHA-256, prüft die Karte ohne Modell, lädt die Modelldateien
+  (rund 3 GB aus `fidpa/stimmwerk-qwen3-tts-1.7b-base-gguf`, Revision gepinnt) und misst zum
+  Schluss, wie schnell die Karte spricht. Ohne Vulkan-Karte endet es mit Exit 1 und nennt den
+  Fernbetrieb.
+- **Sprechdienst unter Windows:** lauscht auf 127.0.0.1 mit Token aus einer Adressdatei statt auf
+  einem Unix-Socket und liefert nur (`--liefern`, `--datei`); das Hook-Skript spielt mit ffplay
+  wie im Fernbetrieb. `/sprechen datei` rechnet dort ebenfalls lokal. `pruefen` zeigt den
+  gemessenen Faktor in der Zeile `Tempo`.
+- **`werkzeuge/sperre.py`:** eine Dateisperre für macOS, Linux und Windows (fcntl oder msvcrt),
+  genutzt von Dienst und `modelle.py`.
+- **Windows-Job in der CI:** 47 Tests (`tests/test_windows.py` neu, dazu Atem und Zeitmarken) und
+  ein echter Lauf von `einrichten.sh` ohne Grafikkarte, der mit dem Hinweis auf den Fernbetrieb
+  enden muss.
+
+### Geändert
+
+- **`modelle.py` lädt mit Revision.** Jedes Modell trägt eine Revision oder `None`; unter Windows
+  ist die Dateiliste fest, weil eine fehlende Tabelle die übrigen still verschöbe.
+- **Stücke des Hörbuchs kennen den Rechenweg.** Die Prüfsumme der Stücke enthält unter Windows
+  Modell und Revision; auf Mac und Linux bleibt sie gleich, fertige Stücke gelten weiter.
+- **Ein Stopp ohne Quelle markiert auch den laufenden Auftrag als abgebrochen.** Auf Mac und Linux
+  ändert das nichts Hörbares; unter Windows endet so die Erzeugung mitten im Satz.
+
+### Behoben
+
+- **Ein zweiter Lauf von `einrichten.sh` scheiterte mit neueren uv-Versionen.** Sie ersetzen eine
+  vorhandene `.venv` nur noch mit `--clear` und brachen sonst ab; damit ging auch kein Update.
+  `einrichten.sh` setzt jetzt `UV_VENV_CLEAR=1`, ältere uv übergehen die Variable.
+
+### Gemessen
+
+Auf einer Intel Arc A310 (4 GB) unter Windows 11, 01.12.2026: 300 Sätze ohne Fehler und ohne
+Entgleisung, 0,83 Sekunden Ton je Sekunde Rechenzeit (Satz für Satz 0,58 bis 0,92), erster Ton
+eines Satzes im Rechenweg nach rund 2 Sekunden, 1,97 GB Grafikspeicher, 4,3 GB Arbeitsspeicher im
+Dienst und 1,5 GB im Decoder-Prozess, beides ohne Anstieg über die 300 Sätze. Zwei Stücke mit
+über 400 Zeichen: 0,92. Das reicht für Hörbücher; im Gesprächsmodus entstehen auf dieser Karte
+Pausen zwischen den Sätzen. Stärkere Karten sind ungeprüft. Verworfen nach Messung: llama.cpp mit
+eingebautem Qwen3-TTS (`llama-server`, `POST /tts`), das auf derselben Karte 0,48 erreichte, weil
+es die Referenz bei jedem Satz neu kodiert.
+
 ## [0.28.0] - 2026-11-30: Sprechtempo im Menü der Mac-App
 
 ### Hinzugefügt
@@ -879,6 +930,7 @@ und dieses Projekt folgt [Semantic Versioning](https://semver.org/lang/de/).
 - **Test der Hörfassung** mit einem selbst erzeugten Test-PDF und erwarteter Ausgabe von
   `hoerfassung.py` und `pruefen.py`, als eigener Job in der CI
 
+[0.29.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.29.0
 [0.28.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.28.0
 [0.27.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.27.0
 [0.26.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.26.0

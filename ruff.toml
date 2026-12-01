@@ -11,6 +11,10 @@
 
 target-version = "py310"
 line-length = 100
+# Übernommener Code (Qwen3-TTS-GGUF, MIT) bleibt nah am Original, damit sich neue Fassungen
+# abgleichen lassen; er folgt nicht den Regeln hier. lint.yml prüft ihn eng auf echte Fehler
+# (E9, F63, F7, F82: Syntax, Vergleiche, undefinierte Namen).
+extend-exclude = ["werkzeuge/qwen3_tts_gguf"]
 
 [lint]
 select = [

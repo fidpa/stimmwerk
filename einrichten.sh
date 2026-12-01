@@ -8,10 +8,17 @@
 # Rechenfähigkeit ab 7.5), Python 3.10 bis 3.12 (oder uv), ffmpeg; unter Linux dazu PortAudio
 # (libportaudio2). Die .venv belegt auf dem Mac rund 0,5 GB (gemessen 30.11.2026). Die
 # Sprachmodelle (rund 3 GB) lädt erst der erste Aufruf von vorlesen.sh oder sprechen.sh.
+#
+# Windows 11 x64 (in Git Bash): Grafikkarte mit Vulkan und 2,5 GB freiem Grafikspeicher,
+# Python 3.12 (py-Starter von python.org oder uv), ffmpeg mit ffplay, die Visual-C++-Laufzeit.
+# Dort holt dieser Aufruf auch llama.cpp und die Modelldateien (rund 3 GB) und misst zum Schluss,
+# wie schnell die Karte spricht. Ohne Vulkan-Karte endet er mit Exit 1 und nennt den Fernbetrieb.
 
 set -uo pipefail
 
 ORDNER="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# Windows-Python versteht /c/... nicht, C:/... versteht auch Git Bash
+[[ "$(uname -s)" == MINGW* ]] && ORDNER="$(cygpath -m "${ORDNER}")"
 readonly ORDNER
 readonly VENV="${ORDNER}/.venv"
 readonly TREIBER_MIN=580
@@ -69,6 +76,19 @@ linux_pruefen() {
     command -v pandoc >/dev/null 2>&1 || echo "Hinweis: pandoc fehlt (sudo apt install pandoc, Fedora: sudo dnf install pandoc), nur nötig für .md, .docx, .odt, .epub" >&2
 }
 
+# Windows (Git Bash): ffmpeg samt ffplay (das Hook-Skript spielt damit ab) und die
+# Visual-C++-Laufzeit, die llama.cpp braucht. Die Karte prüft qwen_gguf.py nach der Installation
+windows_pruefen() {
+    command -v ffmpeg >/dev/null 2>&1 && command -v ffplay >/dev/null 2>&1 \
+        || fehler "ffmpeg mit ffplay fehlt: winget install Gyan.FFmpeg (danach Git Bash neu öffnen)"
+    local system32="${SYSTEMROOT:-C:\\Windows}"
+    system32="$(cygpath -u "${system32}")/System32"
+    [[ -f "${system32}/msvcp140.dll" && -f "${system32}/vcruntime140_1.dll" ]] \
+        || fehler "Visual-C++-Laufzeit fehlt: winget install Microsoft.VCRedist.2015+.x64"
+    command -v pandoc >/dev/null 2>&1 || echo "Hinweis: pandoc fehlt (winget install JohnMacFarlane.Pandoc), nur nötig für .md, .docx, .odt, .epub" >&2
+}
+
+VENV_PY="${VENV}/bin/python"
 SYSTEM="$(uname -s)/$(uname -m)"
 case "${SYSTEM}" in
     Darwin/arm64)
@@ -85,30 +105,75 @@ case "${SYSTEM}" in
         PROBE='import mlx.core as mx, mlx_audio, scipy.signal, soundfile, fitz, sounddevice; mx.eval(mx.ones(4).sum())'
         PY_HINWEIS="sudo apt install python3.12 python3.12-venv (Fedora: sudo dnf install python3.12), oder uv"
         ;;
+    MINGW64_NT*/x86_64)
+        windows_pruefen
+        PAKETE="${ORDNER}/requirements-windows.txt"
+        PROBE='import onnxruntime, gguf, tokenizers, scipy.signal, soundfile, fitz'
+        PY_HINWEIS="winget install Python.Python.3.12 (oder uv: winget install astral-sh.uv)"
+        VENV_PY="${VENV}/Scripts/python.exe"
+        # Umlaute zwischen Git Bash und Python
+        export PYTHONUTF8=1
+        # Ein laufender Dienst hält DLLs und Dateien der .venv offen
+        if [[ -x "${VENV_PY}" ]]; then
+            "${VENV_PY}" "${ORDNER}/werkzeuge/sprechdienst.py" --beenden >/dev/null 2>&1 || true
+        fi
+        ;;
     *)
-        fehler "Nicht unterstützt (${SYSTEM}): Stimmwerk rechnet auf einem Mac mit Apple Silicon oder unter Linux x86_64 mit NVIDIA-Karte."
+        fehler "Nicht unterstützt (${SYSTEM}): Stimmwerk rechnet auf einem Mac mit Apple Silicon, unter Linux x86_64 mit NVIDIA-Karte oder unter Windows 11 mit Vulkan-Grafikkarte."
         ;;
 esac
+readonly VENV_PY
 
 if command -v uv >/dev/null 2>&1; then
     echo "Lege ${VENV} mit uv an ..."
-    uv venv -q --python 3.12 "${VENV}" || fehler "uv venv scheiterte"
+    # Ein erneuter Aufruf (Update) ersetzt die .venv. Neuere uv verlangen dafür --clear und
+    # brechen sonst ab, ältere kennen die Option nicht; die Variable verstehen die neuen, die
+    # alten übergehen sie und ersetzen ohnehin
+    UV_VENV_CLEAR=1 uv venv -q --python 3.12 "${VENV}" || fehler "uv venv scheiterte"
     ANGELEGT=1
-    uv pip install -q --python "${VENV}/bin/python" -r "${PAKETE}" || fehler "Installation scheiterte"
+    uv pip install -q --python "${VENV_PY}" -r "${PAKETE}" || fehler "Installation scheiterte"
 else
-    py=""
-    for kandidat in python3.12 python3.11 python3.10; do
-        command -v "${kandidat}" >/dev/null 2>&1 && { py="${kandidat}"; break; }
-    done
-    [[ -n "${py}" ]] || fehler "Python 3.10 bis 3.12 fehlt: ${PY_HINWEIS}"
-    echo "Lege ${VENV} mit ${py} an ..."
-    "${py}" -m venv "${VENV}" || fehler "venv scheiterte (unter Linux fehlt oft das Paket ${py}-venv)"
+    py=()
+    if [[ "${SYSTEM}" == MINGW* ]]; then
+        # Unter Windows ist python3 oft nur der Platzhalter des Microsoft Store (WindowsApps);
+        # py ist der Starter von python.org. Nur 3.12: für 3.10 und 3.11 fehlen geprüfte Pakete
+        if command -v py >/dev/null 2>&1 && py -3.12 -c '' >/dev/null 2>&1; then
+            py=(py -3.12)
+        else
+            for kandidat in python3.12 python; do
+                pfad="$(command -v "${kandidat}" 2>/dev/null)" || continue
+                [[ "${pfad}" == *WindowsApps* ]] && continue
+                "${kandidat}" -c 'import sys; sys.exit(sys.version_info[:2] != (3, 12))' \
+                    >/dev/null 2>&1 && { py=("${kandidat}"); break; }
+            done
+        fi
+    else
+        for kandidat in python3.12 python3.11 python3.10; do
+            command -v "${kandidat}" >/dev/null 2>&1 && { py=("${kandidat}"); break; }
+        done
+    fi
+    [[ ${#py[@]} -gt 0 ]] || fehler "Python fehlt: ${PY_HINWEIS}"
+    echo "Lege ${VENV} mit ${py[*]} an ..."
+    "${py[@]}" -m venv "${VENV}" || fehler "venv scheiterte (unter Linux fehlt oft das Paket ${py[*]}-venv)"
     ANGELEGT=1
-    "${VENV}/bin/pip" install -q --upgrade pip \
-        && "${VENV}/bin/pip" install -q -r "${PAKETE}" \
+    "${VENV_PY}" -m pip install -q --upgrade pip \
+        && "${VENV_PY}" -m pip install -q -r "${PAKETE}" \
         || fehler "Installation scheiterte"
 fi
 
-"${VENV}/bin/python" -c "${PROBE}" || fehler "Pakete nicht importierbar oder die Karte rechnet nicht"
+"${VENV_PY}" -c "${PROBE}" || fehler "Pakete nicht importierbar oder die Karte rechnet nicht"
+
+if [[ "${SYSTEM}" == MINGW* ]]; then
+    "${VENV_PY}" "${ORDNER}/werkzeuge/qwen_gguf.py" llama || fehler "llama.cpp nicht eingerichtet"
+    "${VENV_PY}" "${ORDNER}/werkzeuge/qwen_gguf.py" geraete \
+        || fehler "Ohne Vulkan-Grafikkarte rechnet Stimmwerk unter Windows nicht selbst. Der Fernbetrieb über einen Mac oder Linux-Rechner geht weiter (integrationen/claude-code/README.md, Abschnitt Unter Windows)."
+    # Ab hier bleibt die .venv auch bei einem Fehler: Nur der Download fehlt dann
+    ANGELEGT=0
+    "${VENV_PY}" "${ORDNER}/werkzeuge/modelle.py" laden \
+        || fehler "Modelldateien nicht geladen. Nachholen: ${VENV_PY} ${ORDNER}/werkzeuge/modelle.py laden"
+    "${VENV_PY}" "${ORDNER}/werkzeuge/qwen_gguf.py" probe || fehler "Probe gescheitert, siehe oben"
+    echo "Fertig. Test: ${ORDNER}/sprechen.sh --datei 'Das ist ein Test.'"
+    exit 0
+fi
 echo "Fertig. Test: echo 'Das ist ein Test.' > /tmp/test.txt && ${ORDNER}/vorlesen.sh /tmp/test.txt"
 echo "Der erste Aufruf lädt die Sprachmodelle (rund 3 GB) und dauert deshalb einige Minuten."
