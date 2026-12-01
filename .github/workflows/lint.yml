@@ -185,7 +185,9 @@ jobs:
             chmod 755 "$RUNNER_TEMP/attrappen/$p"
           done
           export PATH="$RUNNER_TEMP/attrappen:$PATH"
-          ./einrichten.sh > ausgabe.txt 2>&1; rc=$?
+          # bash läuft hier mit -e: ohne || endete der Schritt schon am erwarteten Exit 1
+          rc=0
+          ./einrichten.sh > ausgabe.txt 2>&1 || rc=$?
           cat ausgabe.txt
           [ "$rc" = 1 ] || { echo "::error::Exit $rc statt 1"; exit 1; }
           grep -q "llama.cpp b10621 liegt in" ausgabe.txt \
