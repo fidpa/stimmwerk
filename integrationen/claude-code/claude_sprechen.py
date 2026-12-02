@@ -31,6 +31,9 @@ Usage (als Hook, Eingabe ist das Hook-JSON auf stdin; Einrichtung: README.md dan
     python3 integrationen/claude-code/claude_sprechen.py verlauf [--json [--anzahl N]] | --loeschen
     python3 integrationen/claude-code/claude_sprechen.py taste-stumm  alle Geräte stumm oder laut
         (stumm mit SPRECHEN_STUMM_DAUER, wenn die Einstellungsdatei sie setzt)
+    python3 integrationen/claude-code/claude_sprechen.py taste-stumm DAUER   alle Geräte stumm
+        mit dieser Frist (30m, 2h, bis 17:30), auch wenn sie schon stumm sind; Exit 2, wenn
+        DAUER keine Dauer ist
     python3 integrationen/claude-code/claude_sprechen.py datei TEXT   Datei ohne .venv, Ton über ssh
 
 Was die Hooks tun, wann sie stumm bleiben und wie Fernbetrieb und Gerätewahl zusammenspielen,
@@ -90,10 +93,11 @@ steht in README.md daneben; hier nur das Nötigste zum Lesen des Codes:
   sie. Wo sie liegt, spielt nichts (SPERRE_PY, FERN_PLAYER, abspielen, sprechen_lassen, dazu
   der Dienst selbst, sprechdienst.py); der Modus der Sitzungen bleibt, wie er war.
   /sprechen stumm DAUER (30m, 2h, bis 17:30; stumm_dauer) schreibt eine Frist in die zweite
-  Zeile, ohne Dauer gilt SPRECHEN_STUMM_DAUER. Ist sie vorbei, gilt die Datei nicht mehr, und
-  wer sie liest und spielen will, räumt sie weg (stumm_seit, SPERRE_PY). Einen Prozess, der zur
-  Frist löscht, gibt es nicht: Ein älterer Stand auf einem Gerät bleibt stumm, bis ein neuer
-  Leser dort spielt oder /sprechen laut ihn erreicht.
+  Zeile, ohne Dauer gilt SPRECHEN_STUMM_DAUER. taste-stumm DAUER schreibt die Frist ebenso,
+  ohne umzuschalten; das Menü „Stumm für“ der App ruft es. Ist sie vorbei, gilt die Datei nicht
+  mehr, und wer sie liest und spielen will, räumt sie weg (stumm_seit, SPERRE_PY). Einen
+  Prozess, der zur Frist löscht, gibt es nicht: Ein älterer Stand auf einem Gerät bleibt stumm,
+  bis ein neuer Leser dort spielt oder /sprechen laut ihn erreicht.
 - Unter Windows (WINDOWS) ohne SPERRE_PY: Gespielt wird immer im Hintergrundprozess mit ffplay,
   ob der Ton aus dem Fernbetrieb kommt oder vom Dienst hier (nach einrichten.sh, Vulkan-Karte;
   er liefert nur, kern_befehl). Der Hintergrundprozess sperrt mit msvcrt, nennt sich in
@@ -134,9 +138,10 @@ der Datei (konfig_anwenden):
                        endet (Standard: 1200, mindestens 60); liest der Dienst selbst
     SPRECHEN_AUSGABE   Ausgabegerät des Sprechdienstes auf diesem Gerät, Name oder Nummer wie
                        in sounddevice (Standard: das Standardgerät); liest der Dienst selbst
-    SPRECHEN_STUMM_DAUER  Frist für ein stumm ohne Dauer, auch über taste-stumm (30m, 2h, 1h30;
-                       Standard: keine). Gilt nur aus der Einstellungsdatei: Die App ruft
-                       taste-stumm ohne die Umgebung von Claude Code auf
+    SPRECHEN_STUMM_DAUER  Frist für ein stumm ohne Dauer, auch über taste-stumm ohne DAUER und
+                       den Menüeintrag „Stumm“ (30m, 2h, 1h30; Standard: keine). Gilt nur aus
+                       der Einstellungsdatei: Die App ruft taste-stumm ohne die Umgebung von
+                       Claude Code auf
 
 Hooks laufen außerhalb einer Bash-Sandbox; nur dort stehen Metal und Audio zur Verfügung.
 Fehler gehen nach stderr und brechen die Sitzung nie ab (Exit 0). Nur Standardbibliothek.
@@ -216,8 +221,9 @@ STUMM_MINUTEN = ("m", "min", "minute", "minuten")
 STUMM_STUNDEN = ("h", "std", "stunde", "stunden")
 STUMM_DAUER_GRENZEN = (60, 24 * 3600)  # Sekunden; länger ist vergessen, dafür gibt es stumm
 STUMM_HINWEIS_MAX = 40  # Zeichen einer unverständlichen Dauer, die die Meldung wiederholt
-# Standardfrist für ein stumm ohne Dauer, auch für taste-stumm aus Menü und Tastenkürzel. Gilt nur
-# aus der Einstellungsdatei: Die App ruft taste-stumm ohne die Umgebung von Claude Code auf
+# Standardfrist für ein stumm ohne Dauer, auch für taste-stumm ohne DAUER aus Menü und
+# Tastenkürzel. Gilt nur aus der Einstellungsdatei: Die App ruft taste-stumm ohne die Umgebung von
+# Claude Code auf
 STUMM_DAUER = "SPRECHEN_STUMM_DAUER"
 # Sekunden; ältere Dateien unter modus/ und gesprochen/ räumt das nächste Schreiben dort weg
 MODUS_HALTEN = 30 * 24 * 3600
@@ -2000,10 +2006,25 @@ def stumm_schalten(stumm: bool, frist: int | None = None, unverstanden: str = ""
     return satz
 
 
-def taste_stumm() -> int:
+def taste_stumm(dauer: str | None = None) -> int:
     """Tastenkürzel: Stummschalter umlegen, je nachdem, ob dieses Gerät gerade stumm ist; stumm
     mit der Standardfrist aus der Einstellungsdatei (stumm_standard). Eine abgelaufene Frist
-    gilt als laut. Der Satz geht nach stdout, damit eine Kurzbefehle-App ihn anzeigen kann."""
+    gilt als laut. Der Satz geht nach stdout, damit eine Kurzbefehle-App ihn anzeigen kann.
+    Mit dauer (taste-stumm 30m, Menü „Stumm für“ der App) schaltet es immer stumm, mit dieser
+    Frist ab jetzt, auch über eine laufende hinweg. Ist dauer keine Dauer (auch leer), schaltet
+    es nichts und endet mit 2: Ein fester Kurzbefehl mit Tippfehler soll auffallen, statt wie
+    /sprechen stumm bitte still ohne Frist zu schalten. Die App liest die letzte Zeile von stderr
+    als Meldung, ein leeres stdout als Kern ohne Dauer (vor dieser Fassung endete der Aufruf
+    still mit 0)."""
+    if dauer is not None:
+        frist, unverstanden = stumm_dauer(dauer, time.time())
+        if frist is None:
+            print(f"taste-stumm: „{unverstanden}“ ist keine Dauer (30m, 2h, bis 17:30)"
+                  if unverstanden else "taste-stumm: Dauer fehlt (30m, 2h, bis 17:30)",
+                  file=sys.stderr)
+            return 2
+        print(stumm_schalten(True, frist))
+        return 0
     if stumm_seit() is None:
         print(stumm_schalten(True, stumm_standard()))
     else:
@@ -3877,6 +3898,12 @@ def main() -> int:
         logging.basicConfig(stream=sys.stderr, level=logging.INFO, format="%(message)s")
         konfig_anwenden(melden=False)
         return pruefen(als_json=True)
+    # Mit Dauer nicht über argparse: Dort fiele das zweite Wort als Fehler mit Exit 0 heraus, und
+    # die Hooks sollen so tolerant bleiben
+    if sys.argv[1:2] == ["taste-stumm"] and len(sys.argv) > 2:
+        logging.basicConfig(stream=sys.stderr, level=logging.INFO, format="%(message)s")
+        konfig_anwenden()
+        return taste_stumm(" ".join(sys.argv[2:]))
     parser = argparse.ArgumentParser(description="Claude-Code-Hooks für den Sprechdienst")
     # abspielen ist intern: der Hintergrundprozess des Fernbetriebs
     parser.add_argument("ereignis", choices=["stop", "prompt", "start", "notification",

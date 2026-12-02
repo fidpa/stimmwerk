@@ -170,7 +170,7 @@ jobs:
         run: |
           python -m unittest tests.test_windows tests.test_atem tests.test_zeiten -v 2>&1 \
             | tee ausgabe.txt
-          grep -qE '^Ran 47 tests' ausgabe.txt || { echo "::error::nicht 47 Tests"; exit 1; }
+          grep -qE '^Ran 48 tests' ausgabe.txt || { echo "::error::nicht 48 Tests"; exit 1; }
           grep -qE '^OK \(skipped=5\)$' ausgabe.txt \
             || { echo "::error::nicht OK mit genau 5 übersprungenen"; exit 1; }
 

@@ -56,6 +56,7 @@ Schritt der Einrichtung ruft einen Befehl des Kerns auf und liest dessen JSON:
 | Menü „Stimme“ | `claude_sprechen.py einstellen SPRECHEN_STIMME=… --json` |
 | Menü „Tempo“ | `claude_sprechen.py einstellen SPRECHEN_TEMPO=… --json` |
 | Menü „Stumm“, „Stopp“, „Nochmal“ | `claude_sprechen.py taste-stumm`, `taste-stopp`, `nochmal` |
+| Menü „Stumm für“ | `claude_sprechen.py taste-stumm 5m` bis `taste-stumm 360m` |
 | Menü „Verlauf“ | `claude_sprechen.py verlauf --json --anzahl 25`, ein Klick `nochmal --kennung …`, „Verlauf löschen …“ `verlauf --loeschen --json` |
 | Menü „Prüfen“; beim Start Wahl des Kerns, Stimme und Tempo | `claude_sprechen.py pruefen --json` |
 
@@ -89,6 +90,16 @@ Hat der Stummschalter eine Frist (`/sprechen stumm 30m`), heißt der Menüeintra
 17:30“. Zur Frist löscht niemand die Datei; die App liest sie dann einmal neu, mit einem Timer
 auf die Wanduhr, der den Ruhezustand übersteht, und nach dem Aufwachen. Eine abgelaufene Frist
 gilt als laut.
+
+**Stumm mit Dauer:** „Stumm“ schaltet um und folgt dabei `SPRECHEN_STUMM_DAUER` aus der
+Einstellungsdatei; ist sie gesetzt, gibt es unbefristetes Stumm nur über `/sprechen stumm`.
+„Stumm für“ bietet 5, 15 und 30 Minuten, 1, 2 und 6 Stunden (`Kennung.stummMinuten`) und schaltet
+immer stumm, auch über eine laufende Frist hinweg; die neue gilt ab jetzt. Aufgehoben wird mit
+einem Klick auf „Stumm bis …“. Die Wahl erreicht dieselben Geräte wie `/sprechen stumm`. Ein Gerät
+mit einem Stand vor v0.34.0 kennt die Frist nicht und bleibt danach stumm, bis ein neuerer Rechner
+dort spielt oder „Stumm“ es wieder laut schaltet. Zeigen die Hooks auf einen Klon, der die Dauer
+noch nicht kennt, meldet die App das, statt still nichts zu tun. Welche Geräte ssh nicht erreicht
+hat, zeigt das Menü nicht; das steht in `wiedergabe.log`.
 
 Aus dem DMG oder einem Übergangsordner von macOS (App Translocation) richtet die App nichts ein:
 Der Pfad verschwindet nach dem Auswerfen, und die Hooks endeten dann still. `eintragen` lehnt

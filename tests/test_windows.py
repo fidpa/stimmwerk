@@ -269,6 +269,22 @@ class Geraetenachweis(unittest.TestCase):
         self.assertEqual(len(qwen_gguf.MODELL_DATEIEN), 25)
         self.assertEqual(len(npy), 19)
 
+    def test_modell_ordner_fragt_mit_den_mustern_von_modelle(self):
+        # Ohne Muster meldet huggingface_hub 2.3.0 den Snapshot offline als unvollständig: Die
+        # Dateiliste nennt auch LICENSE und NOTICE, die modelle.py nicht lädt (win11, 02.12.2026)
+        import qwen_gguf
+        gerufen = {}
+
+        def snapshot_download(repo, **optionen):
+            gerufen.update(optionen, repo=repo)
+            return "C:/cache/snapshot"
+        hub = types.SimpleNamespace(snapshot_download=snapshot_download)
+        with unittest.mock.patch.dict(sys.modules, {"huggingface_hub": hub}):
+            qwen_gguf.modell_ordner()
+        self.assertEqual(gerufen["allow_patterns"], list(qwen_gguf.MODELL_DATEIEN))
+        self.assertTrue(gerufen["local_files_only"])
+        self.assertEqual(gerufen["revision"], qwen_gguf.MODEL_REVISION)
+
 
 class AnkerCache(unittest.TestCase):
     """referenz_laden: erst rechnen und ablegen, dann aus dem Cache; ein kaputter Cache wird

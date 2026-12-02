@@ -337,10 +337,11 @@ Minuten. Eine Uhrzeit, die heute schon erreicht ist, gilt morgen, und die Meldun
 („stumm hier und auf macbook bis 17:30“). Eine Dauer liegt zwischen einer Minute und 24 Stunden.
 Was der Hook nicht versteht, schaltet trotzdem stumm, ohne Frist, und die Meldung sagt es. Ein
 `stumm` ohne Dauer bekommt die Frist aus `SPRECHEN_STUMM_DAUER`, sofern die Einstellungsdatei
-sie setzt; das gilt auch für das Menü der App und `taste-stumm`. Die Variable wirkt nur aus der
-Datei, weil die App `taste-stumm` ohne die Umgebung von Claude Code aufruft; steht sie in
-`settings.json`, meldet `pruefen` das. Ein zweites `stumm` ersetzt die Frist, mit oder ohne
-eigene.
+sie setzt; das gilt auch für den Menüeintrag „Stumm“ der App und `taste-stumm` ohne Dauer. Die
+Variable wirkt nur aus der Datei, weil die App `taste-stumm` ohne die Umgebung von Claude Code
+aufruft; steht sie in `settings.json`, meldet `pruefen` das. Ein zweites `stumm` ersetzt die
+Frist, mit oder ohne eigene. `taste-stumm 30m` (oder `taste-stumm bis 17:30`) schaltet mit dieser
+Frist stumm, auch wenn schon stumm ist; das Menü „Stumm für“ der App ruft es so auf.
 
 Die Frist steht in der zweiten Zeile der Datei. Zur Frist löscht niemand die Datei; wer sie
 liest, wertet die Frist selbst aus: Player, Dienst, Hooks und die App ab v0.34.0. Eine
@@ -435,7 +436,7 @@ Player in `SPRECHEN_PLAYER` mit vollem Pfad angeben, `~/bin/player` fände der H
 | `SPRECHEN_ENTFERNT`, `SPRECHEN_ENTFERNT_REPO`, `SPRECHEN_PLAYER` | leer | Fernbetrieb, siehe unten |
 | `SPRECHEN_GERAETE`, `SPRECHEN_LEERLAUF` | leer, `1800` | Gerätewahl, siehe unten |
 | `SPRECHDIENST_LEERLAUF` | `1200` | Sekunden ohne Auftrag, nach denen der Sprechdienst endet, mindestens 60 |
-| `SPRECHEN_STUMM_DAUER` | leer | Frist für ein `stumm` ohne Dauer, etwa `2h`, auch für Menü und `taste-stumm`; gilt nur in dieser Datei, siehe „Stumm mit Frist“ oben |
+| `SPRECHEN_STUMM_DAUER` | leer | Frist für ein `stumm` ohne Dauer, etwa `2h`, auch für den Menüeintrag „Stumm“ und `taste-stumm` ohne Dauer; gilt nur in dieser Datei, siehe „Stumm mit Frist“ oben |
 
 **Eigene Stimme je Projekt:** `SPRECHEN_STIMMEN='stimmwerk=dozent notizen=erzaehler'` lässt
 jedes genannte Projekt mit seiner Stimme sprechen, alle anderen mit `SPRECHEN_STIMME`. Projekt ist
@@ -688,7 +689,7 @@ Drei Befehle für Tastenkürzel auf dem Gerät, das spielt. Sie lesen kein stdin
 |---|---|
 | `python3 <REPO>/integrationen/claude-code/claude_sprechen.py taste-stopp` | beendet, was auf diesem Gerät klingt: den Player, der die Sperre hält, und, wo der Dienst läuft, dessen eigene Wiedergabe. Wartende Antworten bleiben |
 | `python3 <REPO>/integrationen/claude-code/claude_sprechen.py nochmal` | spielt die letzte Antwort, die dieses Gerät gespielt hat, noch einmal, unter derselben Sperre; kehrt sofort zurück. Bei stummem Gerät nicht. Ältere Antworten: Verlauf (unten) |
-| `python3 <REPO>/integrationen/claude-code/claude_sprechen.py taste-stumm` | legt den Stummschalter um wie `/sprechen stumm` und `/sprechen laut`, je nachdem, ob dieses Gerät gerade stumm ist (eine abgelaufene Frist gilt als laut), und gibt die Meldung aus. Stumm schaltet es mit `SPRECHEN_STUMM_DAUER` aus der Einstellungsdatei, sonst ohne Frist. Die Geräte liest es aus der Einstellungsdatei und aus `settings.json`; ssh muss ohne Rückfrage durchgehen |
+| `python3 <REPO>/integrationen/claude-code/claude_sprechen.py taste-stumm` | legt den Stummschalter um wie `/sprechen stumm` und `/sprechen laut`, je nachdem, ob dieses Gerät gerade stumm ist (eine abgelaufene Frist gilt als laut), und gibt die Meldung aus. Stumm schaltet es mit `SPRECHEN_STUMM_DAUER` aus der Einstellungsdatei, sonst ohne Frist. Mit Dauer (`taste-stumm 30m`, `taste-stumm bis 17:30`, wie bei `/sprechen stumm`) schaltet es immer stumm, mit dieser Frist ab jetzt; was keine Dauer ist, schaltet nichts und endet mit Exit 2. Die Geräte liest es aus der Einstellungsdatei und aus `settings.json`; ssh muss ohne Rückfrage durchgehen |
 
 Für „Nochmal“ schreibt der Player unter der Sperre den Ton mit
 (`~/.cache/stimmwerk/letzte.pcm`, rund 50 KB je Sekunde), ebenso der Dienst, was er

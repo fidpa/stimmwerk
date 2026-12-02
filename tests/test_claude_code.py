@@ -252,6 +252,24 @@ class Vorgaben(unittest.TestCase):
         for unten, oben in grenzen:
             self.assertEqual((float(unten), float(oben)), TEMPO_BEREICH)
 
+    def test_stumm_dauern_der_app(self):
+        # Das Menü „Stumm für“ der App ruft taste-stumm mit Minuten; jede Dauer muss der Parser
+        # verstehen, sonst endete der Eintrag mit Exit 2
+        import re
+
+        from claude_sprechen import dauer_sekunden
+        repo = SKRIPT.parent.parent.parent
+        kennung = (repo / "app" / "Quellen" / "Stimmwerk" / "Kennung.swift").read_text(
+            encoding="utf-8")
+        liste = re.search(r"static let stummMinuten = \[([^\]]*)\]", kennung)
+        einheit = re.search(r'static let stummEinheit = "([^"]*)"', kennung)
+        self.assertIsNotNone(liste)
+        self.assertIsNotNone(einheit)
+        minuten = [int(m) for m in re.findall(r"\d+", liste.group(1))]
+        self.assertEqual(minuten, [5, 15, 30, 60, 120, 360])
+        for m in minuten:
+            self.assertEqual(dauer_sekunden(f"{m}{einheit.group(1)}"), m * 60, m)
+
     def test_jede_stimme_vollstaendig_und_dokumentiert(self):
         # Jede Stimme braucht Aufnahme und Text, mono 24 kHz, 10 bis 20 Sekunden (README,
         # „Eigene Stimme“), und steht mit Beschreibung im README, in der Liste der Lizenzen und
@@ -2433,11 +2451,50 @@ class Stummschalter(unittest.TestCase):
     def _zeilen(self, ort: str = "") -> list[str]:
         return self._stumm(ort).read_text(encoding="utf-8").splitlines()
 
-    def _taste(self) -> str:
-        lauf = subprocess.run([sys.executable, str(SKRIPT), "taste-stumm"], text=True,
+    def _taste_lauf(self, *dauer: str) -> subprocess.CompletedProcess:
+        return subprocess.run([sys.executable, str(SKRIPT), "taste-stumm", *dauer], text=True,
                               capture_output=True, env=self.env, timeout=30)
+
+    def _taste(self, *dauer: str) -> str:
+        lauf = self._taste_lauf(*dauer)
         self.assertEqual(lauf.returncode, 0, lauf.stderr)
         return lauf.stdout.strip()
+
+    def test_taste_mit_dauer_schaltet_immer_stumm(self):
+        # Das Menü „Stumm für“ der App: stumm mit Frist auf allen Geräten, auch wenn es schon
+        # stumm ist; SPRECHEN_STUMM_DAUER zählt dann nicht
+        self.env["SPRECHEN_GERAETE"] = "buero"
+        self._prompt("/sprechen stumm")
+        self.assertEqual(len(self._zeilen()), 1)
+        vorher = int(time.time())
+        # Die App liest ein leeres stdout als Kern ohne Dauer; ein neuer Kern sagt immer etwas
+        self.assertRegex(self._taste("30m"), r"^Gesprächsmodus: stumm hier und auf buero, mac "
+                                             r"bis (morgen )?\d\d:\d\d\. ")
+        for ort in ("", "buero", "mac"):
+            with self.subTest(ort=ort):
+                self.assertLessEqual(abs(int(self._zeilen(ort)[1]) - vorher - 1800), 5)
+        conf = self.tmp / ".config" / "stimmwerk" / "sprechen.conf"
+        conf.parent.mkdir(parents=True)
+        conf.write_text("SPRECHEN_STUMM_DAUER=2h\n", encoding="utf-8")
+        # Schon stumm: kein Umschalten, die neue Frist gilt, auch eine kürzere
+        self._taste("15m")
+        self.assertLessEqual(abs(int(self._zeilen()[1]) - time.time() - 900), 5)
+        # Mehrere Wörter wie bei /sprechen stumm
+        self.assertIn(" bis ", self._taste("bis", "17:30"))
+        self.assertLess(0, int(self._zeilen()[1]) - time.time(), 24 * 3600 + 5)
+
+    def test_taste_mit_unverstandener_dauer_schaltet_nichts(self):
+        for dauer, satz in (("bald", "„bald“ ist keine Dauer"), ("", "Dauer fehlt"),
+                            ("-h", "„-h“ ist keine Dauer")):
+            with self.subTest(dauer=dauer):
+                lauf = self._taste_lauf(dauer)
+                self.assertEqual((lauf.returncode, lauf.stdout), (2, ""))
+                # Die App zeigt die letzte Zeile von stderr, deshalb ohne Zeitstempel davor
+                self.assertTrue(lauf.stderr.splitlines()[-1].startswith("taste-stumm: "),
+                                lauf.stderr)
+                self.assertIn(satz, lauf.stderr)
+        self.assertFalse(self._stumm().exists())
+        self.assertFalse(self.protokoll.exists())
 
     def test_frist_auf_allen_geraeten(self):
         vorher = int(time.time())

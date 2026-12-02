@@ -31,10 +31,15 @@ enum Kennung {
     static let tempoBereich = "Tempo"
     /// Einträge im Menü Verlauf; ältere listet verlauf im Terminal
     static let verlaufImMenue = 25
+    /// Auswahl im Menü „Stumm für“, in Minuten; an taste-stumm geht die Zahl mit stummEinheit
+    /// („30m“), wie /sprechen stumm 30m sie versteht (STUMM_MINUTEN, STUMM_DAUER_GRENZEN)
+    static let stummMinuten = [5, 15, 30, 60, 120, 360]
+    static let stummEinheit = "m"
 
     /// SF Symbols der Menüeinträge, alle ab macOS 13 vorhanden (Mindest-macOS ist 15)
     static let symbolStatus = "waveform"
     static let symbolStumm = "speaker.slash"
+    static let symbolStummFuer = "timer"
     static let symbolStopp = "stop"
     static let symbolNochmal = "arrow.counterclockwise"
     static let symbolVerlauf = "clock.arrow.circlepath"

@@ -28,6 +28,12 @@ enum Texte {
         format.dateFormat = "dd.MM. HH:mm"
         return "\(stumm) bis \(format.string(from: bis))"
     }
+    static let stummFuer = "Stumm für"
+    /// Eintrag im Menü „Stumm für“: „5 Minuten“, „1 Stunde“, „6 Stunden“
+    static func stummDauer(_ minuten: Int) -> String {
+        if minuten % 60 != 0 { return "\(minuten) Minuten" }
+        return minuten == 60 ? "1 Stunde" : "\(minuten / 60) Stunden"
+    }
     static let stopp = "Stopp"
     static let nochmal = "Nochmal"
     static let verlauf = "Verlauf"
@@ -100,6 +106,8 @@ enum Texte {
         "\(was) steht nicht mehr in der Einstellungsdatei. Vorrang hat "
             + "\(quellen.joined(separator: ", "))."
     }
+    static let stummKernZuAlt = "Die eingetragene Installation kennt noch keine Dauer für Stumm. "
+        + "Aktualisiere sie oder stelle im Gesprächsmodus auf die App um."
     static let pruefenTitel = "Prüfung des Gesprächsmodus"
     static let pruefenAllesDa = "Alles da."
     static func pruefenProbleme(_ n: Int) -> String { "\(n) Problem(e) gefunden." }

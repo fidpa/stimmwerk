@@ -6,6 +6,35 @@ dokumentiert.
 Das Format orientiert sich an [Keep a Changelog](https://keepachangelog.com/de/1.1.0/),
 und dieses Projekt folgt [Semantic Versioning](https://semver.org/lang/de/).
 
+## [0.35.0] - 2026-12-02: Stumm für eine gewählte Dauer
+
+### Hinzugefügt
+
+- **Mac-App: Menü „Stumm für“** mit 5, 15 und 30 Minuten, 1, 2 und 6 Stunden, direkt unter
+  „Stumm“. Eine Wahl schaltet alle Geräte stumm, mit der Frist ab jetzt, auch über ein laufendes
+  Stumm hinweg; aufgehoben wird wie bisher mit einem Klick auf „Stumm bis …“. „Stumm“ selbst
+  schaltet weiter um und folgt `SPRECHEN_STUMM_DAUER`. Zeigen die Hooks auf einen Klon, der die
+  Dauer noch nicht kennt, meldet die App das, statt still nichts zu tun.
+- **`taste-stumm DAUER`**, etwa `taste-stumm 30m` oder `taste-stumm bis 17:30`, mit derselben
+  Grammatik wie `/sprechen stumm`. Mit Dauer schaltet es immer stumm, nie um, und
+  `SPRECHEN_STUMM_DAUER` zählt nicht. Was keine Dauer ist, schaltet nichts und endet mit Exit 2,
+  damit ein Tippfehler in einem Kurzbefehl auffällt. Ohne Argument bleibt alles wie bisher.
+
+### Behoben
+
+- **Windows: Modelldateien offline gefunden.** `qwen_gguf.modell_ordner` fragt den Cache von
+  Hugging Face mit denselben Mustern, mit denen `modelle.py` lädt. Ohne sie meldete
+  huggingface_hub 2.3.0 den Snapshot als unvollständig, weil die Dateiliste des Modell-Repos auch
+  `LICENSE` und `NOTICE` nennt.
+
+### Gemessen
+
+- **Ende zu Ende** am 02.12.2026 mit der neu gebauten App auf einem Mac mini M4 Pro und einem
+  MacBook Pro M1 mit App 0.29.0 in der Gerätewahl: „Stumm für 5 Minuten“ mit Häkchen und Frist,
+  von selbst laut nach Ablauf; eine Dauer über ein Stumm ohne Frist; „15 Minuten“ kam auf beiden
+  Geräten mit derselben Frist an. Gegen einen Kern v0.34.0 meldete die App, dass er keine Dauer
+  kennt, und die laufende Frist blieb.
+
 ## [0.34.0] - 2026-12-02: Stumm mit Frist
 
 ### Hinzugefügt
@@ -1114,6 +1143,7 @@ es die Referenz bei jedem Satz neu kodiert.
 - **Test der Hörfassung** mit einem selbst erzeugten Test-PDF und erwarteter Ausgabe von
   `hoerfassung.py` und `pruefen.py`, als eigener Job in der CI
 
+[0.35.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.35.0
 [0.34.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.34.0
 [0.33.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.33.0
 [0.32.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.32.0

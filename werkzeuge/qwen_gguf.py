@@ -189,10 +189,14 @@ def grafikkarte(ordner: Path = DLL_ORDNER) -> dict:
 
 
 def modell_ordner() -> Path:
-    """Ordner der Modelldateien im Cache von Hugging Face (geladen von modelle.py)."""
+    """Ordner der Modelldateien im Cache von Hugging Face (geladen von modelle.py). Mit
+    denselben Mustern wie beim Laden: Ohne sie verlangt huggingface_hub 2.3.0 jede Datei aus
+    der Dateiliste des Repos, auch LICENSE und NOTICE, die modelle.py nicht holt, und meldet
+    den Snapshot offline als unvollständig (gemessen am 02.12.2026 auf win11)."""
     from huggingface_hub import snapshot_download
 
-    return Path(snapshot_download(MODEL, revision=MODEL_REVISION, local_files_only=True))
+    return Path(snapshot_download(MODEL, revision=MODEL_REVISION,
+                                  allow_patterns=list(MODELL_DATEIEN), local_files_only=True))
 
 
 def modell_laden() -> Modell:

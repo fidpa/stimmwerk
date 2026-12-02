@@ -29,6 +29,8 @@ final class Menue: NSObject, NSMenuDelegate {
     private let statuszeile = NSMenuItem(title: Texte.dienstAus, action: nil, keyEquivalent: "")
     private lazy var stummEintrag = eintrag(Texte.stumm, #selector(stummSchalten),
                                             Kennung.symbolStumm)
+    /// Feste Liste, einmal gebaut: menuWillOpen ändert sie nie
+    private let stummFuerMenue = NSMenu()
     private let stimmenMenue = NSMenu()
     private let tempoMenue = NSMenu()
     /// Einträge, deren Titel den geltenden Wert zeigt („Stimme: kollegin“)
@@ -91,7 +93,7 @@ final class Menue: NSObject, NSMenuDelegate {
 
     /// Drei Gruppen: Wiedergabe, Klang, Einrichtung und App. Im Hauptmenü und im Untermenü
     /// Gesprächsmodus trägt jeder Eintrag ein Symbol; gemischt wirkte es unruhig. Die Listen in
-    /// Stimme, Tempo und Verlauf bleiben ohne
+    /// Stumm für, Stimme, Tempo und Verlauf bleiben ohne
     private func menueBauen() -> NSMenu {
         let menue = NSMenu()
         menue.delegate = self
@@ -100,6 +102,14 @@ final class Menue: NSObject, NSMenuDelegate {
         menue.addItem(statuszeile)
         menue.addItem(.separator())
         menue.addItem(stummEintrag)
+        // Ein Eintrag mit Untermenü ist kein verlässlicher Schalter, deshalb neben „Stumm“
+        for minuten in Kennung.stummMinuten {
+            let e = eintrag(Texte.stummDauer(minuten), #selector(stummFuer(_:)))
+            e.representedObject = minuten
+            stummFuerMenue.addItem(e)
+        }
+        menue.addItem(untermenue(NSMenuItem(title: Texte.stummFuer, action: nil, keyEquivalent: ""),
+                                 stummFuerMenue, Kennung.symbolStummFuer))
         menue.addItem(eintrag(Texte.stopp, #selector(stopp), Kennung.symbolStopp))
         menue.addItem(eintrag(Texte.nochmal, #selector(nochmal), Kennung.symbolNochmal))
         menue.addItem(untermenue(NSMenuItem(title: Texte.verlauf, action: nil, keyEquivalent: ""),
@@ -413,6 +423,19 @@ final class Menue: NSObject, NSMenuDelegate {
     }
 
     @objc private func stummSchalten() { hook(["taste-stumm"]) }
+
+    /// Stumm mit Frist ab jetzt, auch wenn es schon stumm ist. Ein Kern vor dieser Fassung
+    /// verschluckt die Dauer und endet still mit 0; ein neuer sagt immer einen Satz
+    @objc private func stummFuer(_ sender: NSMenuItem) {
+        guard let minuten = sender.representedObject as? Int else { return }
+        hook(["taste-stumm", "\(minuten)\(Kennung.stummEinheit)"]) { lauf in
+            if lauf.rc != 0 {
+                self.melden(Texte.fehlerTitel, lauf.meldung)
+            } else if lauf.aus.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                self.melden(Texte.fehlerTitel, Texte.stummKernZuAlt)
+            }
+        }
+    }
     @objc private func stopp() { hook(["taste-stopp"]) }
     @objc private func nochmal() { hook(["nochmal"]) }
 
