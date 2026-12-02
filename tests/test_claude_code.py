@@ -28,12 +28,16 @@ sys.path.insert(0, str(SKRIPT.parent))
 # 20 Minuten weiter). Die Klasse Vorstart schaltet ihn für sich wieder ein
 os.environ["SPRECHEN_VORSTART"] = "0"
 
-from claude_sprechen import ansage, gesprochener_text  # noqa: E402
+from claude_sprechen import ansage, geheimnis_verdacht, gesprochener_text  # noqa: E402
 
 # So steht der Kontext des SessionStart-Hooks im Transkript einer Sitzung
 START = {"type": "attachment", "attachment": {"type": "hook_additional_context", "content": [
     "Der Gesprächsmodus ist in dieser Sitzung von Anfang an eingeschaltet (SessionStart-Hook "
     "von Stimmwerk) …"]}}
+# tool_input einer Rückfrage, wie PreToolUse und PermissionRequest es für AskUserQuestion liefern
+FARBE = {"questions": [{"question": "Welche Farbe?", "header": "Farbe", "multiSelect": False,
+                        "options": [{"label": "Rot (Empfohlen)", "description": "warm"},
+                                    {"label": "Blau", "description": "kalt"}]}]}
 
 
 def _ps_geht() -> bool:
@@ -68,6 +72,29 @@ class Marke(unittest.TestCase):
     def test_letzte_marke_gewinnt(self):
         self.assertEqual(gesprochener_text("<!-- sprechen: alt -->\nText\n<!-- Sprechen : neu -->"),
                          "neu")
+
+
+class Zugangsdaten(unittest.TestCase):
+    def test_treffer(self):
+        for text in ("Nimm sk-ant-api03-AbCdEfGhIjKlMnOp.", "ghp_abcdefghijklmnopqrstuvwxyz0123",
+                     "github_pat_11ABCDEFG0123456789_abc", "glpat-abcdefghijklmnop12",
+                     # Zusammengesetzt, damit gitleaks im Quelltext kein Muster findet
+                     "xoxb-1234567890-abcdef", "AKIA" + "ABCDEFGHIJKLMNOP",
+                     "-----BEGIN OPENSSH PRIVATE KEY-----", "Authorization: Bearer abc.def-123456789",
+                     "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0In0.sig",
+                     "api_key=abc12345def", "Passwort: Sommer2026!", "TOKEN = 'x9y8z7w6v5'",
+                     "Prüfsumme 0123456789abcdef0123456789abcdef",
+                     "Kette QWxhZGRpbjpvcGVuIHNlc2FtZQ9xYmNkZWZnaGlqa2xtbm9w"):
+            self.assertTrue(geheimnis_verdacht(text), text)
+
+    def test_deutsche_saetze_gehen_durch(self):
+        for text in ("Der Token ist abgelaufen, bitte neu anmelden.", "Token: abgelaufen",
+                     "Das Passwort steht in der Einstellungsdatei, nicht hier.",
+                     "Version null Komma zweiunddreißig ist draußen, zwölf Prozent schneller.",
+                     "Die Disk-Images liegen bereit.", "Bearer-Token im Header",
+                     "Der Commit heißt abc1234.",
+                     "Donaudampfschifffahrtsgesellschaftskapitänsmützenabzeichen"):
+            self.assertFalse(geheimnis_verdacht(text), text)
 
 
 class Ansage(unittest.TestCase):
@@ -465,6 +492,168 @@ class Hook(unittest.TestCase):
                         {"notification_type": "permission_prompt"}, {}):
             rc, aufruf = self._lauf("notification", eingabe)
             self.assertEqual((rc, aufruf), (0, ""), eingabe)
+
+    # --- frage und freigabe: Rückfrage und Freigabe sofort ansagen ------------------------
+
+    def _warten(self, ereignis: str, werkzeug: str, werte: dict, *eintraege: dict,
+                aufruf_da: bool = True) -> str:
+        """frage oder freigabe; aufruf_da: Der Werkzeugaufruf steht schon im Transkript, sonst
+        wartet der Hook TRANSKRIPT_WARTEN Sekunden auf ihn."""
+        self.protokoll.unlink(missing_ok=True)
+        aufruf = {"type": "assistant", "message": {"role": "assistant", "content": [
+            {"type": "tool_use", "id": "toolu_1", "name": werkzeug, "input": werte}]}}
+        eintraege = (*(eintraege or (START,)), *((aufruf,) if aufruf_da else ()))
+        rc, aufruf = self._lauf(ereignis, {
+            "session_id": "abc", "tool_name": werkzeug, "tool_input": werte,
+            "tool_use_id": "toolu_1", "transcript_path": self._transkript(*eintraege)})
+        self.assertEqual(rc, 0)
+        return aufruf.partition("\n")[2]  # nur der gesprochene Text
+
+    def test_marke_noch_nicht_im_transkript_klingt_mit_der_notification(self):
+        # Am 02.12.2026 stand der Text vor der Rückfrage beim Aufruf von PreToolUse noch nicht
+        # auf der Platte. frage wartet, spricht ohne Marke; Notification holt sie nach
+        eingabe = {"type": "user", "message": {"role": "user", "content": "Weiter"}}
+        beginn = time.monotonic()
+        self.assertEqual(self._warten("frage", "AskUserQuestion", FARBE, START, eingabe,
+                                      aufruf_da=False),
+                         "Claude fragt: Welche Farbe? Erstens: Rot, empfohlen. Zweitens: Blau.")
+        self.assertGreaterEqual(time.monotonic() - beginn, 3)
+        marke = {"type": "assistant", "message": {"role": "assistant", "content": [
+            {"type": "text", "text": "<!-- sprechen: Zwei Wege. -->"}]}}
+        self.assertTrue(self._rueckfrage(START, eingabe, marke).endswith("\nZwei Wege."))
+        # Danach schweigt der Stop-Hook, und ohne neue Marke schweigt Notification ganz
+        self.assertEqual(self._stop("<!-- sprechen: Zwei Wege. -->"), "")
+        self.assertEqual(self._rueckfrage(START, eingabe, marke), "")
+
+    def test_frage_wartet_auf_den_aufruf_im_transkript(self):
+        # Steht der Aufruf da, steht auch der Text davor: keine Wartezeit
+        eingabe = {"type": "user", "message": {"role": "user", "content": "Weiter"}}
+        marke = {"type": "assistant", "message": {"role": "assistant", "content": [
+            {"type": "text", "text": "<!-- sprechen: Zwei Wege. -->"}]}}
+        beginn = time.monotonic()
+        self.assertTrue(self._warten("frage", "AskUserQuestion", FARBE, START, eingabe, marke)
+                        .startswith("Zwei Wege. Claude fragt:"))
+        self.assertLess(time.monotonic() - beginn, 2.5)
+
+    def test_frage_mit_nummerierten_optionen(self):
+        self.assertEqual(self._warten("frage", "AskUserQuestion", FARBE),
+                         "Claude fragt: Welche Farbe? Erstens: Rot, empfohlen. Zweitens: Blau.")
+
+    def test_frage_mehrfachauswahl_und_weitere_fragen(self):
+        werte = json.loads(json.dumps(FARBE))
+        werte["questions"][0]["multiSelect"] = True
+        werte["questions"] += [{"question": "Und die Form?", "options": []}] * 2
+        self.assertEqual(self._warten("frage", "AskUserQuestion", werte),
+                         "Claude fragt: Welche Farbe? Erstens: Rot, empfohlen. Zweitens: Blau. "
+                         "Mehrere sind möglich. Dazu kommen zwei weitere Fragen im Fenster.")
+
+    def test_frage_ohne_lesbare_optionen_nennt_das_fenster(self):
+        werte = {"questions": [{"question": "Welche `Datei`?",
+                                "options": [{"label": f"Nr. {i}"} for i in range(5)]}]}
+        self.assertEqual(self._warten("frage", "AskUserQuestion", werte),
+                         "Claude fragt: Welche Datei? Die Optionen stehen im Fenster.")
+
+    def test_frage_zu_lang_oder_kaputt_spricht_festen_satz(self):
+        lang = {"questions": [{"question": "Lang " * 100, "options": []}]}
+        for werte in (lang, {}, {"questions": []}, {"questions": ["x"]}, {"questions": "x"}):
+            self.assertEqual(self._warten("frage", "AskUserQuestion", werte),
+                             "Claude hat eine Frage an dich.", werte)
+
+    def test_frage_mit_zugangsdaten_spricht_festen_satz(self):
+        werte = {"questions": [{"question": "Passt der Schlüssel sk-ant-api03-abcdefghijklmnop?",
+                                "options": [{"label": "Ja"}, {"label": "Nein"}]}]}
+        self.assertEqual(self._warten("frage", "AskUserQuestion", werte),
+                         "Claude hat eine Frage an dich.")
+        log = (self.tmp / "run" / "stimmwerk" / "wiedergabe.log").read_text(encoding="utf-8")
+        self.assertIn("Rückfrage mit Verdacht auf Zugangsdaten", log)
+
+    def test_plan_freigeben(self):
+        self.assertEqual(self._warten("frage", "ExitPlanMode", {"plan": "Schritt 1"}),
+                         "Claude möchte den Plan freigeben lassen.")
+
+    def test_frage_bei_anderem_werkzeug_stumm(self):
+        self.assertEqual(self._warten("frage", "Bash", {"command": "ls"}), "")
+
+    def test_frage_ohne_gespraechsmodus_stumm(self):
+        self.assertEqual(self._warten("frage", "AskUserQuestion", FARBE,
+                                      {"type": "user", "message": {"content": "Hallo"}}), "")
+
+    def test_frage_spricht_zuerst_die_offene_marke(self):
+        eingabe = {"type": "user", "message": {"role": "user", "content": "Weiter"}}
+        frage = "Fertig. <!-- sprechen: Version eins ist draußen. Welche Farbe? -->"
+        self.assertEqual(self._warten("frage", "AskUserQuestion", FARBE, START, eingabe,
+                                      self._claude(frage)),
+                         "Version eins ist draußen. Welche Farbe? Claude fragt: Welche Farbe? "
+                         "Erstens: Rot, empfohlen. Zweitens: Blau.")
+        # Der Stop-Hook nach der Antwort wiederholt die Marke nicht
+        self.assertEqual(self._stop(frage), "")
+
+    def test_nach_der_frage_schweigen_freigabe_und_notification(self):
+        # Gemessen am 02.12.2026: PreToolUse, 60 ms später PermissionRequest für dieselbe
+        # Rückfrage, nach 6 s Notification; nur die erste Ansage klingt
+        self.assertNotEqual(self._warten("frage", "AskUserQuestion", FARBE), "")
+        self.assertEqual(self._warten("freigabe", "AskUserQuestion", FARBE), "")
+        self.assertEqual(self._warten("freigabe", "ExitPlanMode", {}), "")
+        self.assertEqual(self._rueckfrage(START), "")
+        # Ein Formular eines MCP-Servers sagt Notification weiter an
+        self.assertTrue(self._hinweis(START, typ="elicitation_dialog")
+                        .endswith("Claude wartet auf deine Eingabe."))
+
+    def test_neue_eingabe_hebt_die_ansage_auf(self):
+        self._warten("freigabe", "Bash", {"command": "ls"})
+        self.assertEqual(self._lauf("prompt", {"session_id": "abc", "prompt": "Weiter"})[0], 0)
+        self.assertTrue(self._rueckfrage(START).endswith("Claude hat eine Frage an dich."))
+
+    def test_alte_ansage_haelt_notification_nicht_auf(self):
+        self._warten("freigabe", "Bash", {"command": "ls"})
+        datei = next((self.tmp / "run" / "stimmwerk" / "angesagt").iterdir())
+        datei.write_text(f"{time.time() - 300:.0f}\n", encoding="utf-8")
+        self.assertTrue(self._hinweis(START).endswith("Claude wartet auf deine Freigabe."))
+
+    def test_freigabe_mit_beschreibung_ohne_befehl(self):
+        aufruf = self._warten("freigabe", "Bash", {"command": "rm -rf build/",
+                                                   "description": "Build-Ordner löschen"})
+        self.assertEqual(aufruf, "Claude wartet auf deine Freigabe für einen Befehl: "
+                                 "Build-Ordner löschen.")
+
+    def test_freigabe_je_werkzeug(self):
+        for werkzeug, werte, satz in (
+                ("Bash", {"command": "ls"}, "Claude wartet auf deine Freigabe für einen Befehl."),
+                ("Write", {"file_path": "/x/y.py"},
+                 "Claude wartet auf deine Freigabe zum Schreiben einer Datei."),
+                ("mcp__github__create_issue", {},
+                 "Claude wartet auf deine Freigabe für ein Werkzeug eines MCP-Servers."),
+                ("Unbekannt", {"description": "Etwas tun"},
+                 "Claude wartet auf deine Freigabe: Etwas tun."),
+                ("Bash", {"description": "x" * 200},
+                 "Claude wartet auf deine Freigabe für einen Befehl.")):
+            self.assertEqual(self._warten("freigabe", werkzeug, werte), satz, werkzeug)
+
+    def test_freigabe_beschreibung_mit_zugangsdaten_bleibt_weg(self):
+        aufruf = self._warten("freigabe", "Bash", {
+            "command": "curl …", "description": "Abruf mit Bearer abcdefghijklmnopqrstuvwxyz"})
+        self.assertEqual(aufruf, "Claude wartet auf deine Freigabe für einen Befehl.")
+
+    def test_freigabe_ohne_gespraechsmodus_stumm(self):
+        for argument in ("aus", "datei"):
+            self.assertEqual(self._warten("freigabe", "Bash", {"command": "ls"}, START,
+                                          self._command(argument)), "", argument)
+
+    def test_marke_mit_zugangsdaten_wird_verworfen(self):
+        aufruf = self._stop("Fertig. <!-- sprechen: Der Schlüssel ist "
+                            "ghp_abcdefghijklmnopqrstuvwxyz0123. -->")
+        self.assertTrue(aufruf.endswith("\nFertig, die Antwort steht im Text."), aufruf)
+        log = (self.tmp / "run" / "stimmwerk" / "wiedergabe.log").read_text(encoding="utf-8")
+        self.assertIn("Sprechmarke mit Verdacht auf Zugangsdaten verworfen", log)
+
+    def test_offene_marke_mit_zugangsdaten_bleibt_still(self):
+        eingabe = {"type": "user", "message": {"role": "user", "content": "Weiter"}}
+        frage = "<!-- sprechen: Passwort: Sommer2026! Passt das? -->"
+        self.assertEqual(self._rueckfrage(START, eingabe, self._claude(frage)),
+                         "-v kollege -t 1.1 --lauter 8 --quelle abc -\n"
+                         "Claude hat eine Frage an dich.")
+        # Auch der Stop-Hook spricht sie danach nicht, und kein Ersatzsatz
+        self.assertEqual(self._stop(frage), "")
 
     # --- Modus je Sitzung in einer Datei ------------------------------------------------
 
@@ -2290,7 +2479,10 @@ class Pruefen(unittest.TestCase):
                       "Notification (nicht gesetzt)", aus)
         self.assertIn("Hinweis: SPRECHEN_STIMME weicht ab", aus)
         self.assertNotIn("SPRECHEN_GERAETE weicht ab", aus)
-        self.assertIn("Ergebnis: 1 Problem(e) (1 Hinweis)", aus)
+        # Der zweite Hinweis: Notification ohne PreToolUse und PermissionRequest
+        self.assertIn("Hinweis: Ansage beim Warten nur zum Teil eingetragen, es fehlt "
+                      "PreToolUse, PermissionRequest (eintragen --ansage-warten ergänzt)", aus)
+        self.assertIn("Ergebnis: 1 Problem(e) (2 Hinweise)", aus)
 
     def test_einstellungsdatei_statt_praefix(self):
         # Gleiche Hook-Befehle auf jedem Gerät, die Werte stehen in der Datei
@@ -2572,6 +2764,14 @@ class Einrichtung(unittest.TestCase):
         self.assertEqual(daten["hooks"]["Notification"][0]["matcher"],
                          "permission_prompt|elicitation_dialog|elicitation_url_dialog")
         self.assertTrue(daten["hooks"]["Stop"][1]["hooks"][0]["async"])
+        # Rückfrage und Freigabe: eine eigene Gruppe neben dem fremden PreToolUse-Hook
+        frage = daten["hooks"]["PreToolUse"][1]
+        self.assertEqual(frage["matcher"], "AskUserQuestion|ExitPlanMode")
+        self.assertTrue(frage["hooks"][0]["command"].endswith("claude_sprechen.py frage"))
+        freigabe = daten["hooks"]["PermissionRequest"][0]
+        self.assertNotIn("matcher", freigabe)
+        self.assertTrue(freigabe["hooks"][0]["async"])
+        self.assertTrue(freigabe["hooks"][0]["command"].endswith("claude_sprechen.py freigabe"))
         rc, _ = self._json("austragen", "--anwenden")
         self.assertEqual(rc, 0)
         # Inhaltlich gleich, nicht bytegleich: json.dump schreibt mit eigener Einrückung

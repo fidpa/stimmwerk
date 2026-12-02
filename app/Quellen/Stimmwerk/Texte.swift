@@ -146,7 +146,7 @@ enum Texte {
     static let immerAn = "Jede Sitzung spricht von Anfang an"
     static let immerAnHinweis = "Kostet rund 1 000 Tokens je Sitzung, auch in Sitzungen, die im "
         + "Hintergrund arbeiten. Ohne das schaltet /sprechen den Modus je Sitzung ein."
-    static let ansageWarten = "Ansage, wenn Claude auf eine Freigabe wartet"
+    static let ansageWarten = "Ansage, wenn Claude fragt oder auf eine Freigabe wartet"
     static let aenderungZeigen = "Änderung zeigen"
     static let eintragen = "Eintragen"
     static let andereInstallation = "Claude Code spricht schon über eine andere Installation von "

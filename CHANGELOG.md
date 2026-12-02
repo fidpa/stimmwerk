@@ -6,6 +6,46 @@ dokumentiert.
 Das Format orientiert sich an [Keep a Changelog](https://keepachangelog.com/de/1.1.0/),
 und dieses Projekt folgt [Semantic Versioning](https://semver.org/lang/de/).
 
+## [0.32.0] - 2026-12-02: Rückfragen und Freigaben sofort ansagen
+
+### Hinzugefügt
+
+- **Rückfragen sofort, mit Frage und Optionen.** Der Unterbefehl `frage` am PreToolUse-Hook
+  (Matcher `AskUserQuestion|ExitPlanMode`) sagt eine Rückfrage an, sobald sie erscheint: „Claude
+  fragt: Welche Farbe? Erstens: Rot, empfohlen. Zweitens: Blau.“ Die Nummern passen zu den
+  Zifferntasten von Claude Code. Bei mehr als vier Optionen nennt er nur die Frage, bei weiteren
+  Fragen ihre Anzahl, beim Plan „Claude möchte den Plan freigeben lassen.“ Bisher kam nach rund
+  sechs Sekunden nur „Claude hat eine Frage an dich.“
+- **Freigaben sofort, mit Zweck.** Der Unterbefehl `freigabe` am PermissionRequest-Hook sagt etwa
+  „Claude wartet auf deine Freigabe für einen Befehl: Tests starten.“, mit der Beschreibung, die
+  Claude dem Aufruf mitgibt. Den Befehl, einen Pfad oder eine Adresse spricht er nie.
+- **Filter für Zugangsdaten.** Sieht eine Sprechmarke oder der Text einer Ansage nach
+  Zugangsdaten aus (Schlüssel wie `sk-…` oder `ghp_…`, `Bearer` mit Wert, ein privater
+  Schlüssel, `Passwort:` mit einem Wert samt Ziffer, lange Hex- oder Base64-Ketten), spricht der
+  Hook den festen Satz statt des Textes. Eine solche Marke kommt nicht in den Verlauf, in
+  `wiedergabe.log` steht eine Zeile dazu.
+
+### Geändert
+
+- **`eintragen --ansage-warten` trägt drei Hooks ein:** Notification wie bisher, dazu PreToolUse
+  und PermissionRequest. Alle drei stimmen sich ab: `freigabe` lässt Rückfrage und Plan aus, und
+  Notification schweigt bis zu zwei Minuten nach einer Ansage von `frage` oder `freigabe`. Wer
+  bisher nur Notification eingetragen hat, bekommt von `pruefen` einen Hinweis; `eintragen
+  --ansage-warten` ergänzt die beiden. Die Mac-App nennt den Schalter „Ansage, wenn Claude fragt
+  oder auf eine Freigabe wartet“.
+- **Die Sprechmarke vor einer Rückfrage wiederholt die Frage nicht mehr** (`sprechen.md`): Der
+  Hook sagt Frage und Optionen selbst an, die Marke sagt, was davor zu wissen ist.
+
+### Gemessen
+
+- Am 02.12.2026 in T3 Code (Agent SDK) und im Terminal, mit einem Hook, der nur protokollierte:
+  Bei einer Rückfrage kommt PreToolUse sofort, PermissionRequest für dieselbe Rückfrage 60 bis
+  130 ms danach, Notification nach rund sechs Sekunden. PermissionRequest kommt nur, wenn ein
+  Dialog erscheint; im Modus `auto` blieben sechs Befehle ohne Dialog ohne Aufruf. Eine
+  unbeantwortete Rückfrage lief nach über zwei Minuten nicht von selbst weiter. Den Text vor dem
+  Aufruf schreibt Claude Code verzögert ins Transkript; `frage` und `freigabe` warten deshalb bis
+  zu drei Sekunden auf den Aufruf dort, bevor sie die Marke davor lesen.
+
 ## [0.31.0] - 2026-12-02: App-Icon mit Orgelpfeifen
 
 ### Hinzugefügt
@@ -984,6 +1024,7 @@ es die Referenz bei jedem Satz neu kodiert.
 - **Test der Hörfassung** mit einem selbst erzeugten Test-PDF und erwarteter Ausgabe von
   `hoerfassung.py` und `pruefen.py`, als eigener Job in der CI
 
+[0.32.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.32.0
 [0.31.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.31.0
 [0.30.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.30.0
 [0.29.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.29.0

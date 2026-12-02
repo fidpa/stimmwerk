@@ -13,6 +13,8 @@ Usage (als Hook, Eingabe ist das Hook-JSON auf stdin; Einrichtung: README.md dan
     .venv/bin/python integrationen/claude-code/claude_sprechen.py prompt   Stoppwort erkennen
     .venv/bin/python integrationen/claude-code/claude_sprechen.py start    Modus von Anfang an
     .venv/bin/python integrationen/claude-code/claude_sprechen.py notification  Ansage beim Warten
+    .venv/bin/python integrationen/claude-code/claude_sprechen.py frage     Rückfrage ansagen
+    .venv/bin/python integrationen/claude-code/claude_sprechen.py freigabe  Freigabe ansagen
     .venv/bin/python integrationen/claude-code/claude_sprechen.py pruefen [--json]  prüfen
     .venv/bin/python integrationen/claude-code/claude_sprechen.py eintragen [--immer-an]
         [--ansage-warten] [--umstellen] [--anwenden [PRUEFWERT]] [--json]   Hooks eintragen
@@ -37,6 +39,12 @@ steht in README.md daneben; hier nur das Nötigste zum Lesen des Codes:
 - Notification spricht vor seinem Satz die Marke, die Claude vor einer Rückfrage schrieb
   (offene_marke); was ein Hook gesprochen hat, steht je Sitzung unter gesprochen/, bis der
   Prompt-Hook eine neue Eingabe sieht.
+- frage (PreToolUse für AskUserQuestion und ExitPlanMode) und freigabe (PermissionRequest)
+  sagen Rückfrage und Freigabe sofort an, mit Frage und Optionen oder Zweck und Beschreibung,
+  nie mit Befehl oder Pfad. freigabe lässt Rückfrage und Plan aus, die bekommt es auch; danach
+  schweigt Notification bei permission_prompt (angesagt/, ANSAGE_FENSTER).
+- Text, der nach Zugangsdaten aussieht (geheimnis_verdacht), spricht kein Hook: Eine Marke fällt
+  weg, eine Ansage wird zum festen Satz.
 - Stop- und Prompt-Hook geben die session_id als --quelle mit, ein Stopp trifft die eigene
   Sitzung. Ein Stoppwort ohne eigene Ausgabe trifft, was gerade klingt (ausgabe_stoppen).
 - Mit SPRECHEN_ENTFERNT oder SPRECHEN_GERAETE läuft die Wiedergabe in einem Hintergrundprozess
@@ -187,6 +195,51 @@ HINWEISE = {
 # Eine Rückfrage von Claude kommt in Oberflächen auf Basis des Agent SDK als permission_prompt mit
 # "Claude needs your permission to use AskUserQuestion" (gemessen am 27.11.2026 in T3 Code)
 RUECKFRAGE = "Claude hat eine Frage an dich."
+# Rückfrage und Freigabe sofort: PreToolUse für AskUserQuestion und ExitPlanMode (frage),
+# PermissionRequest für jede Freigabe (freigabe). Gemessen am 02.12.2026 in T3 Code und im
+# Terminal: PreToolUse kommt sofort, PermissionRequest für eine Rückfrage 60 bis 130 ms danach,
+# Notification nach rund 6 s. freigabe lässt FRAGE_WERKZEUGE deshalb aus, und Notification
+# schweigt, wenn eine der beiden Ansagen in ANSAGE_FENSTER davor klang
+FRAGE_MATCHER = "AskUserQuestion|ExitPlanMode"
+FRAGE_WERKZEUGE = ("AskUserQuestion", "ExitPlanMode")
+PLAN = "Claude möchte den Plan freigeben lassen."
+ORDNUNGSZAHLEN = ("Erstens", "Zweitens", "Drittens", "Viertens")
+WEITERE_FRAGEN = {1: "Dazu kommt eine weitere Frage im Fenster.",
+                  2: "Dazu kommen zwei weitere Fragen im Fenster.",
+                  3: "Dazu kommen drei weitere Fragen im Fenster."}
+EMPFOHLEN = re.compile(r"\s*\((?:Empfohlen|Recommended)\)", re.IGNORECASE)
+FRAGE_MAX = 400  # Zeichen; eine längere Ansage hört niemand zu Ende, sie steht im Fenster
+FREIGABE_GRUND_MAX = 150  # Zeichen der Beschreibung, die eine Freigabe-Ansage mitspricht
+FREIGABE = "Claude wartet auf deine Freigabe"
+# Wofür die Freigabe gilt, je Werkzeug; den Befehl oder Pfad selbst spricht der Hook nie
+FREIGABE_ZWECK = {
+    "Bash": "für einen Befehl", "PowerShell": "für einen Befehl",
+    "Edit": "für eine Änderung an einer Datei", "MultiEdit": "für eine Änderung an einer Datei",
+    "Write": "zum Schreiben einer Datei", "NotebookEdit": "für eine Änderung an einem Notebook",
+    "WebFetch": "zum Abruf einer Webseite", "WebSearch": "für eine Websuche",
+}
+FREIGABE_MCP = "für ein Werkzeug eines MCP-Servers"
+ANSAGE_FENSTER = 120  # Sekunden, in denen eine Ansage von frage oder freigabe gilt
+# Sekunden, die frage und freigabe warten, bis der Werkzeugaufruf im Transkript steht: Am
+# 02.12.2026 stand die Marke davor beim Aufruf von PreToolUse noch nicht auf der Platte
+TRANSKRIPT_WARTEN = 3.0
+# Zugangsdaten in einer Sprechmarke oder in tool_input: Eine Marke mit Treffer verwirft der Hook
+# ganz und spricht den Ersatzsatz; schwärzen klänge nach einem Fehler. Schlüsselwörter zählen nur
+# mit einem Wert, der eine Ziffer enthält, damit „Token: abgelaufen“ durchgeht
+GEHEIMNIS = re.compile("|".join((
+    r"\b(?:sk|pk|rk)-[A-Za-z0-9_-]{16,}",  # OpenAI, Anthropic (sk-ant-…), Stripe
+    r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}", r"\bgithub_pat_[A-Za-z0-9_]{20,}",
+    r"\bglpat-[A-Za-z0-9_-]{16,}", r"\bxox[abprs]-[A-Za-z0-9-]{10,}", r"\bAKIA[0-9A-Z]{16}\b",
+    r"-----BEGIN [A-Z ]*PRIVATE KEY-----",
+    r"\bBearer\s+[A-Za-z0-9._~+/=-]{16,}",
+    r"\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}",  # JWT
+    r"(?i:\b(?:api[_-]?key|access[_-]?key|token|secret|passw(?:or)?d|passwort|kennwort)\b"
+    r"\s*[:=]\s*[\"']?(?=[^\s\"']*\d)[^\s\"']{8,})",
+    r"\b[0-9a-fA-F]{32,}\b",
+)))
+# Lange Kette wie Base64: zählt nur mit Groß- und Kleinbuchstaben und Ziffern zugleich
+LANGE_KETTE = re.compile(r"[A-Za-z0-9+/_-]{40,}=*")
+VERDACHT_MARKE = "Sprechmarke mit Verdacht auf Zugangsdaten verworfen"
 # Vor einer Rückfrage oder Freigabe steht die Antwort samt Marke oft schon im Text, der Zug endet
 # aber erst danach. Der Notification-Hook spricht sie deshalb vor seinem Satz (offene_marke) und
 # hält fest, was er sprach, damit der Stop-Hook es nicht wiederholt. Gelesen wird das Ende des
@@ -471,8 +524,10 @@ FERN_PLAYER_NAME = (FERN_PATH + re.sub(r"exec (\S+)[^;]*;", r"printf %s \1;", SP
                     "else echo ' ohne Sperre (kein python3)'; fi")
 # Einträge in settings.json und der Unterbefehl, den jedes Ereignis aufruft
 HOOKS = {"Stop": "stop", "UserPromptSubmit": "prompt", "SessionStart": "start",
-         "Notification": "notification"}
+         "Notification": "notification", "PreToolUse": "frage", "PermissionRequest": "freigabe"}
 HOOKS_NOETIG = ("Stop", "UserPromptSubmit")
+# Die Ansage beim Warten (eintragen --ansage-warten): drei Hooks, die sich gegenseitig entdoppeln
+HOOKS_WARTEN = ("Notification", "PreToolUse", "PermissionRequest")
 # Was in der Einstellungsdatei je Gerät stehen darf (konfig_pfad); SPRECHEN_AUS nicht, es gilt
 # für einen Dienst, nicht für das Gerät
 KONFIG_NAMEN = ("SPRECHEN_STIMME", "SPRECHEN_STIMMEN", "SPRECHEN_ANSAGE", "SPRECHEN_TEMPO",
@@ -486,11 +541,11 @@ LEERLAUF_DIENST = "SPRECHDIENST_LEERLAUF"
 # Variablen, die zwischen den Hooks gleich sein müssen, die sie nutzen; True: sonst ein Fehler.
 # Der Prompt-Hook braucht den Fernbetrieb für den Stopp auf dem Mac, die Gerätewahl nicht
 VERGLEICH = (
-    (("SPRECHEN_ENTFERNT", "SPRECHEN_ENTFERNT_REPO"), ("Stop", "UserPromptSubmit", "Notification"),
+    (("SPRECHEN_ENTFERNT", "SPRECHEN_ENTFERNT_REPO"), ("Stop", "UserPromptSubmit", *HOOKS_WARTEN),
      True),
-    (("SPRECHEN_GERAETE", "SPRECHEN_LEERLAUF"), ("Stop", "Notification"), True),
+    (("SPRECHEN_GERAETE", "SPRECHEN_LEERLAUF"), ("Stop", *HOOKS_WARTEN), True),
     (("SPRECHEN_STIMME", "SPRECHEN_STIMMEN", "SPRECHEN_ANSAGE", "SPRECHEN_TEMPO",
-      "SPRECHEN_LAUTER"), ("Stop", "Notification"), False),
+      "SPRECHEN_LAUTER"), ("Stop", *HOOKS_WARTEN), False),
 )
 
 log = logging.getLogger("claude_sprechen")
@@ -1913,11 +1968,141 @@ def hinweis(eingabe: dict) -> str:
     return satz
 
 
-def marke_im_zug(transcript: str) -> str:
-    """Inhalt der letzten Sprechmarke in den Texten von Claude seit der letzten Eingabe; leer
-    ohne Marke. Gelesen wird nur das Ende des Transkripts (ZUG_FENSTER): Vor einer Rückfrage
-    steht die Marke im Text direkt davor. Eine Eingabe ist ein Eintrag des Nutzers, der kein
-    Werkzeugergebnis ist; die Antwort auf AskUserQuestion kommt als Werkzeugergebnis."""
+def geheimnis_verdacht(text: str) -> bool:
+    """Ob der Text nach Zugangsdaten aussieht (GEHEIMNIS, LANGE_KETTE)."""
+    if GEHEIMNIS.search(text):
+        return True
+    return any(re.search(r"[A-Z]", k) and re.search(r"[a-z]", k) and re.search(r"\d", k)
+               for k in LANGE_KETTE.findall(text))
+
+
+def _sprechbar(wert: object) -> str:
+    """Text aus tool_input für die Stimme: ohne Backticks und Sternchen aus Markdown, Leerraum
+    zusammengezogen; leer, wenn es kein Text ist."""
+    if not isinstance(wert, str):
+        return ""
+    return " ".join(wert.replace("`", "").replace("*", "").split())
+
+
+def _mit_punkt(text: str) -> str:
+    return text if text.endswith((".", "?", "!", ":")) else text + "."
+
+
+def frage_satz(eingabe: dict) -> str:
+    """Ansage für den PreToolUse-Hook: bei AskUserQuestion die erste Frage mit nummerierten
+    Optionen, damit man mit der Zifferntaste antworten kann; bei ExitPlanMode PLAN. Zu lang
+    oder mit Verdacht auf Zugangsdaten: RUECKFRAGE. Leer bei einem anderen Werkzeug."""
+    werkzeug = str(eingabe.get("tool_name") or "")
+    if werkzeug == "ExitPlanMode":
+        return PLAN
+    if werkzeug != "AskUserQuestion":
+        return ""
+    werte = eingabe.get("tool_input")
+    fragen = werte.get("questions") if isinstance(werte, dict) else None
+    erste = fragen[0] if isinstance(fragen, list) and fragen else None
+    frage = _sprechbar(erste.get("question")) if isinstance(erste, dict) else ""
+    if not frage:
+        return RUECKFRAGE
+    teile = [f"Claude fragt: {_mit_punkt(frage)}"]
+    optionen = erste.get("options")
+    optionen = optionen if isinstance(optionen, list) else []
+    namen = [EMPFOHLEN.sub(", empfohlen", _sprechbar(o.get("label")))
+             for o in optionen if isinstance(o, dict)]
+    if namen and len(namen) <= len(ORDNUNGSZAHLEN) and all(namen):
+        teile += [f"{ORDNUNGSZAHLEN[i]}: {_mit_punkt(n)}" for i, n in enumerate(namen)]
+    else:
+        teile.append("Die Optionen stehen im Fenster.")
+    if erste.get("multiSelect") is True:
+        teile.append("Mehrere sind möglich.")
+    weitere = WEITERE_FRAGEN.get(len(fragen) - 1, "")
+    if weitere:
+        teile.append(weitere)
+    satz = " ".join(teile)
+    if len(satz) > FRAGE_MAX:
+        log.info("Rückfrage zu lang für die Ansage (%d Zeichen)", len(satz))
+        return RUECKFRAGE
+    if geheimnis_verdacht(satz):
+        protokollieren("Rückfrage mit Verdacht auf Zugangsdaten, fester Satz gesprochen")
+        return RUECKFRAGE
+    return satz
+
+
+def freigabe_satz(eingabe: dict) -> str:
+    """Ansage für den PermissionRequest-Hook: wofür die Freigabe gilt und, wo Claude sie
+    mitgibt, die Beschreibung (Bash: description), nie der Befehl selbst. Leer bei Rückfrage und
+    Plan, die der PreToolUse-Hook ansagt."""
+    werkzeug = str(eingabe.get("tool_name") or "")
+    if werkzeug in FRAGE_WERKZEUGE:
+        return ""
+    zweck = FREIGABE_ZWECK.get(werkzeug) or (FREIGABE_MCP if werkzeug.startswith("mcp__") else "")
+    satz = f"{FREIGABE} {zweck}" if zweck else FREIGABE
+    werte = eingabe.get("tool_input")
+    grund = _sprechbar(werte.get("description")) if isinstance(werte, dict) else ""
+    if grund and geheimnis_verdacht(grund):
+        protokollieren(f"Freigabe für {werkzeug}: Beschreibung mit Verdacht auf Zugangsdaten "
+                       "nicht gesprochen")
+        grund = ""
+    if grund and len(grund) <= FREIGABE_GRUND_MAX:
+        return f"{satz}: {_mit_punkt(grund)}"
+    return satz + "."
+
+
+def _angesagt_pfad(sitzung: str) -> Path:
+    return zustand_ordner() / "angesagt" / _kennung(sitzung)
+
+
+def angesagt_merken(sitzung: str) -> None:
+    """Für frage und freigabe: Die Rückfrage oder Freigabe klang schon, der Notification-Hook
+    rund 6 s später schweigt (kuerzlich_angesagt)."""
+    if not sitzung:
+        return
+    ziel = _angesagt_pfad(sitzung)
+    try:
+        ziel.parent.mkdir(parents=True, exist_ok=True)
+        _alte_wegraeumen(ziel.parent)
+        ziel.write_text(f"{time.time():.3f}\n", encoding="utf-8")
+    except OSError as e:
+        log.error("Ansage nicht festgehalten: %s", e)
+
+
+def kuerzlich_angesagt(sitzung: str) -> bool:
+    if not sitzung:
+        return False
+    try:
+        zeit = float(_angesagt_pfad(sitzung).read_text(encoding="utf-8").strip())
+    except (OSError, ValueError):
+        return False
+    return 0 <= time.time() - zeit <= ANSAGE_FENSTER
+
+
+def angesagt_vergessen(sitzung: str) -> None:
+    """Für den Prompt-Hook: Nach einer neuen Eingabe gilt keine Ansage aus dem Zug davor."""
+    if not sitzung:
+        return
+    try:
+        _angesagt_pfad(sitzung).unlink(missing_ok=True)
+    except OSError as e:
+        log.error("Ansage nicht vergessen: %s", e)
+
+
+def ansage_beim_warten(eingabe: dict, ereignis: str) -> str:
+    """Satz für frage (PreToolUse) oder freigabe (PermissionRequest); leer, wenn das Werkzeug
+    keinen hat oder der Gesprächsmodus der Sitzung nicht erkennbar an ist."""
+    satz = frage_satz(eingabe) if ereignis == "frage" else freigabe_satz(eingabe)
+    if not satz:
+        return ""
+    zustand = gespraechsmodus(eingabe)
+    if zustand != "an":
+        log.info("Ansage %s ohne Ton: Gesprächsmodus %s", ereignis, zustand or "nicht erkennbar")
+        return ""
+    return satz
+
+
+def _zug_rueckwaerts(transcript: str):
+    """Die Blöcke der Einträge von Claude seit der letzten Eingabe, vom Ende her, je Eintrag
+    als Liste. Gelesen wird nur das Ende des Transkripts (ZUG_FENSTER). Eine Eingabe ist ein
+    Eintrag des Nutzers, der kein Werkzeugergebnis ist; die Antwort auf AskUserQuestion kommt
+    als Werkzeugergebnis."""
     with open(transcript, "rb") as datei:
         datei.seek(0, os.SEEK_END)
         datei.seek(max(0, datei.tell() - ZUG_FENSTER))
@@ -1936,14 +2121,58 @@ def marke_im_zug(transcript: str) -> str:
         if eintrag.get("type") == "user" and not eintrag.get("isMeta"):
             if isinstance(inhalt, str) or (isinstance(inhalt, list) and not any(
                     isinstance(b, dict) and b.get("type") == "tool_result" for b in inhalt)):
-                return ""
+                return
         elif eintrag.get("type") == "assistant" and isinstance(inhalt, list):
-            texte = [b.get("text", "") for b in inhalt
-                     if isinstance(b, dict) and b.get("type") == "text"]
-            text = gesprochener_text("\n".join(str(t) for t in texte))
-            if text:
-                return text
+            yield [b for b in inhalt if isinstance(b, dict)]
+
+
+def marke_im_zug(transcript: str) -> str:
+    """Inhalt der letzten Sprechmarke in den Texten von Claude seit der letzten Eingabe; leer
+    ohne Marke. Vor einer Rückfrage steht die Marke im Text direkt davor."""
+    for bloecke in _zug_rueckwaerts(transcript):
+        texte = [b.get("text", "") for b in bloecke if b.get("type") == "text"]
+        text = gesprochener_text("\n".join(str(t) for t in texte))
+        if text:
+            return text
     return ""
+
+
+def werkzeug_im_zug(transcript: str, eingabe: dict) -> bool:
+    """Ob der Aufruf, zu dem frage oder freigabe läuft, schon im Transkript steht: nach
+    tool_use_id, ohne sie nach Werkzeug und Eingabe. Steht er dort, steht der Text davor auch."""
+    kennung = eingabe.get("tool_use_id")
+    for bloecke in _zug_rueckwaerts(transcript):
+        for b in bloecke:
+            if b.get("type") != "tool_use":
+                continue
+            if kennung:
+                if b.get("id") == kennung:
+                    return True
+            elif (b.get("name") == eingabe.get("tool_name")
+                  and b.get("input") == eingabe.get("tool_input")):
+                return True
+    return False
+
+
+def transkript_abwarten(eingabe: dict) -> None:
+    """Für frage und freigabe: Claude Code schreibt das Transkript verzögert, der Text mit der
+    Marke vor dem Aufruf fehlt dort womöglich noch (gemessen am 02.12.2026). Wartet höchstens
+    TRANSKRIPT_WARTEN Sekunden; die Hooks laufen asynchron, das Fenster wartet nicht mit."""
+    transcript = str(eingabe.get("transcript_path") or "")
+    if not transcript:
+        return
+    frist = time.monotonic() + TRANSKRIPT_WARTEN
+    while True:
+        try:
+            if werkzeug_im_zug(transcript, eingabe):
+                return
+        except (OSError, ValueError):
+            return  # offene_marke meldet den Fehler
+        if time.monotonic() >= frist:
+            log.info("Aufruf nach %.0f s nicht im Transkript, Ansage ohne Warten",
+                     TRANSKRIPT_WARTEN)
+            return
+        time.sleep(0.1)
 
 
 def _gesprochen_pfad(sitzung: str) -> Path:
@@ -2003,6 +2232,10 @@ def offene_marke(eingabe: dict) -> str:
     if not text or gesprochen_von(sitzung, text):
         return ""
     gesprochen_merken(sitzung, text, GESPROCHEN_HINWEIS)
+    if geheimnis_verdacht(text):
+        # Als gesprochen vermerkt: Auch der Stop-Hook spricht sie danach nicht
+        protokollieren(f"{VERDACHT_MARKE} ({_kennung(sitzung)})")
+        return ""
     return text
 
 
@@ -2273,6 +2506,12 @@ def pruefen(als_json: bool = False) -> int:
                 melden("Hooks", f"{ereignis} fehlt" +
                        ("" if ereignis in HOOKS_NOETIG else " (optional)"),
                        ereignis in HOOKS_NOETIG)
+        fehlen = [e for e in HOOKS_WARTEN if HOOKS[e] not in eingetragen.get(e, [])]
+        if 0 < len(fehlen) < len(HOOKS_WARTEN):
+            # Etwa eine ältere Einrichtung mit nur Notification: Rückfragen und Freigaben klingen
+            # dann erst nach rund 6 s und ohne Frage
+            melden("Hooks", f"Ansage beim Warten nur zum Teil eingetragen, es fehlt "
+                   f"{', '.join(fehlen)} (eintragen --ansage-warten ergänzt)", hinweis=True)
         for text, problem in _abweichungen(umgebung, praefixe, datei):
             melden("Hooks", text, problem, hinweis=True)
         alle = eintraege(daten)
@@ -2423,15 +2662,19 @@ def pruefen(als_json: bool = False) -> int:
 
 # --- Einrichtung: eintragen, austragen, einstellen ---------------------------------------
 
-# Felder je Ereignis, wie in README.md daneben: Stop und Notification asynchron, damit Claude
-# Code nicht wartet; UserPromptSubmit mit kurzer Frist, weil es die Eingabe aufhält
+# Felder je Ereignis, wie in README.md daneben: Stop und die Hooks beim Warten asynchron, damit
+# Claude Code nicht wartet, sie entscheiden nichts; UserPromptSubmit mit kurzer Frist, weil es die
+# Eingabe aufhält
 HOOK_FELDER: dict[str, dict] = {
     "Stop": {"async": True},
     "UserPromptSubmit": {"timeout": 10},
     "SessionStart": {},
     "Notification": {"async": True},
+    "PreToolUse": {"async": True},
+    "PermissionRequest": {"async": True},
 }
 NOTIFICATION_MATCHER = "permission_prompt|elicitation_dialog|elicitation_url_dialog"
+MATCHER = {"Notification": NOTIFICATION_MATCHER, "PreToolUse": FRAGE_MATCHER}
 ZUWEISUNG = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=.*", re.DOTALL)
 # Woran ein Aufruf dieses Skripts zu erkennen ist: der Pfad im Repo, nicht nur der Dateiname,
 # den auch ein anderes Projekt tragen kann, und ein Python davor
@@ -2820,8 +3063,8 @@ def plan_eintragen(daten: dict, ereignisse: list[str],
             hook = {"type": "command", **HOOK_FELDER[ereignis],
                     "command": hook_befehl(HOOKS[ereignis])}
             gruppe = {"hooks": [hook]}
-            if ereignis == "Notification":
-                gruppe = {"matcher": NOTIFICATION_MATCHER, **gruppe}
+            if ereignis in MATCHER:
+                gruppe = {"matcher": MATCHER[ereignis], **gruppe}
             liste = hooks.setdefault(ereignis, [])
             if not isinstance(liste, list):
                 konflikte.append(f"hooks.{ereignis} in settings.json ist keine Liste")
@@ -2921,7 +3164,8 @@ def einrichten(befehl: str, argumente: list[str]) -> int:
         parser.add_argument("--immer-an", action="store_true",
                             help="SessionStart-Hook: jede Sitzung beginnt im Gesprächsmodus")
         parser.add_argument("--ansage-warten", action="store_true",
-                            help="Notification-Hook: Ansage, wenn Claude auf eine Freigabe wartet")
+                            help="Hooks Notification, PreToolUse und PermissionRequest: Ansage, "
+                            "wenn Claude fragt oder auf eine Freigabe wartet")
         parser.add_argument("--umstellen", action="store_true",
                             help="Einträge einer anderen Installation auf diese umstellen")
     parser.add_argument("--anwenden", nargs="?", const="", default=None, metavar="PRUEFWERT",
@@ -2945,7 +3189,7 @@ def einrichten(befehl: str, argumente: list[str]) -> int:
         if args.immer_an:
             ereignisse.append("SessionStart")
         if args.ansage_warten:
-            ereignisse.append("Notification")
+            ereignisse += HOOKS_WARTEN
         neu, schritte, konflikte = plan_eintragen(daten, ereignisse, args.umstellen)
         if im_bundle(REPO) and ("/AppTranslocation/" in str(SKRIPT)
                                 or str(SKRIPT).startswith("/Volumes/")):
@@ -3165,8 +3409,8 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Claude-Code-Hooks für den Sprechdienst")
     # abspielen ist intern: der Hintergrundprozess des Fernbetriebs
     parser.add_argument("ereignis", choices=["stop", "prompt", "start", "notification",
-                                             "pruefen", "abspielen", "taste-stopp",
-                                             "taste-stumm"])
+                                             "frage", "freigabe", "pruefen", "abspielen",
+                                             "taste-stopp", "taste-stumm"])
     try:
         args = parser.parse_args()
     except SystemExit:
@@ -3260,6 +3504,7 @@ def main() -> int:
                              ensure_ascii=False))
             return 0
         gesprochen_vergessen(sitzung)
+        angesagt_vergessen(sitzung)
         neu = modus_aus_eingabe(prompt)
         if neu and sitzung:
             try:
@@ -3287,8 +3532,22 @@ def main() -> int:
         text = hinweis(eingabe)
         # Erst die Antwort, dann der Satz, warum Claude wartet; hinweis prüft den Modus
         marke = offene_marke(eingabe) if text else ""
-        if marke:
-            text = f"{marke} {text}"
+        if (text and eingabe.get("notification_type") == "permission_prompt"
+                and kuerzlich_angesagt(sitzung)):
+            # frage oder freigabe hat schon angesagt. Eine Marke, die dort noch nicht im
+            # Transkript stand (transkript_abwarten lief ab), klingt hier allein
+            log.info("Hinweis ohne festen Satz: Rückfrage oder Freigabe schon angesagt")
+            text = ""
+        text = " ".join(t for t in (marke, text) if t)
+    elif args.ereignis in ("frage", "freigabe"):
+        # Wie Notification, nur sofort und mit Frage oder Grund; Notification schweigt danach
+        text = ansage_beim_warten(eingabe, args.ereignis)
+        if text:
+            angesagt_merken(sitzung)
+            transkript_abwarten(eingabe)
+            marke = offene_marke(eingabe)
+            if marke:
+                text = f"{marke} {text}"
     elif modus_lesen(sitzung) in ("aus", "datei"):
         # Eine Marke trotz /sprechen aus, etwa zitiert; im Datei-Modus käme sie doppelt
         text = ""
@@ -3303,6 +3562,10 @@ def main() -> int:
         if text:
             gesprochen_merken(sitzung, text, GESPROCHEN_STOP)
             marke = text
+        if text and geheimnis_verdacht(text):
+            # Weder gesprochen noch in den Verlauf; der Ersatzsatz sagt, dass es fertig ist
+            protokollieren(f"{VERDACHT_MARKE} ({_kennung(sitzung)})")
+            text, marke = ERSATZ, ""
         if not text and not pausiert(eingabe) and gespraechsmodus(eingabe) == "an":
             # Die Zeile zählt, wie oft Claude die Marke vergisst
             protokollieren(f"Antwort ohne Sprechmarke, Ersatzsatz ({_kennung(sitzung)})")

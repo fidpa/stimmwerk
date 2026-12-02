@@ -10,7 +10,7 @@ zu Ende sprechen; „Psst“ als einzige Eingabe bricht sie ab.
 | Teil | Datei | Aufgabe |
 |---|---|---|
 | Sprechdienst | `sprechen.sh`, `werkzeuge/sprechdienst.py` | hält das Modell geladen, spricht Satz für Satz, Stopp je Sitzung |
-| Hook-Skript | `claude_sprechen.py` | Stop: Sprechmarke aus der Antwort an `sprechen.sh`, auf Wunsch über ssh und an das zuletzt benutzte Gerät; UserPromptSubmit: `--stopp` bei einem Stoppwort; SessionStart (optional): Modus von Anfang an; Notification (optional): Ansage, wenn Claude auf eine Freigabe wartet; Stop und Notification schreiben jede Sprechmarke in den Verlauf; `pruefen`: Einrichtung prüfen |
+| Hook-Skript | `claude_sprechen.py` | Stop: Sprechmarke aus der Antwort an `sprechen.sh`, auf Wunsch über ssh und an das zuletzt benutzte Gerät; UserPromptSubmit: `--stopp` bei einem Stoppwort; SessionStart (optional): Modus von Anfang an; PreToolUse, PermissionRequest und Notification (optional): Ansage, wenn Claude fragt oder auf eine Freigabe wartet; Stop und die Ansagen schreiben jede Sprechmarke in den Verlauf; `pruefen`: Einrichtung prüfen |
 | Command | `sprechen.md` | `/sprechen` schaltet den Modus ein, `/sprechen datei` auf Audiodateien in der Antwort um, `/sprechen aus` wieder aus |
 
 Im Gesprächsmodus schreibt Claude ans Ende jeder Antwort einen HTML-Kommentar
@@ -56,7 +56,7 @@ Ziel, und der Link bleibt. Laufende Sitzungen übernehmen geänderte Hooks meist
 | Option | Wirkung |
 |---|---|
 | `--immer-an` | zusätzlich der SessionStart-Hook (siehe „Optional: immer an“ unten) |
-| `--ansage-warten` | zusätzlich der Notification-Hook (siehe „Optional: Ansage, wenn Claude wartet“) |
+| `--ansage-warten` | zusätzlich die Hooks PreToolUse, PermissionRequest und Notification (siehe „Optional: Ansage, wenn Claude wartet“) |
 | `--umstellen` | Einträge einer anderen Installation (ein zweiter Klon, die Mac-App) auf diese umstellen; ohne die Option meldet der Befehl sie als Konflikt und ändert nichts |
 | `--anwenden [PRÜFWERT]` | schreiben; ohne Prüfwert mit dem Stand beim Aufruf |
 | `--json` | Ergebnis als JSON, für die Mac-App |
@@ -128,40 +128,81 @@ Bot im Agent SDK die Option `env` selbst, ersetzt sie die Umgebung ganz; dann mu
 dort stehen. Lädt der Dienst die Einstellungen des Nutzers gar nicht (`--setting-sources project`),
 erreicht ihn kein Hook des Nutzers, er verliert dann aber auch dessen Berechtigungen und MCP-Server.
 
-**Optional: Ansage, wenn Claude wartet.** Wartet Claude auf eine Freigabe, gibt es keine Antwort
-und damit nichts zu sprechen. Ein Notification-Hook sagt dann „Claude wartet auf deine
-Freigabe.“, bei einem Formular eines MCP-Servers „Claude wartet auf deine Eingabe.“:
+**Optional: Ansage, wenn Claude wartet.** Stellt Claude eine Rückfrage oder wartet es auf eine
+Freigabe, gibt es keine Antwort und damit nichts zu sprechen. Drei Hooks sagen dann an, worauf
+Claude wartet, `eintragen --ansage-warten` trägt alle drei ein:
+
+| Hook | Unterbefehl | Wann | Gesprochen |
+|---|---|---|---|
+| PreToolUse, Matcher `AskUserQuestion\|ExitPlanMode` | `frage` | sofort beim Aufruf | „Claude fragt: Welche Farbe? Erstens: Rot, empfohlen. Zweitens: Blau.“; beim Plan „Claude möchte den Plan freigeben lassen.“ |
+| PermissionRequest | `freigabe` | sofort, wenn ein Dialog erscheint | „Claude wartet auf deine Freigabe für einen Befehl: Tests starten.“ |
+| Notification, Matcher `permission_prompt\|elicitation_dialog\|elicitation_url_dialog` | `notification` | nach rund sechs Sekunden | „Claude wartet auf deine Freigabe.“, bei einem Formular eines MCP-Servers „Claude wartet auf deine Eingabe.“ |
 
 ```json
+"PreToolUse": [{"matcher": "AskUserQuestion|ExitPlanMode",
+  "hooks": [{"type": "command", "async": true,
+    "command": "<REPO>/.venv/bin/python <REPO>/integrationen/claude-code/claude_sprechen.py frage"}]}],
+"PermissionRequest": [{"hooks": [{"type": "command", "async": true,
+    "command": "<REPO>/.venv/bin/python <REPO>/integrationen/claude-code/claude_sprechen.py freigabe"}]}],
 "Notification": [{"matcher": "permission_prompt|elicitation_dialog|elicitation_url_dialog",
   "hooks": [{"type": "command", "async": true,
     "command": "<REPO>/.venv/bin/python <REPO>/integrationen/claude-code/claude_sprechen.py notification"}]}]
 ```
 
 Im Fernbetrieb und mit Gerätewahl (unten) stehen dieselben Variablen davor wie beim Stop-Hook.
-Claude Code löst ihn aus, wenn eine Freigabe rund sechs Sekunden wartet; im Terminal schiebt jede
-Taste die Frist auf, in Oberflächen auf Basis des Agent SDK nicht
-([Hook-Doku](https://code.claude.com/docs/en/hooks.md#notification)). Der Hook spricht nur, wenn
-die Sitzung im Gesprächsmodus ist. Das liest er aus der Datei des UserPromptSubmit-Hooks (oben),
-und nur ohne sie aus dem Transkript: Dort zählt der letzte Aufruf von `/sprechen` oder der Kontext
-des SessionStart-Hooks. Nach `/sprechen aus` und `/sprechen datei` bleibt er still. Grenze des
-Rückwegs: Das Format des Transkripts ist nicht dokumentiert, und ändert es sich, bleibt die Ansage
-ohne Datei stumm. Den Hinweis nach 60 Sekunden ohne Eingabe (`idle_prompt`) spricht
-der Hook nicht, er folgte sonst auf jede gesprochene Antwort. Eine Rückfrage von Claude selbst
-(Werkzeug `AskUserQuestion`) kam in T3 Code als `permission_prompt` mit der Meldung „Claude needs
-your permission to use AskUserQuestion“, sechs Sekunden nach der Frage (gemessen am 27.11.2026);
-dafür sagt der Hook „Claude hat eine Frage an dich.“ Im Terminal ist das ungeprüft.
+Alle drei laufen asynchron und entscheiden nichts: Sie geben nichts aus, eine Freigabe bleibt
+beim Nutzer.
+
+**Was wann kommt, gemessen am 02.12.2026** in T3 Code (Agent SDK) und im Terminal: Bei einer
+Rückfrage kommt PreToolUse sofort, PermissionRequest für dieselbe Rückfrage 60 bis 130 ms danach
+und Notification nach rund sechs Sekunden. Ohne Abstimmung klänge sie dreimal. Deshalb lässt
+`freigabe` Rückfrage und Plan aus, und `notification` schweigt bei `permission_prompt`, wenn
+`frage` oder `freigabe` in den zwei Minuten davor angesagt hat (Ordner `angesagt` neben `modus`,
+eine neue Eingabe löscht den Vermerk). Den Text mit der Marke vor dem Aufruf schreibt Claude Code
+verzögert ins Transkript, beim Aufruf von PreToolUse stand er noch nicht dort. `frage` und
+`freigabe` warten deshalb bis zu drei Sekunden, bis der Aufruf im Transkript steht; steht er dann
+noch nicht da, sprechen sie ohne Marke, und `notification` spricht die Marke danach allein.
+PermissionRequest kommt nur, wenn wirklich ein Dialog
+erscheint: Im Modus `auto` blieben sechs Befehle, die ohne Dialog liefen, ohne Aufruf. Eine
+unbeantwortete Rückfrage lief nach über zwei Minuten nicht von selbst weiter. Notification löst
+Claude Code aus, wenn eine Freigabe rund sechs Sekunden wartet; im Terminal schiebt jede Taste die
+Frist auf, in Oberflächen auf Basis des Agent SDK nicht
+([Hook-Doku](https://code.claude.com/docs/en/hooks.md#notification)). Ist nur Notification
+eingetragen, sagt es bei einer Rückfrage „Claude hat eine Frage an dich.“, ohne die Frage.
+
+**Was die Ansage enthält.** `frage` spricht die erste Frage mit nummerierten Optionen, damit man
+mit der Zifferntaste antworten kann. Bei mehr als vier Optionen nennt er nur die Frage und „Die
+Optionen stehen im Fenster.“, bei weiteren Fragen ihre Anzahl. Ist die Ansage länger als 400
+Zeichen, spricht er „Claude hat eine Frage an dich.“ `freigabe` nennt, wofür die Freigabe gilt
+(Befehl, Datei, Webseite, Werkzeug eines MCP-Servers) und die Beschreibung, die Claude dem Aufruf
+mitgibt, bis 150 Zeichen. Den Befehl, einen Pfad oder eine Adresse spricht er nie.
+
+**Zugangsdaten.** Sieht der Text einer Ansage oder einer Sprechmarke nach Zugangsdaten aus
+(Schlüssel wie `sk-…` oder `ghp_…`, `Bearer` mit Wert, ein privater Schlüssel, `Passwort:` mit
+einem Wert samt Ziffer, lange Hex- oder Base64-Ketten), spricht der Hook stattdessen den festen
+Satz: „Claude hat eine Frage an dich.“, bei einer Freigabe den Satz ohne Beschreibung, bei einer
+Antwort „Fertig, die Antwort steht im Text.“ Eine solche Marke kommt nicht in den Verlauf, in
+`wiedergabe.log` steht eine Zeile dazu. Die Muster sind eine Liste bekannter Formen; was keinem
+davon gleicht, spricht der Hook.
+
+Alle drei sprechen nur, wenn die Sitzung im Gesprächsmodus ist. Das lesen sie aus der Datei des
+UserPromptSubmit-Hooks (oben), und nur ohne sie aus dem Transkript: Dort zählt der letzte Aufruf
+von `/sprechen` oder der Kontext des SessionStart-Hooks. Nach `/sprechen aus` und `/sprechen datei`
+bleiben sie still. Grenze des Rückwegs: Das Format des Transkripts ist nicht dokumentiert, und
+ändert es sich, bleibt die Ansage ohne Datei stumm. Den Hinweis nach 60 Sekunden ohne Eingabe
+(`idle_prompt`) spricht `notification` nicht, er folgte sonst auf jede gesprochene Antwort.
 
 Vor einer Rückfrage steht die Antwort samt Marke oft schon im Text, der Zug endet aber erst nach
 der Antwort des Nutzers. Bis v0.16.2 klang deshalb nur der feste Satz, und die Marke davor ging
 verloren. Seit v0.16.3 sucht der Hook im Ende des Transkripts die letzte Marke seit der letzten
-Eingabe und spricht sie vor dem Satz. Was er gesprochen hat, hält er je Sitzung fest (Ordner
-`gesprochen` neben `modus`): Ein zweiter Hinweis im selben Zug wiederholt die Marke nicht, und
-der Stop-Hook schweigt, wenn nach der Rückfrage kein neuer Text mit Marke kam. Eine neue Eingabe
-löscht den Vermerk (Prompt-Hook), eine gleichlautende Marke im nächsten Zug klingt also wieder.
-Ohne `session_id` hält der Hook nichts fest und spricht die Marke eher doppelt. Die Regel dazu
-steht in `sprechen.md` („Vor einer Rückfrage“). Der Eintrag mit dem Text steht im Transkript,
-bevor der Hinweis kommt: Am 28.11.2026 lag er sechs Sekunden davor.
+Eingabe und spricht sie vor seinem Satz; das tun `frage`, `freigabe` und `notification`. Was sie
+gesprochen haben, halten sie je Sitzung fest (Ordner `gesprochen` neben `modus`): Ein zweiter
+Hinweis im selben Zug wiederholt die Marke nicht, und der Stop-Hook schweigt, wenn nach der
+Rückfrage kein neuer Text mit Marke kam. Eine neue Eingabe löscht den Vermerk (Prompt-Hook), eine
+gleichlautende Marke im nächsten Zug klingt also wieder. Ohne `session_id` halten sie nichts fest
+und sprechen die Marke eher doppelt. Die Regel dazu steht in `sprechen.md` („Vor einer
+Rückfrage“). Der Eintrag mit dem Text steht im Transkript, bevor der Hinweis kommt: Am 28.11.2026
+lag er sechs Sekunden davor.
 
 **3. Command verlinken** (erledigt `eintragen` schon für alle Projekte), von Hand für alle
 Projekte oder nur für eines:
@@ -250,8 +291,8 @@ SPRECHEN_ENTFERNT_REPO='~/<Pfad des Repos auf dem Mac>'
 SPRECHEN_GERAETE='notebook <MAC>'
 ```
 
-Dann sind die Hook-Befehle auf allen Geräten gleich, ohne Präfix, und Stop-, Prompt- und
-Notification-Hook lesen dieselben Werte. Eine Variable in der Umgebung oder als Präfix gilt vor
+Dann sind die Hook-Befehle auf allen Geräten gleich, ohne Präfix, und alle Hooks lesen
+dieselben Werte. Eine Variable in der Umgebung oder als Präfix gilt vor
 der Datei. `SPRECHEN_AUS` gehört nicht in die Datei, sie machte das ganze Gerät stumm; sie bleibt
 in der Umgebung des Dienstes ohne Nutzer. Zeilen, die nicht gelten (unbekannter Name, offenes
 Anführungszeichen, `export` davor), meldet der Hook auf stderr und `pruefen` als Fehler; die
@@ -548,8 +589,8 @@ abweichen.
 
 ## Verlauf: frühere Antworten noch einmal
 
-Stop- und Notification-Hook schreiben den Text jeder Sprechmarke in einen Verlauf, bevor sie
-ein Gerät wählen. Im Verlauf steht deshalb auch, was nicht klang: bei stummem Gerät, wenn kein
+Der Stop-Hook und die Ansagen beim Warten schreiben den Text jeder Sprechmarke in einen Verlauf,
+bevor sie ein Gerät wählen. Im Verlauf steht deshalb auch, was nicht klang: bei stummem Gerät, wenn kein
 Gerät in Benutzung war oder wenn die Antwort auf einem anderen Gerät der Gerätewahl lief. Solche
 Einträge tragen den Vermerk „nicht gespielt“. Rechnet der Mac im Fernbetrieb für ein anderes Gerät
 (`SPRECHEN_ENTFERNT` dort), schreibt er dessen Antworten zusätzlich in seinen eigenen Verlauf, mit
@@ -645,10 +686,12 @@ unter `env`, darüber die vor dem Befehl des Stop-Hooks. Je Zeile meldet er:
 | `Gerät` | je Gerät aus `SPRECHEN_GERAETE`: Leerlaufzeit und Player, oder dass ssh nicht antwortet. Ein schlafendes Gerät ist nur ein Hinweis, solange ein anderes antwortet |
 
 Verglichen wird je Variable zwischen den Hooks, die sie nutzen: `SPRECHEN_ENTFERNT` und
-`SPRECHEN_ENTFERNT_REPO` zwischen Stop, UserPromptSubmit und Notification (der Prompt-Hook braucht
-sie für den Stopp auf dem Mac), `SPRECHEN_GERAETE` und `SPRECHEN_LEERLAUF` zwischen Stop und
-Notification. Weichen sie ab, ist das ein Fehler. Weichen Stimme, Tempo oder Lautstärke zwischen
-Stop und Notification ab, ist das nur ein Hinweis.
+`SPRECHEN_ENTFERNT_REPO` zwischen Stop, UserPromptSubmit und den Ansagen beim Warten (Notification,
+PreToolUse, PermissionRequest; der Prompt-Hook braucht sie für den Stopp auf dem Mac),
+`SPRECHEN_GERAETE` und `SPRECHEN_LEERLAUF` zwischen Stop und den Ansagen. Weichen sie ab, ist das
+ein Fehler. Weichen Stimme, Tempo oder Lautstärke zwischen Stop und den Ansagen ab, ist das nur ein
+Hinweis. Ist die Ansage beim Warten nur zum Teil eingetragen, etwa nur Notification, meldet
+`pruefen` das als Hinweis; `eintragen --ansage-warten` ergänzt die fehlenden Hooks.
 
 Fehlt etwas, steht `FEHLER:` in der Zeile, und der Befehl endet mit Exit 1; `Hinweis:` ändert den
 Exit-Code nicht. `pruefen --json` gibt dasselbe als eine JSON-Zeile aus, mit `zeilen` (Bereich,
@@ -668,7 +711,8 @@ mit dem der Stop-Hook danach läuft (Datei, darüber `env`, darüber das Präfix
 
 | Fehlerbild | Ursache | Lösung |
 |---|---|---|
-| Keine Ansage, wenn Claude auf eine Freigabe wartet | Notification-Hook fehlt, die Sitzung ist nicht im Gesprächsmodus, oder die Freigabe kam vor Ablauf von rund sechs Sekunden | `pruefen`; den Grund nennt die Zeile `Hinweis … ohne Ton` auf stderr des Hooks. Im Fernbetrieb braucht der Hook dieselben Variablen wie der Stop-Hook |
+| Keine Ansage, wenn Claude fragt oder auf eine Freigabe wartet | Hooks PreToolUse und PermissionRequest fehlen und die Freigabe kam vor Ablauf von rund sechs Sekunden, oder die Sitzung ist nicht im Gesprächsmodus | `pruefen`; den Grund nennen die Zeilen `Ansage … ohne Ton` und `Hinweis … ohne Ton` auf stderr der Hooks. Im Fernbetrieb brauchen sie dieselben Variablen wie der Stop-Hook |
+| Rückfrage nur als „Claude hat eine Frage an dich.“ | PreToolUse-Hook fehlt, die Ansage wäre länger als 400 Zeichen, oder der Text sah nach Zugangsdaten aus (dann eine Zeile in `wiedergabe.log`) | `pruefen`, `eintragen --ansage-warten` |
 | Ein Bot oder ein zeitgesteuerter Lauf spricht, oder seine Antworten enden mit `<!-- sprechen: … -->` | Der Dienst lädt die Einstellungen des Nutzers, und der SessionStart-Hook schaltet den Modus ein | `SPRECHEN_AUS=1` in der Umgebung des Dienstes, etwa `Environment=` in seiner systemd-Unit; danach den Dienst neu starten |
 | Kein Ton, `./sprechen.sh --status` meldet `"zustand": "aus"` | Hooks fehlen oder greifen nicht | Hook-Einträge prüfen; Protokoll `~/Library/Logs/stimmwerk/sprechdienst.log` |
 | `Modell nicht ladbar: … No Metal device available` | Der Dienst wurde aus einer Sandbox gestartet | `./sprechen.sh --beenden` im Terminal; den nächsten Start übernimmt der Hook |

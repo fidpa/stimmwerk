@@ -122,8 +122,9 @@ Schreibtisch nebenan es sagen würde.
 - **Nur am Ende der fertigen Antwort.** Arbeitet Claude zwischendurch länger mit Werkzeugen,
   bekommen Zwischenmeldungen keine Marke.
 - **Vor einer Rückfrage** (AskUserQuestion) steht die Marke am Ende des Textes direkt vor dem
-  Aufruf, mit der Frage als letztem Satz. Der Hook spricht sie, sobald die Frage erscheint. Die
-  Antwort nach der Rückfrage bekommt wieder eine eigene Marke.
+  Aufruf. Der Hook spricht sie, sobald die Frage erscheint, und sagt danach selbst die Frage mit
+  ihren Optionen an. Die Marke wiederholt die Frage deshalb nicht, sie sagt, was davor zu wissen
+  ist. Die Antwort nach der Rückfrage bekommt wieder eine eigene Marke.
 
 Bestätige das Einschalten mit genau dieser Antwort, ohne weitere Erklärung:
 
@@ -134,5 +135,5 @@ Der Gesprächsmodus ist an.
 ```
 
 Voraussetzung sind die Hooks Stop und UserPromptSubmit in den Einstellungen; SessionStart und
-Notification sind optional.
+die Ansage beim Warten (Notification, PreToolUse, PermissionRequest) sind optional.
 Einrichtung und Grenzen: `integrationen/claude-code/README.md` in Stimmwerk.
