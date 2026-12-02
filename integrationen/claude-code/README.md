@@ -10,7 +10,7 @@ zu Ende sprechen; „Psst“ als einzige Eingabe bricht sie ab.
 | Teil | Datei | Aufgabe |
 |---|---|---|
 | Sprechdienst | `sprechen.sh`, `werkzeuge/sprechdienst.py` | hält das Modell geladen, spricht Satz für Satz, Stopp je Sitzung |
-| Hook-Skript | `claude_sprechen.py` | Stop: Sprechmarke aus der Antwort an `sprechen.sh`, auf Wunsch über ssh und an das zuletzt benutzte Gerät; UserPromptSubmit: `--stopp` bei einem Stoppwort; SessionStart (optional): Modus von Anfang an; PreToolUse, PermissionRequest und Notification (optional): Ansage, wenn Claude fragt oder auf eine Freigabe wartet; Stop und die Ansagen schreiben jede Sprechmarke in den Verlauf; `pruefen`: Einrichtung prüfen |
+| Hook-Skript | `claude_sprechen.py` | Stop: Sprechmarke aus der Antwort an `sprechen.sh`, auf Wunsch über ssh und an das zuletzt benutzte Gerät; UserPromptSubmit: `--stopp` bei einem Stoppwort; StopFailure: Ansage, wenn ein Fehler der API den Zug abbricht; SessionStart (optional): Modus von Anfang an; PreToolUse, PermissionRequest und Notification (optional): Ansage, wenn Claude fragt oder auf eine Freigabe wartet; Stop und die Ansagen schreiben jede Sprechmarke in den Verlauf; `pruefen`: Einrichtung prüfen |
 | Command | `sprechen.md` | `/sprechen` schaltet den Modus ein, `/sprechen datei` auf Audiodateien in der Antwort um, `/sprechen aus` wieder aus |
 
 Im Gesprächsmodus schreibt Claude ans Ende jeder Antwort einen HTML-Kommentar
@@ -81,11 +81,45 @@ Von Hand geht es so, in `~/.claude/settings.json` unter `hooks`; bestehende Eint
   "Stop": [{"hooks": [{"type": "command", "async": true,
     "command": "<REPO>/.venv/bin/python <REPO>/integrationen/claude-code/claude_sprechen.py stop"}]}],
   "UserPromptSubmit": [{"hooks": [{"type": "command", "timeout": 10,
-    "command": "<REPO>/.venv/bin/python <REPO>/integrationen/claude-code/claude_sprechen.py prompt"}]}]
+    "command": "<REPO>/.venv/bin/python <REPO>/integrationen/claude-code/claude_sprechen.py prompt"}]}],
+  "StopFailure": [{"hooks": [{"type": "command", "async": true,
+    "command": "<REPO>/.venv/bin/python <REPO>/integrationen/claude-code/claude_sprechen.py abbruch"}]}]
 }
 ```
 
 `async` beim Stop-Hook hält Claude Code nicht auf, während der Auftrag abgegeben wird.
+StopFailure ist nicht nötig, `eintragen` trägt ihn aber immer ein (siehe „Abbruch durch Fehler“);
+steht vor dem Stop-Hook ein Präfix wie `SPRECHEN_ENTFERNT=…`, bekommt StopFailure dasselbe.
+
+**Abbruch durch Fehler.** Endet ein Zug mit einem Fehler der API, etwa am Nutzungslimit, läuft
+statt Stop der Hook StopFailure, und ohne ihn bliebe es still. `abbruch` sagt dann einen festen
+Satz nach dem Feld `error` und nennt, was zu tun ist:
+
+| `error` | Gesprochen |
+|---|---|
+| `rate_limit` mit Uhrzeit (Abo-Limit) | „Das Fünf-Stunden-Limit ist erreicht. Es geht um dreiundzwanzig Uhr vierzig weiter.“, ebenso beim Wochenlimit |
+| `rate_limit` sonst | „Claude ist am Nutzungslimit stehen geblieben. Wann es weitergeht, steht im Fenster.“ |
+| `server_error` (auch Überlast und abgerissene Verbindung) | „Claude ist wegen eines Fehlers der API stehen geblieben. Schreib weiter, dann versucht Claude es neu.“ |
+| `max_output_tokens` | „Claudes Antwort wurde zu lang und ist abgebrochen. Schreib weiter, dann setzt Claude fort.“ |
+| Anmeldung, Konto, Abrechnung | „Claude ist stehen geblieben, es gibt ein Problem mit Anmeldung oder Konto. Einzelheiten stehen im Fenster.“ |
+| alle anderen | „Claude ist mit einem Fehler stehen geblieben. Einzelheiten stehen im Fenster.“ |
+
+Den Fehlertext selbst spricht der Hook nie, er liest daraus nur die Uhrzeit des Limits aus dem
+englischen Wortlaut („You've hit your 5-hour limit · resets 11:40pm“); passt er nicht, kommt der
+allgemeine Satz. Stand vor dem Fehler schon eine Marke im Zug, die noch nicht klang, kommt sie
+zuerst. StopFailure kommt oft mehrfach: für interne Hilfsabfragen von Claude Code mit derselben
+Sitzung ([Issue 91419](https://github.com/anthropics/claude-code/issues/91419)), und ein Limit
+trifft alle Sitzungen binnen Minuten. Ein Limit und ein Fehler des Kontos klingen deshalb einmal
+in zehn Minuten für alle Sitzungen, die übrigen einmal je Sitzung; eine neue Eingabe gibt die
+Sitzung wieder frei. Jeder Abbruch schreibt eine Zeile `Abbruch durch Fehler …` in
+`wiedergabe.log`, mit „angesagt“ oder dem Grund, warum es still blieb. Den Satz spricht er nur im
+Gesprächsmodus `an`.
+
+Gemessen am 02.12.2026 mit Claude Code 2.1.334 gegen einen nachgebauten Server der API: Im Modus
+des Agent SDK (T3 Code und andere Oberflächen) kommt StopFailure statt Stop, Notification kommt
+nicht; 429 ergibt `rate_limit`, 529 `server_error`, 400 `unknown`. Mit `claude -p` beendet Claude
+Code den Hook, bevor Python startet ([Issue 101420](https://github.com/anthropics/claude-code/issues/101420)),
+dort bleibt ein Abbruch still. StopFailure gibt es seit Claude Code 2.1.78.
 
 **Optional: immer an.** Ein dritter Hook lässt jede Sitzung im Gesprächsmodus beginnen, ohne
 `/sprechen`; `/sprechen aus` schaltet ihn für die Sitzung ab:
@@ -195,7 +229,8 @@ bleiben sie still. Grenze des Rückwegs: Das Format des Transkripts ist nicht do
 Vor einer Rückfrage steht die Antwort samt Marke oft schon im Text, der Zug endet aber erst nach
 der Antwort des Nutzers. Bis v0.16.2 klang deshalb nur der feste Satz, und die Marke davor ging
 verloren. Seit v0.16.3 sucht der Hook im Ende des Transkripts die letzte Marke seit der letzten
-Eingabe und spricht sie vor seinem Satz; das tun `frage`, `freigabe` und `notification`. Was sie
+Eingabe und spricht sie vor seinem Satz; das tun `frage`, `freigabe`, `notification` und
+`abbruch`. Was sie
 gesprochen haben, halten sie je Sitzung fest (Ordner `gesprochen` neben `modus`): Ein zweiter
 Hinweis im selben Zug wiederholt die Marke nicht, und der Stop-Hook schweigt, wenn nach der
 Rückfrage kein neuer Text mit Marke kam. Eine neue Eingabe löscht den Vermerk (Prompt-Hook), eine
@@ -235,10 +270,19 @@ Der Modus gilt je Sitzung.
 von voicemill arbeitet, liest sie dort in Doku, Command und Tests, und Claude übernimmt sie dann
 oft. Gesprochen wird weiter mit den Stimmen von Stimmwerk.
 
+**Was als Marke zählt:** die letzte Marke außerhalb eines Codeblocks, die eine Zeile beginnt oder
+die Antwort beendet. Eine Marke in Backticks, in einem Zitat, mitten im Text oder in einem
+Codeblock ist ein Beispiel und klingt nicht, etwa wenn Claude an diesem Repo arbeitet und die
+Marke erklärt. Gemessen am 02.12.2026 an rund 1 000 Antworten mit Marke aus einem Monat: Keine
+echte Marke stand anders, und vier Beispiele, die vorher geklungen hätten, bleiben still. Ein
+offener Codeblock reicht bis zum Ende der Antwort, eine Marke dahinter zählt dann nicht.
+
 **Antwort ohne Sprechmarke:** Vergisst Claude im Gesprächsmodus die Marke, etwa nach einer langen
 Kette von Werkzeugaufrufen, sagt der Stop-Hook „Fertig, die Antwort steht im Text.“ und schreibt
 eine Zeile `Antwort ohne Sprechmarke` in `wiedergabe.log` (im Zustandsordner wie die Modus-Datei).
-Die Zeilen zeigen, wie oft das vorkommt. Im Modus `aus` und `datei` und in Sitzungen, für die
+Die Zeilen zeigen, wie oft das vorkommt. Steht die Marke nur als Beispiel da, heißt die Zeile
+`Sprechmarke nur als Beispiel (Codeblock oder Erwähnung)`, bei einer leeren Marke
+`Leere Sprechmarke`. Im Modus `aus` und `datei` und in Sitzungen, für die
 weder Datei noch Transkript den Gesprächsmodus belegen, bleibt es still. Still bleibt es auch,
 wenn Claude nur pausiert: Meldet der Stop-Hook laufende Hintergrundaufgaben oder einen geplanten
 Weckruf (`background_tasks`, `session_crons`), ist die Antwort eine Zwischenmeldung, und die
@@ -250,6 +294,23 @@ Antwort, die gerade klingt, auch aus einer anderen Sitzung: Man tippt „Psst“
 Fokus, gesprochen hat vielleicht ein anderes. Wartende Antworten anderer Sitzungen bleiben.
 Wechselt die sprechende Sitzung, beginnt die Antwort mit dem Namen des Projektordners, etwa
 „Aus Notizen.“ für einen Ordner `notizen`.
+
+**Rückfragen und Freigaben zuerst:** `frage`, `freigabe` und `notification` mit festem Satz geben
+den Auftrag mit `--vorrang` an den Dienst (`sprechen.sh`, oben). Er kommt vor die wartenden
+Antworten anderer Sitzungen, die wartenden Antworten der eigenen Sitzung nimmt er mit nach vorn.
+Spricht der Dienst gerade eine Antwort einer anderen Sitzung, hält sie nach dem Satz an, der
+gerade klingt; der Rest folgt nach der Ansage, wieder mit „Aus <Projekt>.“. Was schon gerechnet,
+aber noch nicht zu hören war, rechnet der Dienst nicht neu. Zum Auftrag mit Vorrang gehört auch
+die offene Marke der Sitzung, die vor dem festen Satz klingt; eine Marke allein, etwa wenn
+`notification` nach einer Ansage nur noch sie spricht, hat keinen Vorrang, ebenso `abbruch` und
+der Stop-Hook. Gemessen am 02.12.2026 mit zwei Testquellen: Auf dem Mac mini (M4 Pro) klang die
+Rückfrage 4,4 bis 4,6 Sekunden nach ihrem Eingang, auch als die lange Antwort schon ganz
+gerechnet war, und auf einem MacBook Pro M1 nach 11 Sekunden statt nach rund 60. Grenzen: Der
+Vorrang gilt nur, wo der Dienst selbst spielt (ohne Gerätewahl, oder die Gerätewahl wählt `hier`).
+Im Fernbetrieb, auf einem anderen Gerät der Gerätewahl und unter Windows ordnen die Sperren am
+Player die Reihenfolge, dort bleibt es bei nacheinander. „Nochmal“ spielt nach einer angehaltenen
+Antwort nur deren letzten Teil; die ganze steht im Verlauf (`nochmal --kennung`). Ein Stoppwort
+in der Sitzung der angehaltenen Antwort trifft ihren Rest, nicht die Ansage, die gerade klingt.
 
 **Stummschalter für alle Sitzungen:** `/sprechen stumm` in irgendeiner Sitzung legt die Datei
 `~/.cache/stimmwerk/stumm` an, und zwar auf diesem Gerät, auf jedem Gerät aus
@@ -273,6 +334,45 @@ Tastenkürzel:
 Oberfläche, die Eingaben während einer laufenden Antwort weiterreicht. Das Wort soll dann bei
 Claude ankommen und nicht vom Hook abgefangen werden. Bis v0.6.1 brach jede neue Eingabe die
 Ausgabe ab; `SPRECHEN_UNTERBRECHEN=1` stellt das wieder her.
+
+## In Codex
+
+Die Hooks laufen auch in der Codex CLI von OpenAI. Deren Hooks kennen dieselben Ereignisse und
+Felder wie Claude Code. Geprüft am 30.11. und 02.12.2026 mit Codex 0.172.0 und 0.173.0 auf dem
+Mac: Codex übernahm die Regeln aus dem SessionStart-Hook und schrieb die Sprechmarke, der
+Stop-Hook sprach sie, „Psst“ brach die Ausgabe ab, und `$sprechen aus` schaltete ab. In Codex
+gilt Folgendes anders:
+
+- **`$sprechen` statt `/sprechen`.** Codex nimmt jede Eingabe mit `/` am Anfang als eigenen
+  Befehl und lehnt `/sprechen` ab, bevor ein Hook sie sieht. `$sprechen` mit denselben Argumenten
+  (`aus`, `datei`, `stumm`, `laut`) reicht Codex unverändert weiter. Das Hook-Skript erkennt beide
+  Formen, wenn sie die ganze Eingabe sind.
+- **Der SessionStart-Hook ist Pflicht.** Den Command `sprechen.md` kennt Codex nicht, die Regeln
+  für die Marke kommen nur über den SessionStart-Hook. `$sprechen` schaltet deshalb nur in einer
+  Sitzung wieder ein, die sie schon kennt.
+- **Einrichtung von Hand.** `eintragen` und `pruefen` kennen nur `settings.json` von Claude Code.
+  Codex liest Hooks aus `~/.codex/hooks.json` oder unter `[hooks]` aus `config.toml` und führt
+  sie erst aus, wenn du sie in `/hooks` geprüft und freigegeben hast.
+- **Keine Ansage beim Warten.** Notification gibt es in Codex nicht. `frage` und `freigabe` sind
+  dort nicht geprüft.
+- **Hooks in `~/.codex` gelten auch für `codex exec`.** Ein Skript, das Codex ohne Oberfläche
+  aufruft, bekäme dann die Regeln und spräche seine Antworten. Solche Aufrufe setzen
+  `SPRECHEN_AUS=1`; Codex reicht seine Umgebung an die Hooks weiter.
+
+Ohne Eintrag in `~/.codex` lassen sich die Hooks einer einzelnen Sitzung mitgeben. So lief der
+Test, mit dem Pfad deines Klons statt `<klon>`:
+
+```bash
+K=<klon>; PY="$K/.venv/bin/python"; SK="$K/integrationen/claude-code/claude_sprechen.py"
+h() { printf '{type="command", command="%s %s %s", timeout=30}' "$PY" "$SK" "$1"; }
+codex --dangerously-bypass-hook-trust \
+  -c "hooks.SessionStart=[{matcher=\"startup|resume\", hooks=[$(h start)]}]" \
+  -c "hooks.UserPromptSubmit=[{hooks=[$(h prompt)]}]" \
+  -c "hooks.Stop=[{hooks=[$(h stop)]}]"
+```
+
+`--dangerously-bypass-hook-trust` überspringt die Freigabe in `/hooks` für diesen einen Aufruf.
+Ungeprüft ist, ob Codex Hooks aus `-c` ohne die Option zur Freigabe vorlegt.
 
 ## Einstellungen
 
@@ -409,7 +509,8 @@ Einrichtung dauert dort über eine Minute, weil MLX seine Kernel einmal überset
 **So verhält es sich:** Der Stop-Hook übergibt die Wiedergabe einem Hintergrundprozess und
 kehrt sofort zurück. Mehrere Sitzungen dieses Geräts sprechen nacheinander, eine Sperre unter
 `$XDG_RUNTIME_DIR/stimmwerk/` (sonst `~/.cache/stimmwerk/`) hält sie in der
-Reihe. Ein Stoppwort beendet die Wiedergabe der eigenen Sitzung hier sofort und stoppt den
+Reihe. Rückfragen und Freigaben bekommen hier keinen Vorrang (siehe „Rückfragen und Freigaben
+zuerst“). Ein Stoppwort beendet die Wiedergabe der eigenen Sitzung hier sofort und stoppt den
 Auftrag auf dem Mac. Läuft für die Sitzung nichts, stoppt es die Wiedergabe, die hier gerade
 klingt, was der Dienst auf dem Mac selbst abspielt, und, mit Gerätewahl, den Player auf jedem Gerät
 (unten); dafür baut es Verbindungen auf, parallel und je höchstens acht Sekunden. Eine andere
@@ -686,12 +787,14 @@ unter `env`, darüber die vor dem Befehl des Stop-Hooks. Je Zeile meldet er:
 | `Gerät` | je Gerät aus `SPRECHEN_GERAETE`: Leerlaufzeit und Player, oder dass ssh nicht antwortet. Ein schlafendes Gerät ist nur ein Hinweis, solange ein anderes antwortet |
 
 Verglichen wird je Variable zwischen den Hooks, die sie nutzen: `SPRECHEN_ENTFERNT` und
-`SPRECHEN_ENTFERNT_REPO` zwischen Stop, UserPromptSubmit und den Ansagen beim Warten (Notification,
-PreToolUse, PermissionRequest; der Prompt-Hook braucht sie für den Stopp auf dem Mac),
-`SPRECHEN_GERAETE` und `SPRECHEN_LEERLAUF` zwischen Stop und den Ansagen. Weichen sie ab, ist das
-ein Fehler. Weichen Stimme, Tempo oder Lautstärke zwischen Stop und den Ansagen ab, ist das nur ein
-Hinweis. Ist die Ansage beim Warten nur zum Teil eingetragen, etwa nur Notification, meldet
-`pruefen` das als Hinweis; `eintragen --ansage-warten` ergänzt die fehlenden Hooks.
+`SPRECHEN_ENTFERNT_REPO` zwischen Stop, StopFailure, UserPromptSubmit und den Ansagen beim Warten
+(Notification, PreToolUse, PermissionRequest; der Prompt-Hook braucht sie für den Stopp auf dem
+Mac), `SPRECHEN_GERAETE` und `SPRECHEN_LEERLAUF` zwischen Stop, StopFailure und den Ansagen. Weichen
+sie ab, ist das ein Fehler. Weichen Stimme, Tempo oder Lautstärke zwischen Stop, StopFailure und den
+Ansagen ab, ist das nur ein Hinweis. Ist die Ansage beim Warten nur zum Teil eingetragen, etwa nur
+Notification, meldet `pruefen` das als Hinweis; `eintragen --ansage-warten` ergänzt die fehlenden
+Hooks. Fehlt neben Stop der Hook StopFailure, etwa bei einer älteren Einrichtung, ist das
+ebenfalls ein Hinweis; `eintragen` ergänzt ihn.
 
 Fehlt etwas, steht `FEHLER:` in der Zeile, und der Befehl endet mit Exit 1; `Hinweis:` ändert den
 Exit-Code nicht. `pruefen --json` gibt dasselbe als eine JSON-Zeile aus, mit `zeilen` (Bereich,
@@ -713,6 +816,8 @@ mit dem der Stop-Hook danach läuft (Datei, darüber `env`, darüber das Präfix
 |---|---|---|
 | Keine Ansage, wenn Claude fragt oder auf eine Freigabe wartet | Hooks PreToolUse und PermissionRequest fehlen und die Freigabe kam vor Ablauf von rund sechs Sekunden, oder die Sitzung ist nicht im Gesprächsmodus | `pruefen`; den Grund nennen die Zeilen `Ansage … ohne Ton` und `Hinweis … ohne Ton` auf stderr der Hooks. Im Fernbetrieb brauchen sie dieselben Variablen wie der Stop-Hook |
 | Rückfrage nur als „Claude hat eine Frage an dich.“ | PreToolUse-Hook fehlt, die Ansage wäre länger als 400 Zeichen, oder der Text sah nach Zugangsdaten aus (dann eine Zeile in `wiedergabe.log`) | `pruefen`, `eintragen --ansage-warten` |
+| Kein Ton, wenn Claude am Nutzungslimit oder an einem Fehler der API stehen bleibt | StopFailure-Hook fehlt (ältere Einrichtung), derselbe Abbruch klang in den zehn Minuten davor schon, oder Claude läuft mit `claude -p` | `pruefen` (Hinweis), `eintragen`; die Zeilen `Abbruch durch Fehler …` in `wiedergabe.log` nennen den Grund |
+| „Fertig, die Antwort steht im Text.“, obwohl eine Marke dasteht | Die Marke steht in Backticks, in einem Codeblock, in einem Zitat oder mitten im Text und gilt als Beispiel; oder ein Codeblock davor ist nicht geschlossen | Zeile `Sprechmarke nur als Beispiel` in `wiedergabe.log`; die Marke gehört allein auf die letzte Zeile |
 | Ein Bot oder ein zeitgesteuerter Lauf spricht, oder seine Antworten enden mit `<!-- sprechen: … -->` | Der Dienst lädt die Einstellungen des Nutzers, und der SessionStart-Hook schaltet den Modus ein | `SPRECHEN_AUS=1` in der Umgebung des Dienstes, etwa `Environment=` in seiner systemd-Unit; danach den Dienst neu starten |
 | Kein Ton, `./sprechen.sh --status` meldet `"zustand": "aus"` | Hooks fehlen oder greifen nicht | Hook-Einträge prüfen; Protokoll `~/Library/Logs/stimmwerk/sprechdienst.log` |
 | `Modell nicht ladbar: … No Metal device available` | Der Dienst wurde aus einer Sandbox gestartet | `./sprechen.sh --beenden` im Terminal; den nächsten Start übernimmt der Hook |

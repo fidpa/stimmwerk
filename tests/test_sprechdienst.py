@@ -756,6 +756,365 @@ class SprecherUebersteht(unittest.TestCase):
         self.assertIn("kein Ausgabegerät", auftraege[0].ergebnis["fehler"])
 
 
+class PufferPlayer:
+    """Wie der AudioPlayer von mlx-audio 0.6.1, soweit _anhalten und _ablaufen ihn nutzen:
+    Puffer als deque unter einer Sperre, drain_event, stream. Abgespielt wird nur, was der Test
+    abspielt: anspielen schneidet den vordersten Satz an wie der callback, zu_ende leert den
+    Puffer wie das Ende des Streams."""
+
+    def __init__(self, startet_sofort: bool = False):
+        import collections
+        self.audio_buffer = collections.deque()
+        self.buffer_lock = threading.Lock()
+        self.drain_event = threading.Event()
+        self.drain_event.set()
+        self.stream = None
+        self.playing = False
+        self.startet_sofort = startet_sofort  # langsames Gerät: spielt, sobald etwas da ist
+
+    def queue_audio(self, audio):
+        with self.buffer_lock:
+            self.audio_buffer.append(audio)
+        if self.startet_sofort and not self.playing:
+            self.start_stream()
+            self.anspielen()
+
+    def anspielen(self, n: int = 10):
+        with self.buffer_lock:
+            self.audio_buffer[0] = self.audio_buffer[0][n:]
+
+    def zu_ende(self):
+        with self.buffer_lock:
+            self.audio_buffer.clear()
+        self.playing = False
+        self.drain_event.set()
+
+    def buffered_samples(self):
+        with self.buffer_lock:
+            return sum(map(len, self.audio_buffer))
+
+    def start_stream(self):
+        self.stream = object()
+        self.playing = True
+        self.drain_event.clear()
+
+    def stop_stream(self, *, abort=False):
+        self.stream = None
+        self.playing = False
+        self.drain_event.set()
+
+    def wait_for_drain(self):
+        self.drain_event.wait()
+
+    def flush(self):
+        with self.buffer_lock:
+            self.audio_buffer.clear()
+        self.stop_stream()
+
+
+def _warten_bis(bedingung, frist: float = 5.0) -> bool:
+    ende = time.monotonic() + frist
+    while time.monotonic() < ende:
+        if bedingung():
+            return True
+        time.sleep(0.02)
+    return False
+
+
+@unittest.skipUnless(ABHAENGIG, "numpy und soundfile fehlen")
+class Vorrang(unittest.TestCase):
+    """Rückfragen und Freigaben (vorrang) vor wartenden Antworten anderer Sitzungen; eine
+    Antwort, die der Dienst gerade selbst spielt, hält nach dem laufenden Satz an, und ihr Rest
+    folgt als Fortsetzung. Der Dienst rechnet schneller, als er spricht (M4 Pro 0,43 der
+    Spieldauer): Was schon im Puffer liegt und nicht begonnen hat, geht in die Fortsetzung."""
+
+    S1 = "Satz eins ist lang genug für ein eigenes Stück im Plan."
+    S2 = "Satz zwei ist ebenfalls lang genug für ein eigenes Stück."
+    S3 = "Satz drei beendet die Antwort und ist auch lang genug."
+
+    def setUp(self):
+        import numpy as np
+        import sprechdienst
+        self.np = np
+        self.s = sprechdienst
+        self.dienst = sprechdienst.Dienst(Path(tempfile.gettempdir()) / "unbenutzt.sock", 60)
+        self.ordner = Path(tempfile.mkdtemp(prefix="vorrang"))
+        self.patches = [unittest.mock.patch.object(sprechdienst, "LETZTE_PCM",
+                                                   self.ordner / "letzte.pcm")]
+        for patch in self.patches:
+            patch.start()
+
+    def tearDown(self):
+        for patch in self.patches:
+            patch.stop()
+        shutil.rmtree(self.ordner, ignore_errors=True)
+
+    def _auftrag(self, quelle: str, text: str = "", **weitere):
+        return self.s.Auftrag(text=text or f"{self.S1}\n\n{self.S2} {self.S3}", stimme="erzaehler",
+                              tempo=1.0, mit_atem=True, runde=self.dienst.runde, quelle=quelle,
+                              **weitere)
+
+    def _reihe(self) -> list:
+        with self.dienst.auftraege.mutex:
+            return list(self.dienst.auftraege.queue)
+
+    # Warteschlange
+
+    def test_vorrang_zieht_die_wartenden_seiner_quelle_mit(self):
+        a1, b0 = self._auftrag("a"), self._auftrag("b")
+        bv = self._auftrag("b", "Claude fragt.", vorrang=True)
+        for x in (a1, b0, bv):
+            self.dienst.auftraege.put(x)
+        # Die Rückfrage nie vor der Antwort ihrer Sitzung, beide vor der fremden
+        self.assertEqual(self._reihe(), [b0, bv, a1])
+
+    def test_fortsetzung_vor_neueren_auftraegen_ihrer_quelle(self):
+        a = self._auftrag("a")
+        self.dienst.auftraege.put(a)
+        self.assertIs(self.dienst.auftraege.get_nowait(), a)
+        a2, bv = self._auftrag("a"), self._auftrag("b", "Claude fragt.", vorrang=True)
+        self.dienst.auftraege.put(a2)
+        self.dienst.auftraege.put(bv)
+        rest = self._auftrag("a", fortsetzung=True, plan=[(self.S2, False)], nummer=a.nummer)
+        self.dienst.auftraege.put(rest)
+        self.assertEqual(self._reihe(), [bv, rest, a2])
+
+    def test_vorrang_ohne_quelle_zieht_nichts_mit(self):
+        x, y = self._auftrag(""), self._auftrag("")
+        self.dienst.auftraege.put(x)
+        self.dienst.auftraege.put(y)
+        v = self._auftrag("", "Ansage.", vorrang=True)
+        self.dienst.auftraege.put(v)
+        self.assertEqual(self._reihe(), [v, x, y])
+
+    def test_stopp_je_quelle_trifft_eine_wartende_fortsetzung(self):
+        rest = self._auftrag("a", fortsetzung=True, plan=[(self.S2, False)])
+        self.dienst.auftraege.put(rest)
+        self.dienst._stoppen("a")
+        self.assertFalse(self.dienst._uebernehmen(self.dienst.auftraege.get_nowait()))
+        self.assertTrue(rest.fertig.is_set())
+
+    def test_verworfene_fortsetzung_meldet_abgebrochen_im_gemeinsamen_ergebnis(self):
+        a = self._auftrag("a")
+        a.ergebnis.clear()
+        a.ergebnis.update({"abgebrochen": False, "audio_s": 3.0, "angehalten": True})
+        rest = self._auftrag("a", fortsetzung=True, plan=[(self.S2, False)], fertig=a.fertig,
+                             ergebnis=a.ergebnis, eingang=a.eingang)
+        self.dienst._stoppen("a")
+        with self.assertLogs("sprechdienst", "INFO") as protokoll:
+            self.assertFalse(self.dienst._uebernehmen(rest))
+        self.assertTrue(a.ergebnis["abgebrochen"])
+        self.assertTrue(a.fertig.is_set())
+        self.assertIn("Fortsetzung verworfen", "\n".join(protokoll.output))
+
+    def test_protokoll_nimmt_vorrang_nur_als_wahrheitswert(self):
+        antwort = self.dienst._bearbeiten({"cmd": "sprich", "text": "Hallo.", "vorrang": "ja"})
+        self.assertFalse(antwort["ok"])
+        self.assertIn("vorrang", antwort["fehler"])
+
+    def test_ansage_vor_dem_ersten_satz_der_fortsetzung(self):
+        rest = self._auftrag("a", ansage="Aus A.", fortsetzung=True,
+                             plan=[(self.S2, False), (self.S3, True)])
+        self.assertEqual(self.s.plan_mit_ansage(rest, "b")[0], (f"Aus A. {self.S2}", False))
+        self.assertEqual(self.s.plan_mit_ansage(rest, "a"), rest.plan)
+        lang = "x" * self.s.qwen.MAX_CHARS
+        rest.plan = [(lang, True)]
+        self.assertEqual(self.s.plan_mit_ansage(rest, "b"), [("Aus A.", False), (lang, True)])
+
+    # Anhalten
+
+    def _ausgeben(self, auftrag, player, beim_rechnen=None):
+        """auftrag in einem Thread ausgeben; beim_rechnen läuft beim Rechnen des n-ten Satzes."""
+        self.dienst.player = player
+        # Wie im Dienst über die Warteschlange, die die Eingangsnummer vergibt
+        self.dienst.auftraege.put(auftrag)
+        self.assertIs(self.dienst.auftraege.get_nowait(), auftrag)
+        aufrufe = []
+
+        def rechnen(*_, **__):
+            aufrufe.append(1)
+            if beim_rechnen:
+                beim_rechnen(len(aufrufe))
+            return self.np.ones(2400, self.np.float32)
+
+        patch = unittest.mock.patch.object(self.s.qwen, "synthesize_chunk", side_effect=rechnen)
+        patch.start()
+        self.addCleanup(patch.stop)
+        faden = threading.Thread(target=self.dienst._ausgeben,
+                                 args=(None, auftrag, None, "", None), daemon=True)
+        faden.start()
+        return faden
+
+    def test_im_ablaufen_geht_der_nicht_begonnene_rest_zurueck(self):
+        # Schnelles Gerät: alles gerechnet, der Player spielt noch den ersten Satz
+        a, player = self._auftrag("a", ansage="Aus A."), PufferPlayer()
+        faden = self._ausgeben(a, player)
+        self.assertTrue(_warten_bis(lambda: player.stream is not None))
+        player.anspielen()
+        b = self._auftrag("b", "Claude fragt.", vorrang=True)
+        self.dienst.auftraege.put(b)
+        self.assertTrue(_warten_bis(lambda: a.angehalten))
+        self.assertEqual(len(player.audio_buffer), 1)  # der begonnene erste Satz bleibt
+        player.zu_ende()
+        faden.join(timeout=5)
+        b_, rest = self._reihe()
+        self.assertIs(b_, b)
+        self.assertEqual([e[:2] for e in rest.plan], [(self.S2, False), (self.S3, True)])
+        # Der zurückgenommene Ton geht mit, die Fortsetzung rechnet ihn nicht neu
+        self.assertTrue(all(len(e) == 3 for e in rest.plan))
+        self.assertTrue(rest.fortsetzung)
+        self.assertIs(rest.fertig, a.fertig)
+        self.assertIs(rest.ergebnis, a.ergebnis)
+        self.assertEqual(rest.nummer, a.nummer)
+        self.assertTrue(a.ergebnis["angehalten"])
+        self.assertFalse(a.ergebnis["abgebrochen"])
+        # Für „Nochmal“ nur, was der Lautsprecher bekam
+        self.assertEqual((self.ordner / "letzte.pcm").stat().st_size, a.ergebnis["audio_s"] *
+                         self.s.qwen.SAMPLE_RATE * 2)
+
+    def test_vor_dem_naechsten_satz_auf_langsamem_geraet(self):
+        # Langsames Gerät (M1, Arc A310): Der Player spielt, sobald etwas da ist, der Dienst
+        # rechnet noch; die Ansage kommt, während der erste Satz gerechnet wird
+        a, player = self._auftrag("a"), PufferPlayer(startet_sofort=True)
+        b = self._auftrag("b", "Claude fragt.", vorrang=True)
+        faden = self._ausgeben(a, player,
+                               lambda n: n == 1 and self.dienst.auftraege.put(b))
+        self.assertTrue(_warten_bis(lambda: a.angehalten))
+        player.zu_ende()
+        faden.join(timeout=5)
+        self.assertEqual(self._reihe()[1].plan, [(self.S2, False), (self.S3, True)])
+        self.assertEqual(self.dienst.auftraege.qsize(), 2)  # nur ein Anhalten je Teil
+
+    def test_fortsetzung_spielt_den_zurueckgenommenen_ton_ohne_neu_zu_rechnen(self):
+        ton = self.np.ones(4800, self.np.float32)
+        rest = self._auftrag("a", ansage="Aus A.", fortsetzung=True,
+                             plan=[(self.S2, False, ton), (self.S3, True)])
+        player = PufferPlayer()
+        rest.plan = self.s.plan_mit_ansage(rest, "b")
+        # Die Ansage kann nicht in einen fertigen Ton, sie wird ein eigenes Stück
+        self.assertEqual(rest.plan[0], ("Aus A.", False))
+        gerechnet = []
+        faden = self._ausgeben(rest, player, gerechnet.append)
+        self.assertTrue(_warten_bis(lambda: len(player.audio_buffer) == 3))
+        self.assertIs(player.audio_buffer[1], ton)
+        player.zu_ende()
+        faden.join(timeout=5)
+        self.assertEqual(len(gerechnet), 2)  # Ansage und dritter Satz, nicht der zweite
+
+    def _ohne_anhalten(self, a, b):
+        player = PufferPlayer(startet_sofort=True)
+        faden = self._ausgeben(a, player, lambda n: n == 1 and self.dienst.auftraege.put(b))
+        self.assertTrue(_warten_bis(lambda: len(player.audio_buffer) == 3))
+        time.sleep(0.3)  # eine Runde von _ablaufen
+        player.zu_ende()
+        faden.join(timeout=5)
+        self.assertFalse(a.angehalten)
+        self.assertEqual(self._reihe(), [b])
+
+    def test_kein_anhalten_fuer_vorrang_derselben_quelle(self):
+        self._ohne_anhalten(self._auftrag("a"), self._auftrag("a", "Frage.", vorrang=True))
+
+    def test_kein_anhalten_fuer_einen_gestoppten_vorrang(self):
+        b = self._auftrag("b", "Frage.", vorrang=True)
+        b.abbruch.set()
+        self._ohne_anhalten(self._auftrag("a"), b)
+
+    def test_kein_anhalten_einer_laufenden_ansage(self):
+        self._ohne_anhalten(self._auftrag("a", vorrang=True),
+                            self._auftrag("b", "Frage.", vorrang=True))
+
+    def test_sprecher_setzt_fertig_erst_nach_der_fortsetzung(self):
+        # Über _sprecher mit Attrappen statt MLX: A hält an, B spricht, dann der Rest von A mit
+        # Ansage, weil zuletzt B sprach; wer mit --warten auf A wartet, kehrt erst danach zurück
+        import types
+
+        def modul(name, **inhalt):
+            m = types.ModuleType(name)
+            m.__dict__.update(inhalt)
+            return m
+
+        stille = self.np.zeros(10, self.np.float32)
+        attrappen = {
+            "mlx_audio": modul("mlx_audio"), "mlx_audio.tts": modul("mlx_audio.tts"),
+            "mlx_audio.tts.audio_player": modul("mlx_audio.tts.audio_player",
+                                                AudioPlayer=lambda **_: PufferPlayer()),
+            "mlx_audio.tts.utils": modul("mlx_audio.tts.utils", load_model=lambda _: object()),
+            "mlx_audio.utils": modul("mlx_audio.utils", load_audio=lambda *_, **__: stille),
+            "atem": modul("atem", attenuate=None, load=lambda: None)}
+        a = self._auftrag("a", ansage="Aus A.")
+        b = self._auftrag("b", "Claude fragt.", ansage="Aus B.", vorrang=True)
+        gesprochen = []
+
+        def sprechen(_model, auftrag, *_):
+            gesprochen.append((auftrag.text if auftrag.plan is None else auftrag.plan,
+                               a.fertig.is_set()))
+            if auftrag is a:
+                self.dienst.auftraege.put(b)
+                rest = self._auftrag("a", ansage="Aus A.", fortsetzung=True,
+                                     plan=[(self.S3, True)], fertig=a.fertig,
+                                     ergebnis=a.ergebnis, nummer=a.nummer, eingang=a.eingang)
+                self.dienst.auftraege.put(rest)
+                a.angehalten = True
+            auftrag.ergebnis.update({"abgebrochen": False, "audio_s": 1.0})
+
+        self.dienst.auftraege.put(a)
+        with unittest.mock.patch.dict(sys.modules, attrappen), \
+                unittest.mock.patch.object(self.dienst, "_sprechen", sprechen):
+            faden = threading.Thread(target=self.dienst._sprecher, daemon=True)
+            faden.start()
+            self.assertTrue(a.fertig.wait(5))
+            self.dienst.ende.set()
+            faden.join(timeout=5)
+        self.assertEqual(gesprochen, [
+            (a.text, False), ("Aus B. Claude fragt.", False),
+            ([(f"Aus A. {self.S3}", True)], False)])
+
+
+@unittest.skipUnless(MLX_AUDIO, "mlx-audio fehlt (nur in der .venv auf dem Mac)")
+class VorrangMitEchtemPlayer(unittest.TestCase):
+    """_anhalten gegen den AudioPlayer von mlx-audio selbst: Der callback ersetzt einen
+    angespielten Satz durch einen Ausschnitt (neues Objekt) und entfernt einen ganz gespielten.
+    Bricht ein Update von mlx-audio diese Annahmen, schlägt der Test an."""
+
+    def _fall(self, gespielt: int) -> tuple:
+        import numpy as np
+        import sprechdienst
+        from mlx_audio.tts.audio_player import AudioPlayer
+
+        class OhneGeraet(AudioPlayer):
+            def start_stream(self):
+                self.playing = True
+
+            def stop_stream(self, *, abort=False):
+                self.playing = False
+
+        dienst = sprechdienst.Dienst(Path(tempfile.gettempdir()) / "unbenutzt.sock", 60)
+        player = dienst.player = OhneGeraet(sample_rate=sprechdienst.qwen.SAMPLE_RATE)
+        saetze = [("eins", False), ("zwei", False), ("drei", True)]
+        eingereiht = []
+        for satz, ende in saetze:
+            ton = np.ones(1000, np.float32)
+            player.queue_audio(ton)
+            eingereiht.append([ton, satz, ende, False])
+        player.callback(np.zeros((gespielt, 1), np.float32), gespielt, None, None)
+        a = sprechdienst.Auftrag(text="x", stimme="erzaehler", tempo=1.0, mit_atem=True,
+                                 runde=dienst.runde, quelle="a")
+        dienst.auftraege.put(sprechdienst.Auftrag(text="Frage.", stimme="erzaehler", tempo=1.0,
+                                                  mit_atem=True, runde=dienst.runde, quelle="b",
+                                                  vorrang=True))
+        self.assertTrue(dienst._anhalten(a, [], eingereiht))
+        with dienst.auftraege.mutex:
+            rest = list(dienst.auftraege.queue)[1]
+        return len(player.audio_buffer), [e[:2] for e in rest.plan]
+
+    def test_angespielter_satz_bleibt_ein_unberuehrter_geht_zurueck(self):
+        # Ein Test, nicht zwei: Ohne mlx-audio (CI) überspringt er sich, und lint.yml zählt das
+        with self.subTest("angespielt"):
+            self.assertEqual(self._fall(300), (1, [("zwei", False), ("drei", True)]))
+        with self.subTest("ganz gespielt, der nächste unberührt"):
+            self.assertEqual(self._fall(1000), (0, [("zwei", False), ("drei", True)]))
+
+
 @unittest.skipUnless(ABHAENGIG, "numpy und soundfile fehlen")
 class FremderVerlauf(unittest.TestCase):
     """Aufträge anderer Geräte (über ssh, mit Quelle) schreibt der Aufruf mit --liefern in den

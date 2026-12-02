@@ -61,14 +61,15 @@ jobs:
                       "$(grep -E '^soundfile==' requirements.txt)" \
                       "$(grep -E '^scipy==' requirements.txt)"
 
-      # Zwei Tests überspringen sich hier immer (einer braucht mlx-audio). Mehr heißt: Ein
-      # Test hat still eine Abhängigkeit verloren, und die CI prüft weniger, als sie zeigt.
+      # Drei Tests überspringen sich hier immer (zwei brauchen mlx-audio: der Player unter der
+      # Sperre und die Rücknahme aus seinem Puffer für den Vorrang). Mehr heißt: Ein Test hat
+      # still eine Abhängigkeit verloren, und die CI prüft weniger, als sie zeigt.
       - name: Run tests
         run: |
           python -m unittest discover -s tests -v 2>&1 | tee ausgabe.txt
           uebersprungen="$(grep -oE 'skipped=[0-9]+' ausgabe.txt | cut -d= -f2 || true)"
-          if [ "${uebersprungen:-0}" -gt 2 ]; then
-            echo "::error::${uebersprungen} Tests übersprungen, erwartet höchstens 2"
+          if [ "${uebersprungen:-0}" -gt 3 ]; then
+            echo "::error::${uebersprungen} Tests übersprungen, erwartet höchstens 3"
             exit 1
           fi
 

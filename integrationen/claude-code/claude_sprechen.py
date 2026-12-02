@@ -8,6 +8,9 @@ siehe sprechen.md daneben) als HTML-Kommentar ans Ende der Antwort:
 
     <!-- sprechen: Gesprochene Fassung der Antwort in ganzen Sätzen. -->
 
+Es zählt nur eine Marke außerhalb eines Codeblocks, die eine Zeile beginnt oder die Antwort
+beendet (marke_finden); eine Marke in Backticks oder mitten im Text ist ein Beispiel.
+
 Usage (als Hook, Eingabe ist das Hook-JSON auf stdin; Einrichtung: README.md daneben):
     .venv/bin/python integrationen/claude-code/claude_sprechen.py stop     Marke sprechen
     .venv/bin/python integrationen/claude-code/claude_sprechen.py prompt   Stoppwort erkennen
@@ -15,6 +18,7 @@ Usage (als Hook, Eingabe ist das Hook-JSON auf stdin; Einrichtung: README.md dan
     .venv/bin/python integrationen/claude-code/claude_sprechen.py notification  Ansage beim Warten
     .venv/bin/python integrationen/claude-code/claude_sprechen.py frage     Rückfrage ansagen
     .venv/bin/python integrationen/claude-code/claude_sprechen.py freigabe  Freigabe ansagen
+    .venv/bin/python integrationen/claude-code/claude_sprechen.py abbruch   Abbruch durch Fehler
     .venv/bin/python integrationen/claude-code/claude_sprechen.py pruefen [--json]  prüfen
     .venv/bin/python integrationen/claude-code/claude_sprechen.py eintragen [--immer-an]
         [--ansage-warten] [--umstellen] [--anwenden [PRUEFWERT]] [--json]   Hooks eintragen
@@ -42,7 +46,12 @@ steht in README.md daneben; hier nur das Nötigste zum Lesen des Codes:
 - frage (PreToolUse für AskUserQuestion und ExitPlanMode) und freigabe (PermissionRequest)
   sagen Rückfrage und Freigabe sofort an, mit Frage und Optionen oder Zweck und Beschreibung,
   nie mit Befehl oder Pfad. freigabe lässt Rückfrage und Plan aus, die bekommt es auch; danach
-  schweigt Notification bei permission_prompt (angesagt/, ANSAGE_FENSTER).
+  schweigt Notification bei permission_prompt (angesagt/, ANSAGE_FENSTER). Mit festem Satz
+  geht der Auftrag mit --vorrang an den eigenen Dienst (vertonen), nie über --liefern.
+- abbruch (StopFailure, kommt statt Stop bei einem Fehler der API) sagt einen festen Satz je
+  Feld error, beim Abo-Limit mit der Uhrzeit, ab der es weitergeht; den Fehlertext selbst nie.
+  Ein Limit oder Kontofehler klingt einmal für alle Sitzungen, ein anderer Fehler einmal je
+  Sitzung (abgebrochen/, ABBRUCH_FENSTER); eine neue Eingabe gibt die Sitzung wieder frei.
 - Text, der nach Zugangsdaten aussieht (geheimnis_verdacht), spricht kein Hook: Eine Marke fällt
   weg, eine Ansage wird zum festen Satz.
 - Stop- und Prompt-Hook geben die session_id als --quelle mit, ein Stopp trifft die eigene
@@ -179,8 +188,10 @@ WAS_SONST = "### Was sonst gilt"
 VORSPANN_DATEI = ("Der Gesprächsmodus dieser Sitzung steht auf Datei (/sprechen datei, vom "
                   "Hook von Stimmwerk festgehalten), ohne Bestätigung. /sprechen "
                   "schaltet auf Ton, /sprechen aus ab. Bis dahin gilt:\n\n")
-# Der Prompt-Hook bekommt die Eingabe so, wie sie getippt wurde (Hook-Doku, UserPromptSubmit)
-SPRECHEN_EINGABE = re.compile(r"\s*/sprechen(?:\s+(.*))?\Z", re.DOTALL)
+# Der Prompt-Hook bekommt die Eingabe so, wie sie getippt wurde (Hook-Doku, UserPromptSubmit).
+# $sprechen ist die Form für Codex: Dessen Oberfläche nimmt jede Eingabe mit / als eigenen
+# Befehl und lehnt /sprechen ab, $sprechen reicht sie unverändert weiter (Codex 0.172.0, 02.12.2026)
+SPRECHEN_EINGABE = re.compile(r"\s*[/$]sprechen(?:\s+(.*))?\Z", re.DOTALL)
 # /sprechen stumm und laut: Stummschalter für alle Sitzungen, der Prompt-Hook erledigt sie
 SCHALTER = ("stumm", "laut")
 # Sekunden; ältere Dateien unter modus/ und gesprochen/ räumt das nächste Schreiben dort weg
@@ -220,6 +231,37 @@ FREIGABE_ZWECK = {
 }
 FREIGABE_MCP = "für ein Werkzeug eines MCP-Servers"
 ANSAGE_FENSTER = 120  # Sekunden, in denen eine Ansage von frage oder freigabe gilt
+# Abbruch durch Fehler (abbruch, StopFailure statt Stop): ein fester Satz je Feld error, mit dem,
+# was zu tun ist. Gemessen am 02.12.2026 mit Claude Code 2.1.334 gegen einen nachgebauten
+# Server: StopFailure kommt im Modus des Agent SDK und mit -p, Stop und Notification nicht;
+# 429 ergibt rate_limit, 529 server_error, 400 unknown, error_details fehlte jedes Mal
+ABBRUCH_SAETZE = {
+    "rate_limit": "Claude ist am Nutzungslimit stehen geblieben. Wann es weitergeht, steht im "
+                  "Fenster.",
+    "server_error": "Claude ist wegen eines Fehlers der API stehen geblieben. Schreib weiter, "
+                    "dann versucht Claude es neu.",
+    "max_output_tokens": "Claudes Antwort wurde zu lang und ist abgebrochen. Schreib weiter, "
+                         "dann setzt Claude fort.",
+}
+ABBRUCH_KONTO = ("authentication_failed", "oauth_org_not_allowed", "account_on_hold",
+                 "billing_error", "cloud_credential_error")
+ABBRUCH_KONTO_SATZ = ("Claude ist stehen geblieben, es gibt ein Problem mit Anmeldung oder Konto. "
+                      "Einzelheiten stehen im Fenster.")
+ABBRUCH_SONST = "Claude ist mit einem Fehler stehen geblieben. Einzelheiten stehen im Fenster."
+# Abo-Limit, wie es in last_assistant_message und im Transkript steht (gelesen in Transkripten
+# vom November 2026): „You've hit your 5-hour limit · resets 11:40pm (Europe/Berlin)“. Mit Datum
+# („resets Nov 27 at 3am“) passt es nicht, dann gilt der Satz aus ABBRUCH_SAETZE
+LIMIT_TEXT = re.compile(r"hit your (5-hour|weekly) limit\s*\W\s*resets (\d{1,2})(?::(\d{2}))?"
+                        r"\s*([ap]m)\b", re.IGNORECASE)
+LIMIT_NAME = {"5-hour": "Das Fünf-Stunden-Limit", "weekly": "Das Wochenlimit"}
+ZAHLWOERTER = ("null", "eins", "zwei", "drei", "vier", "fünf", "sechs", "sieben", "acht", "neun",
+               "zehn", "elf", "zwölf", "dreizehn", "vierzehn", "fünfzehn", "sechzehn", "siebzehn",
+               "achtzehn", "neunzehn")
+ZEHNER = {2: "zwanzig", 3: "dreißig", 4: "vierzig", 5: "fünfzig"}
+# StopFailure kommt mehrfach: für interne Hilfsabfragen mit der session_id der Sitzung
+# (Issue anthropics/claude-code#91419), und ein Limit trifft alle Sitzungen binnen Minuten. Je
+# Schlüssel eine Ansage in diesem Fenster; Limit und Kontofehler gelten für das ganze Konto
+ABBRUCH_FENSTER = 600  # Sekunden
 # Sekunden, die frage und freigabe warten, bis der Werkzeugaufruf im Transkript steht: Am
 # 02.12.2026 stand die Marke davor beim Aufruf von PreToolUse noch nicht auf der Platte
 TRANSKRIPT_WARTEN = 3.0
@@ -257,7 +299,15 @@ LOG_FORMAT = "%(asctime)s claude_sprechen: %(message)s"
 LOG_ZEIT = "%Y-%m-%d %H:%M:%S"
 # "speak" ist die Marke von voicemill, dem englischen Port. Wer mit diesen Hooks an dessen Code
 # arbeitet, liest sie dort ueberall, und Claude uebernimmt sie dann oft (29.11.2026: 20 von 52).
-MARKE = re.compile(r"<!--\s*(?:sprechen|speak)\s*:(.*?)-->", re.DOTALL | re.IGNORECASE)
+# Kein "<!--" im Inhalt: Eine erwähnte Marke ohne Schluss verschluckte sonst den Text bis zum
+# Schluss der echten. Welche Marke zählt, entscheidet marke_finden
+MARKE = re.compile(r"<!--\s*(?:sprechen|speak)\s*:((?:(?!<!--).)*?)-->",
+                   re.DOTALL | re.IGNORECASE)
+# Zaun eines Codeblocks wie in CommonMark (``` oder ~~~), nur beliebig eingerückt, damit auch
+# ein Block in einer Liste zählt; bei Backticks ohne Backtick in der Info-Zeile
+ZAUN = re.compile(r"[ \t]*(`{3,}|~{3,})(.*)", re.DOTALL)
+# So viele Leerzeichen dürfen vor einer Marke am Zeilenanfang stehen; mehr ist in Markdown Code
+MARKE_EINZUG = 3
 STIMME = "kollege"
 TEMPO = "1.1"
 # Wie sprechdienst.py; ein Test hält beide gleich. Außerhalb lehnt der Dienst jeden Auftrag ab
@@ -524,8 +574,12 @@ FERN_PLAYER_NAME = (FERN_PATH + re.sub(r"exec (\S+)[^;]*;", r"printf %s \1;", SP
                     "else echo ' ohne Sperre (kein python3)'; fi")
 # Einträge in settings.json und der Unterbefehl, den jedes Ereignis aufruft
 HOOKS = {"Stop": "stop", "UserPromptSubmit": "prompt", "SessionStart": "start",
-         "Notification": "notification", "PreToolUse": "frage", "PermissionRequest": "freigabe"}
+         "Notification": "notification", "PreToolUse": "frage", "PermissionRequest": "freigabe",
+         "StopFailure": "abbruch"}
 HOOKS_NOETIG = ("Stop", "UserPromptSubmit")
+# Trägt eintragen immer ein. StopFailure ist nicht nötig, schließt aber dieselbe Lücke wie der
+# Ersatzsatz am Ende eines Zugs: Ohne ihn bleibt ein Abbruch durch Fehler still
+HOOKS_GRUND = (*HOOKS_NOETIG, "StopFailure")
 # Die Ansage beim Warten (eintragen --ansage-warten): drei Hooks, die sich gegenseitig entdoppeln
 HOOKS_WARTEN = ("Notification", "PreToolUse", "PermissionRequest")
 # Was in der Einstellungsdatei je Gerät stehen darf (konfig_pfad); SPRECHEN_AUS nicht, es gilt
@@ -541,20 +595,56 @@ LEERLAUF_DIENST = "SPRECHDIENST_LEERLAUF"
 # Variablen, die zwischen den Hooks gleich sein müssen, die sie nutzen; True: sonst ein Fehler.
 # Der Prompt-Hook braucht den Fernbetrieb für den Stopp auf dem Mac, die Gerätewahl nicht
 VERGLEICH = (
-    (("SPRECHEN_ENTFERNT", "SPRECHEN_ENTFERNT_REPO"), ("Stop", "UserPromptSubmit", *HOOKS_WARTEN),
-     True),
-    (("SPRECHEN_GERAETE", "SPRECHEN_LEERLAUF"), ("Stop", *HOOKS_WARTEN), True),
+    (("SPRECHEN_ENTFERNT", "SPRECHEN_ENTFERNT_REPO"),
+     ("Stop", "StopFailure", "UserPromptSubmit", *HOOKS_WARTEN), True),
+    (("SPRECHEN_GERAETE", "SPRECHEN_LEERLAUF"), ("Stop", "StopFailure", *HOOKS_WARTEN), True),
     (("SPRECHEN_STIMME", "SPRECHEN_STIMMEN", "SPRECHEN_ANSAGE", "SPRECHEN_TEMPO",
-      "SPRECHEN_LAUTER"), ("Stop", *HOOKS_WARTEN), False),
+      "SPRECHEN_LAUTER"), ("Stop", "StopFailure", *HOOKS_WARTEN), False),
 )
 
 log = logging.getLogger("claude_sprechen")
 
 
+def _ohne_codebloecke(text: str) -> str:
+    """Der Text mit geleerten Zeilen in Codeblöcken, Zäune eingeschlossen. Ein Block endet mit
+    einem Zaun aus demselben Zeichen, mindestens so lang, ohne Info-Zeile; ein offener Block
+    reicht bis zum Ende."""
+    teile = []
+    offen = ""
+    for zeile in text.splitlines(keepends=True):
+        zaun = ZAUN.match(zeile)
+        if offen:
+            if (zaun and zaun.group(1)[0] == offen[0] and len(zaun.group(1)) >= len(offen)
+                    and not zaun.group(2).strip()):
+                offen = ""
+            teile.append("\n")
+        elif zaun and not (zaun.group(1)[0] == "`" and "`" in zaun.group(2)):
+            offen = zaun.group(1)
+            teile.append("\n")
+        else:
+            teile.append(zeile)
+    return "".join(teile)
+
+
+def marke_finden(antwort: str) -> str | None:
+    """Inhalt der letzten Sprechmarke, die zählt, Leerraum zusammengezogen; None ohne Marke,
+    leer bei einer leeren. Es zählt eine Marke außerhalb eines Codeblocks, die eine Zeile beginnt
+    oder nach der nur Leerraum folgt. Eine Marke in Backticks, in einem Zitat oder mitten im Text
+    ist ein Beispiel, etwa wenn Claude an diesem Skript arbeitet. Gemessen am 02.12.2026 an rund
+    1 000 Antworten mit Marke: Keine echte stand anders."""
+    text = _ohne_codebloecke(antwort or "")
+    letzte = None
+    for treffer in MARKE.finditer(text):
+        davor = text[text.rfind("\n", 0, treffer.start()) + 1:treffer.start()]
+        zeilenanfang = not davor.strip() and len(davor.expandtabs(4)) <= MARKE_EINZUG
+        if zeilenanfang or not text[treffer.end():].strip():
+            letzte = treffer
+    return " ".join(letzte.group(1).split()) if letzte else None
+
+
 def gesprochener_text(antwort: str) -> str:
-    """Inhalt der letzten Sprechmarke, Leerraum zusammengezogen; leer ohne Marke."""
-    treffer = MARKE.findall(antwort or "")
-    return " ".join(treffer[-1].split()) if treffer else ""
+    """Inhalt der letzten Sprechmarke, die zählt (marke_finden); leer ohne Marke."""
+    return marke_finden(antwort) or ""
 
 
 def regeln(von: str = EINSCHALTEN, bis: str = BESTAETIGEN) -> str:
@@ -1061,7 +1151,8 @@ def _kennung(quelle: str) -> str:
     return hashlib.sha256(quelle.encode()).hexdigest()[:16] if quelle else "ohne"
 
 
-def wiedergabe_starten(args: list[str], text: str, quelle: str, kennung: str = "") -> None:
+def wiedergabe_starten(args: list[str], text: str, quelle: str, kennung: str = "",
+                       vorrang: bool = False) -> None:
     """Wiedergabe an einen eigenen Prozess in eigener Sitzung übergeben und zurückkehren:
     Ein Hook, der bis zum Ende der Ausgabe liefe, stieße an das Zeitlimit von Claude Code.
     kennung nennt den Eintrag im Verlauf, in dem der Prozess eine stille Antwort vermerkt."""
@@ -1072,7 +1163,7 @@ def wiedergabe_starten(args: list[str], text: str, quelle: str, kennung: str = "
                                 stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
                                 stderr=protokoll, **_hintergrund())
     kind.stdin.write(json.dumps({"args": args, "text": text, "quelle": quelle,
-                                 "kennung": kennung}).encode())
+                                 "kennung": kennung, "vorrang": vorrang}).encode())
     kind.stdin.close()
 
 
@@ -1106,7 +1197,8 @@ def abspielen(auftrag: dict) -> int:
         if geraet == HIER and not ziel and not WINDOWS:
             # Rechnet und spielt dieses Gerät, spielt der Dienst selbst wie ohne Gerätewahl.
             # Unter Windows spielt der Dienst nie selbst; dort liefert er an den Player unten
-            rc = aufrufen([*auftrag["args"], "-"], auftrag["text"])
+            vorrang = ["--vorrang"] if auftrag.get("vorrang") is True else []
+            rc = aufrufen([*auftrag["args"], *vorrang, "-"], auftrag["text"])
             if rc == 0:
                 log.info("an den Dienst hier übergeben")
             return rc
@@ -1690,20 +1782,23 @@ def taste_stumm() -> int:
     return 0
 
 
-def sprechen_lassen(eingabe: dict, text: str, marke: str = "") -> None:
+def sprechen_lassen(eingabe: dict, text: str, marke: str = "", vorrang: bool = False) -> None:
     """Text mit Stimme, Sitzung und Ansage an den Dienst. marke ist der Teil des Textes, der aus
     einer Sprechmarke stammt; nur er kommt in den Verlauf, feste Sätze nicht."""
     sitzung = str(eingabe.get("session_id") or "")
     name = ansage(eingabe) if sitzung and os.environ.get("SPRECHEN_ANSAGE") != "0" else ""
     stimme = projekt_stimme(eingabe)
     kennung = verlauf_merken(eingabe, marke, stimme) if marke else ""
-    vertonen(text, stimme, sitzung, name, kennung)
+    vertonen(text, stimme, sitzung, name, kennung, vorrang)
 
 
-def vertonen(text: str, stimme: str, quelle: str, name: str = "", kennung: str = "") -> int:
+def vertonen(text: str, stimme: str, quelle: str, name: str = "", kennung: str = "",
+             vorrang: bool = False) -> int:
     """Text an den Dienst, über Gerätewahl oder Fernbetrieb in einem Hintergrundprozess, sonst
-    direkt. kennung nennt den Eintrag im Verlauf, den eine stille Antwort vermerkt. Exit-Code:
-    0 übergeben oder still, sonst 1."""
+    direkt. kennung nennt den Eintrag im Verlauf, den eine stille Antwort vermerkt. vorrang gilt
+    nur, wo dieses Gerät seinen eigenen Dienst spielen lässt: Im Weg über --liefern ordnen die
+    Sperren am Player die Reihenfolge, und ein älteres sprechen.sh auf dem rechnenden Rechner
+    bräche an der Option ab. Exit-Code: 0 übergeben oder still, sonst 1."""
     sprechen = ["-v", stimme,
                 "-t", os.environ.get("SPRECHEN_TEMPO", TEMPO),
                 "--lauter", os.environ.get("SPRECHEN_LAUTER", LAUTER),
@@ -1716,7 +1811,7 @@ def vertonen(text: str, stimme: str, quelle: str, name: str = "", kennung: str =
         # Unter Windows auch ohne Fernbetrieb: Der Dienst dort liefert nur, gespielt wird im
         # Hintergrundprozess mit ffplay wie im Fernbetrieb
         try:
-            wiedergabe_starten(sprechen, text, quelle, kennung)
+            wiedergabe_starten(sprechen, text, quelle, kennung, vorrang)
         except OSError as e:
             log.error("Wiedergabe nicht startbar: %s", e)
             return 1
@@ -1725,7 +1820,7 @@ def vertonen(text: str, stimme: str, quelle: str, name: str = "", kennung: str =
         log.info("stumm geschaltet, die Antwort bleibt still")
         verlauf_still(kennung, STILL_STUMM)
         return 0
-    return 0 if aufrufen([*sprechen, "-"], text) == 0 else 1
+    return 0 if aufrufen([*sprechen, *(["--vorrang"] if vorrang else []), "-"], text) == 0 else 1
 
 
 # --- Verlauf -----------------------------------------------------------------------------
@@ -2098,6 +2193,107 @@ def ansage_beim_warten(eingabe: dict, ereignis: str) -> str:
     return satz
 
 
+def _zahlwort(zahl: int) -> str:
+    """0 bis 59 als Wort, für Uhrzeiten; die Stimme liest Ziffern nicht verlässlich."""
+    if zahl < 20:
+        return ZAHLWOERTER[zahl]
+    zehner, einer = divmod(zahl, 10)
+    if not einer:
+        return ZEHNER[zehner]
+    return ("ein" if einer == 1 else ZAHLWOERTER[einer]) + "und" + ZEHNER[zehner]
+
+
+def _limit_satz(text: str) -> str:
+    """Bei einem Abo-Limit mit Uhrzeit: welches Limit und wann es weitergeht; sonst leer."""
+    treffer = LIMIT_TEXT.search(text)
+    if not treffer:
+        return ""
+    art, stunde, minute, tageszeit = treffer.groups()
+    stunde, minute = int(stunde), int(minute or 0)
+    if not (1 <= stunde <= 12 and minute < 60):
+        return ""
+    stunde = stunde % 12 + (12 if tageszeit.lower() == "pm" else 0)
+    uhr = "ein" if stunde == 1 else _zahlwort(stunde)
+    zeit = f"{uhr} Uhr {_zahlwort(minute)}" if minute else f"{uhr} Uhr"
+    return f"{LIMIT_NAME[art.lower()]} ist erreicht. Es geht um {zeit} weiter."
+
+
+def abbruch_fehler(eingabe: dict) -> str:
+    """Das Feld error, auf Kleinbuchstaben und Unterstrich beschränkt; es landet im Protokoll."""
+    return re.sub(r"[^a-z_]", "", str(eingabe.get("error") or "").lower())[:40] or "ohne"
+
+
+def abbruch_satz(eingabe: dict) -> str:
+    """Satz für den StopFailure-Hook nach dem Feld error. last_assistant_message und
+    error_details spricht er nie, aus dem Fehlertext liest er nur die Uhrzeit eines Limits."""
+    fehler = abbruch_fehler(eingabe)
+    if fehler == "rate_limit":
+        satz = _limit_satz(str(eingabe.get("last_assistant_message") or ""))
+        if satz:
+            return satz
+    if fehler in ABBRUCH_KONTO:
+        return ABBRUCH_KONTO_SATZ
+    return ABBRUCH_SAETZE.get(fehler, ABBRUCH_SONST)
+
+
+def _abbruch_pfad(eingabe: dict) -> Path:
+    """Datei je Schlüssel unter abgebrochen/: Limit und Kontofehler für das ganze Konto (beim
+    Limit samt Uhrzeit), alles andere je Sitzung und Fehler."""
+    fehler = abbruch_fehler(eingabe)
+    ordner = zustand_ordner() / "abgebrochen"
+    if fehler == "rate_limit" or fehler in ABBRUCH_KONTO:
+        treffer = LIMIT_TEXT.search(str(eingabe.get("last_assistant_message") or ""))
+        zusatz = " ".join(g or "" for g in treffer.groups()).lower() if treffer else ""
+        return ordner / ("konto-" + _kennung(f"{fehler} {zusatz}"))
+    return ordner / f"{_kennung(str(eingabe.get('session_id') or ''))}-{fehler}"
+
+
+def abbruch_neu(eingabe: dict) -> bool:
+    """Ob dieser Abbruch noch nicht in ABBRUCH_FENSTER angesagt wurde; hält ihn dann fest."""
+    pfad = _abbruch_pfad(eingabe)
+    try:
+        if 0 <= time.time() - pfad.stat().st_mtime <= ABBRUCH_FENSTER:
+            return False
+    except OSError:
+        pass  # noch nie angesagt
+    try:
+        pfad.parent.mkdir(parents=True, exist_ok=True)
+        _alte_wegraeumen(pfad.parent)
+        pfad.write_text(f"{time.time():.3f}\n", encoding="utf-8")
+    except OSError as e:
+        log.error("Abbruch nicht festgehalten: %s", e)
+    return True
+
+
+def abgebrochen_vergessen(sitzung: str) -> None:
+    """Für den Prompt-Hook: Nach „weiter“ klingt ein erneuter Fehler dieser Sitzung wieder.
+    Limit und Kontofehler gelten für das Konto und bleiben."""
+    if not sitzung:
+        return
+    ordner = zustand_ordner() / "abgebrochen"
+    try:
+        for pfad in ordner.glob(_kennung(sitzung) + "-*"):
+            pfad.unlink(missing_ok=True)
+    except OSError as e:
+        log.error("Abbruch nicht vergessen: %s", e)
+
+
+def abbruch_ansage(eingabe: dict) -> str:
+    """Satz für den StopFailure-Hook; leer, wenn die Sitzung nicht im Gesprächsmodus ist oder
+    derselbe Abbruch gerade angesagt wurde. Jeder Abbruch bekommt eine Zeile in wiedergabe.log."""
+    zeile = (f"Abbruch durch Fehler {abbruch_fehler(eingabe)} "
+             f"({_kennung(str(eingabe.get('session_id') or ''))})")
+    zustand = gespraechsmodus(eingabe)
+    if zustand != "an":
+        protokollieren(f"{zeile}, still: Gesprächsmodus {zustand or 'nicht erkennbar'}")
+        return ""
+    if not abbruch_neu(eingabe):
+        protokollieren(f"{zeile}, still: schon angesagt")
+        return ""
+    protokollieren(f"{zeile}, angesagt")
+    return abbruch_satz(eingabe)
+
+
 def _zug_rueckwaerts(transcript: str):
     """Die Blöcke der Einträge von Claude seit der letzten Eingabe, vom Ende her, je Eintrag
     als Liste. Gelesen wird nur das Ende des Transkripts (ZUG_FENSTER). Eine Eingabe ist ein
@@ -2130,10 +2326,12 @@ def marke_im_zug(transcript: str) -> str:
     """Inhalt der letzten Sprechmarke in den Texten von Claude seit der letzten Eingabe; leer
     ohne Marke. Vor einer Rückfrage steht die Marke im Text direkt davor."""
     for bloecke in _zug_rueckwaerts(transcript):
-        texte = [b.get("text", "") for b in bloecke if b.get("type") == "text"]
-        text = gesprochener_text("\n".join(str(t) for t in texte))
-        if text:
-            return text
+        # Je Block für sich: Ein offener Codeblock in einem verdeckte sonst die Marke im nächsten
+        for b in reversed(bloecke):
+            if b.get("type") == "text":
+                text = gesprochener_text(str(b.get("text", "")))
+                if text:
+                    return text
     return ""
 
 
@@ -2217,9 +2415,10 @@ def gesprochen_von(sitzung: str, text: str) -> str:
 
 
 def offene_marke(eingabe: dict) -> str:
-    """Für den Notification-Hook: die Marke im laufenden Zug, die noch kein Hook gesprochen hat.
-    Schreibt Claude vor einer Rückfrage die Antwort samt Marke, endet der Zug erst nach der
-    Antwort des Nutzers, und der Stop-Hook käme zu spät oder sähe die Marke nie."""
+    """Für notification, frage, freigabe und abbruch: die Marke im laufenden Zug, die noch kein
+    Hook gesprochen hat. Schreibt Claude vor einer Rückfrage die Antwort samt Marke, endet der
+    Zug erst nach der Antwort des Nutzers, und der Stop-Hook käme zu spät oder sähe die Marke
+    nie; nach einem Abbruch durch Fehler kommt er gar nicht."""
     transcript = str(eingabe.get("transcript_path") or "")
     sitzung = str(eingabe.get("session_id") or "")
     if not transcript:
@@ -2512,6 +2711,11 @@ def pruefen(als_json: bool = False) -> int:
             # dann erst nach rund 6 s und ohne Frage
             melden("Hooks", f"Ansage beim Warten nur zum Teil eingetragen, es fehlt "
                    f"{', '.join(fehlen)} (eintragen --ansage-warten ergänzt)", hinweis=True)
+        if (HOOKS["Stop"] in eingetragen.get("Stop", [])
+                and HOOKS["StopFailure"] not in eingetragen.get("StopFailure", [])):
+            # Eine Einrichtung von vor dem Hook: Ohne Hinweis sähe sie niemand
+            melden("Hooks", "Ohne StopFailure bleibt ein Abbruch durch Fehler still, etwa am "
+                   "Nutzungslimit (eintragen ergänzt)", hinweis=True)
         for text, problem in _abweichungen(umgebung, praefixe, datei):
             melden("Hooks", text, problem, hinweis=True)
         alle = eintraege(daten)
@@ -2662,9 +2866,9 @@ def pruefen(als_json: bool = False) -> int:
 
 # --- Einrichtung: eintragen, austragen, einstellen ---------------------------------------
 
-# Felder je Ereignis, wie in README.md daneben: Stop und die Hooks beim Warten asynchron, damit
-# Claude Code nicht wartet, sie entscheiden nichts; UserPromptSubmit mit kurzer Frist, weil es die
-# Eingabe aufhält
+# Felder je Ereignis, wie in README.md daneben: Stop, StopFailure und die Hooks beim Warten
+# asynchron, damit Claude Code nicht wartet, sie entscheiden nichts; UserPromptSubmit mit kurzer
+# Frist, weil es die Eingabe aufhält
 HOOK_FELDER: dict[str, dict] = {
     "Stop": {"async": True},
     "UserPromptSubmit": {"timeout": 10},
@@ -2672,6 +2876,7 @@ HOOK_FELDER: dict[str, dict] = {
     "Notification": {"async": True},
     "PreToolUse": {"async": True},
     "PermissionRequest": {"async": True},
+    "StopFailure": {"async": True},
 }
 NOTIFICATION_MATCHER = "permission_prompt|elicitation_dialog|elicitation_url_dialog"
 MATCHER = {"Notification": NOTIFICATION_MATCHER, "PreToolUse": FRAGE_MATCHER}
@@ -3023,6 +3228,10 @@ def plan_eintragen(daten: dict, ereignisse: list[str],
     konflikte: list[str] = []
     beruehrt: set[tuple[str, int]] = set()
     vorhanden = eintraege(neu)
+    # Ein neuer StopFailure-Eintrag spricht wie Stop und braucht dessen Variablen davor
+    # (Fernbetrieb, Gerätewahl); sonst spielte er lokal, und pruefen meldete die Abweichung
+    stop_praefix = next((e.praefix for e in vorhanden
+                         if e.ereignis == "Stop" and e.unterbefehl == HOOKS["Stop"]), "")
     for ereignis in ereignisse:
         hier = [e for e in vorhanden if e.ereignis == ereignis]
         eigene = [e for e in hier if e.eigen]
@@ -3060,8 +3269,9 @@ def plan_eintragen(daten: dict, ereignisse: list[str],
         for e in ueberzaehlig:
             _entfernen(neu, e, schritte, konflikte, beruehrt)
         if not hier:
+            praefix = stop_praefix if ereignis == "StopFailure" else ""
             hook = {"type": "command", **HOOK_FELDER[ereignis],
-                    "command": hook_befehl(HOOKS[ereignis])}
+                    "command": hook_befehl(HOOKS[ereignis], praefix)}
             gruppe = {"hooks": [hook]}
             if ereignis in MATCHER:
                 gruppe = {"matcher": MATCHER[ereignis], **gruppe}
@@ -3185,7 +3395,7 @@ def einrichten(befehl: str, argumente: list[str]) -> int:
     ergebnis["pruefwert"] = pruefwert(roh, befehl, *optionen, lage, ziel)
     konflikte: list[str] = []
     if befehl == "eintragen":
-        ereignisse = list(HOOKS_NOETIG)
+        ereignisse = list(HOOKS_GRUND)
         if args.immer_an:
             ereignisse.append("SessionStart")
         if args.ansage_warten:
@@ -3409,8 +3619,8 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Claude-Code-Hooks für den Sprechdienst")
     # abspielen ist intern: der Hintergrundprozess des Fernbetriebs
     parser.add_argument("ereignis", choices=["stop", "prompt", "start", "notification",
-                                             "frage", "freigabe", "pruefen", "abspielen",
-                                             "taste-stopp", "taste-stumm"])
+                                             "frage", "freigabe", "abbruch", "pruefen",
+                                             "abspielen", "taste-stopp", "taste-stumm"])
     try:
         args = parser.parse_args()
     except SystemExit:
@@ -3505,6 +3715,7 @@ def main() -> int:
             return 0
         gesprochen_vergessen(sitzung)
         angesagt_vergessen(sitzung)
+        abgebrochen_vergessen(sitzung)
         neu = modus_aus_eingabe(prompt)
         if neu and sitzung:
             try:
@@ -3528,6 +3739,10 @@ def main() -> int:
 
     # Nur Text aus einer Sprechmarke kommt in den Verlauf, keine festen Sätze
     marke = ""
+    # Vorrang im Dienst (sprechdienst.py --vorrang): Wer wartet, dass du antwortest, kommt vor
+    # wartende Antworten anderer Sitzungen. Nur mit festem Satz, eine Marke allein ist eine
+    # gewöhnliche Antwort
+    vorrang = False
     if args.ereignis == "notification":
         text = hinweis(eingabe)
         # Erst die Antwort, dann der Satz, warum Claude wartet; hinweis prüft den Modus
@@ -3538,13 +3753,24 @@ def main() -> int:
             # Transkript stand (transkript_abwarten lief ab), klingt hier allein
             log.info("Hinweis ohne festen Satz: Rückfrage oder Freigabe schon angesagt")
             text = ""
+        vorrang = bool(text)
         text = " ".join(t for t in (marke, text) if t)
     elif args.ereignis in ("frage", "freigabe"):
         # Wie Notification, nur sofort und mit Frage oder Grund; Notification schweigt danach
         text = ansage_beim_warten(eingabe, args.ereignis)
+        vorrang = bool(text)
         if text:
             angesagt_merken(sitzung)
             transkript_abwarten(eingabe)
+            marke = offene_marke(eingabe)
+            if marke:
+                text = f"{marke} {text}"
+    elif args.ereignis == "abbruch":
+        # StopFailure statt Stop: Eine Marke, die vor dem Fehler im Zug stand und noch nicht
+        # klang, kommt zuerst. Kein Warten auf das Transkript, sie stammt aus einer früheren,
+        # abgeschlossenen Antwort. last_assistant_message ist hier der Fehlertext
+        text = abbruch_ansage(eingabe)
+        if text:
             marke = offene_marke(eingabe)
             if marke:
                 text = f"{marke} {text}"
@@ -3552,7 +3778,9 @@ def main() -> int:
         # Eine Marke trotz /sprechen aus, etwa zitiert; im Datei-Modus käme sie doppelt
         text = ""
     else:
-        text = gesprochener_text(str(eingabe.get("last_assistant_message", "")))
+        antwort = str(eingabe.get("last_assistant_message", ""))
+        gefunden = marke_finden(antwort)
+        text = gefunden or ""
         if text and gesprochen_von(sitzung, text) == GESPROCHEN_HINWEIS:
             # Die Marke stand vor einer Rückfrage und klang schon; danach kam kein neuer Text.
             # Kein Ersatzsatz: Er sagte „Fertig“, obwohl die Antwort schon gesprochen ist
@@ -3567,11 +3795,18 @@ def main() -> int:
             protokollieren(f"{VERDACHT_MARKE} ({_kennung(sitzung)})")
             text, marke = ERSATZ, ""
         if not text and not pausiert(eingabe) and gespraechsmodus(eingabe) == "an":
-            # Die Zeile zählt, wie oft Claude die Marke vergisst
-            protokollieren(f"Antwort ohne Sprechmarke, Ersatzsatz ({_kennung(sitzung)})")
+            # Die Zeile zählt, wie oft Claude die Marke vergisst; eine Marke, die nur als
+            # Beispiel dasteht (marke_finden), zählt getrennt
+            if gefunden == "":
+                grund = "Leere Sprechmarke"
+            elif MARKE.search(antwort):
+                grund = "Sprechmarke nur als Beispiel (Codeblock oder Erwähnung)"
+            else:
+                grund = "Antwort ohne Sprechmarke"
+            protokollieren(f"{grund}, Ersatzsatz ({_kennung(sitzung)})")
             text = ERSATZ
     if text:
-        sprechen_lassen(eingabe, text, marke)
+        sprechen_lassen(eingabe, text, marke, vorrang)
     return 0
 
 

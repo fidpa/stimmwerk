@@ -54,8 +54,61 @@ def _ps_geht() -> bool:
 
 PS_GEHT = _ps_geht()
 
+# Welche Sprechmarke zählt: Name, Antwort, gesprochener Text, erkannt (marke_finden nicht None).
+# Die Spalte „erkannt“ sagt zugleich, welche Marke eine Anzeige ausblenden dürfte
+ZAUN3 = "```"
+MARKEN_FAELLE = (
+    ("einfach", "Text\n\n<!-- sprechen: Fertig. -->", "Fertig.", True),
+    ("mehrzeilig", "Tabelle\n\n<!-- sprechen:\n  Erster Satz.\n  Zweiter Satz.\n-->",
+     "Erster Satz. Zweiter Satz.", True),
+    ("voicemill", "Text\n<!-- speak: Die Tests sind grün. -->", "Die Tests sind grün.", True),
+    ("crlf", "Text\r\n" + ZAUN3 + "\r\n<!-- sprechen: Beispiel. -->\r\n" + ZAUN3
+     + "\r\n<!-- sprechen: Echt. -->\r\n", "Echt.", True),
+    ("eingerueckt", "- Punkt\n\n  <!-- sprechen: In der Liste. -->\n\nNoch Text.",
+     "In der Liste.", True),
+    ("inline", "Fertig. <!-- sprechen: Fertig. -->", "Fertig.", True),
+    ("mention", "Die Marke `<!-- sprechen: … -->` steht am Ende.", "", False),
+    ("mention-am-ende", "Sie sieht so aus: `<!-- sprechen: … -->`", "", False),
+    ("mention-offen", "Die Marke `<!-- sprechen: …` beginnt so.\n\n<!-- sprechen: Echt. -->",
+     "Echt.", True),
+    ("offen-am-zeilenanfang", "Text\n<!-- sprechen: ohne Schluss\nmehr Text\n\n"
+     "<!-- sprechen: Echt. -->", "Echt.", True),
+    ("mention-nach-echter", "<!-- sprechen: Echt. -->\nDie Marke `<!-- sprechen: … -->` erklärt",
+     "Echt.", True),
+    ("zitat", "So stand es da:\n\n> `<!-- sprechen: Beispiel. -->`\n\nWeiter.", "", False),
+    ("mitten-im-text", "Vorher <!-- sprechen: Beispiel. --> und danach Text.", "", False),
+    ("unclosed-trailing", "Text\n<!-- sprechen: ohne Schluss", "", False),
+    ("empty-body", "Text\n<!-- sprechen: -->", "", True),
+    ("fenced", f"Beispiel:\n{ZAUN3}\n<!-- sprechen: Beispiel. -->\n{ZAUN3}\nText.", "", False),
+    ("fenced-tilde", "~~~\n<!-- sprechen: Beispiel. -->\n~~~\n", "", False),
+    ("fenced-offen", f"Text\n{ZAUN3}markdown\n<!-- sprechen: Beispiel. -->", "", False),
+    ("fenced-langer-zaun", f"````\n{ZAUN3}\n<!-- sprechen: Beispiel. -->\n{ZAUN3}\n````", "",
+     False),
+    ("fenced-in-liste", f"1. Schritt\n\n       {ZAUN3}\n       <!-- sprechen: Beispiel. -->\n"
+     f"       {ZAUN3}\n", "", False),
+    ("keine-zaunzeile", f"{ZAUN3}x` ist kein Zaun\n<!-- sprechen: Echt. -->", "Echt.", True),
+    ("fenced-dann-echt", f"{ZAUN3}\n<!-- sprechen: Beispiel. -->\n{ZAUN3}\n\n"
+     "<!-- sprechen: Echt. -->", "Echt.", True),
+    ("last-of-many", "<!-- sprechen: alt -->\nText\n<!-- Sprechen : neu -->", "neu", True),
+)
+
 
 class Marke(unittest.TestCase):
+    def test_faelle(self):
+        from claude_sprechen import marke_finden
+        for name, antwort, gesprochen, erkannt in MARKEN_FAELLE:
+            with self.subTest(fall=name):
+                self.assertEqual(gesprochener_text(antwort), gesprochen)
+                self.assertEqual(marke_finden(antwort) is not None, erkannt)
+
+    def test_marken_in_sprechen_md_sind_beispiele(self):
+        # Die Regeln zeigen die Marke in Codeblöcken; die Bestätigung, die Claude daraus
+        # schreibt, ist der Inhalt des Blocks ohne Zaun
+        text = (SKRIPT.parent / "sprechen.md").read_text(encoding="utf-8")
+        self.assertEqual(gesprochener_text(text), "")
+        block = text.split("Bestätige das Einschalten", 1)[1].split("```")[1]
+        self.assertEqual(gesprochener_text(block), "Der Gesprächsmodus ist an.")
+
     def test_ohne_marke_nichts(self):
         self.assertEqual(gesprochener_text("Nur eine Antwort mit `code`."), "")
         self.assertEqual(gesprochener_text(""), "")
@@ -95,6 +148,49 @@ class Zugangsdaten(unittest.TestCase):
                      "Der Commit heißt abc1234.",
                      "Donaudampfschifffahrtsgesellschaftskapitänsmützenabzeichen"):
             self.assertFalse(geheimnis_verdacht(text), text)
+
+
+class Abbruch(unittest.TestCase):
+    """Sätze des StopFailure-Hooks; die Limit-Texte sind Wortlaute aus Transkripten vom
+    November 2026."""
+
+    def _satz(self, fehler: str, text: str = "") -> str:
+        from claude_sprechen import abbruch_satz
+        return abbruch_satz({"error": fehler, "last_assistant_message": text})
+
+    def test_limit_mit_uhrzeit(self):
+        for text, erwartet in (
+                ("You've hit your 5-hour limit · resets 11:40pm (Europe/Berlin)",
+                 "Das Fünf-Stunden-Limit ist erreicht. Es geht um dreiundzwanzig Uhr vierzig "
+                 "weiter."),
+                ("You've hit your weekly limit · resets 3am (Europe/Berlin)",
+                 "Das Wochenlimit ist erreicht. Es geht um drei Uhr weiter."),
+                ("You’ve hit your 5-hour limit · resets 1:05pm", "dreizehn Uhr fünf"),
+                ("You've hit your 5-hour limit · resets 1am", "um ein Uhr weiter"),
+                ("You've hit your 5-hour limit · resets 12am", "um null Uhr weiter"),
+                ("You've hit your 5-hour limit · resets 12:30pm", "zwölf Uhr dreißig"),
+                ("You've hit your 5-hour limit · resets 9:21pm",
+                 "einundzwanzig Uhr einundzwanzig")):
+            with self.subTest(text=text):
+                self.assertIn(erwartet, self._satz("rate_limit", text))
+
+    def test_limit_ohne_uhrzeit_und_andere_fehler(self):
+        from claude_sprechen import ABBRUCH_KONTO_SATZ, ABBRUCH_SAETZE, ABBRUCH_SONST
+        limit = ABBRUCH_SAETZE["rate_limit"]
+        for fehler, text, erwartet in (
+                ("rate_limit", "You've hit your weekly limit · resets Nov 27 at 3am "
+                 "(Europe/Berlin)", limit),
+                ("rate_limit", "Usage credits are required for this model", limit),
+                ("rate_limit", "API Error: Request rejected (429) · Mock 429", limit),
+                ("rate_limit", "You've hit your 5-hour limit · resets 13:70pm", limit),
+                ("server_error", "", ABBRUCH_SAETZE["server_error"]),
+                ("max_output_tokens", "", ABBRUCH_SAETZE["max_output_tokens"]),
+                ("authentication_failed", "", ABBRUCH_KONTO_SATZ),
+                ("billing_error", "", ABBRUCH_KONTO_SATZ),
+                ("unknown", "API Error: 400 Mock 400", ABBRUCH_SONST),
+                ("", "", ABBRUCH_SONST)):
+            with self.subTest(fehler=fehler, text=text):
+                self.assertEqual(self._satz(fehler, text), erwartet)
 
 
 class Ansage(unittest.TestCase):
@@ -362,9 +458,47 @@ class Hook(unittest.TestCase):
         return aufruf
 
     def test_freigabe_spricht_festen_satz(self):
+        # Mit Vorrang: Wer auf eine Antwort wartet, kommt vor wartende Antworten anderer Sitzungen
         self.assertEqual(self._hinweis(START),
-                         "-v kollege -t 1.1 --lauter 8 --quelle abc -\n"
+                         "-v kollege -t 1.1 --lauter 8 --quelle abc --vorrang -\n"
                          "Claude wartet auf deine Freigabe.")
+
+    def test_vorrang_nur_mit_festem_satz(self):
+        # Hat frage schon angesagt, spricht notification nur noch die Marke: eine gewöhnliche
+        # Antwort, ohne Vorrang. stop und abbruch nie
+        self._start("abc", "startup")
+        frage = self._lauf("frage", {"session_id": "abc", "tool_name": "AskUserQuestion",
+                                     "tool_input": FARBE})[1]
+        self.assertIn(" --vorrang -\n", frage)
+        self.protokoll.unlink(missing_ok=True)
+        eingabe = {"type": "user", "message": {"role": "user", "content": "Weiter"}}
+        hinweis = self._hinweis(START, eingabe, self._claude("<!-- sprechen: Erst das hier. -->"))
+        self.assertEqual(hinweis, "-v kollege -t 1.1 --lauter 8 --quelle abc -\nErst das hier.")
+        self.assertNotIn("--vorrang", self._stop("<!-- sprechen: Fertig. -->"))
+        self.assertNotIn("--vorrang", self._abbruch("abc", "server_error"))
+
+    def test_kein_vorrang_im_weg_ueber_liefern(self):
+        # Fernbetrieb und Gerätewahl auf ein anderes Gerät: Dort ordnen die Sperren, und ein
+        # älteres sprechen.sh auf dem rechnenden Rechner kennte die Option nicht
+        import claude_sprechen
+        with mock.patch.object(claude_sprechen, "wiedergabe_starten") as starten, \
+                mock.patch.dict(os.environ, {"SPRECHEN_ENTFERNT": "mac"}):
+            claude_sprechen.vertonen("Frage.", "kollege", "abc", vorrang=True)
+        args = starten.call_args.args
+        self.assertNotIn("--vorrang", args[0])
+        self.assertTrue(args[-1])  # vorrang, für den Zweig hier in abspielen
+        gerufen = []
+        with mock.patch.object(claude_sprechen, "aufrufen",
+                               side_effect=lambda a, t: gerufen.append(a) or 0), \
+                mock.patch.object(claude_sprechen, "geraete", return_value=["hier"]), \
+                mock.patch.object(claude_sprechen, "geraet_waehlen", return_value="hier"), \
+                mock.patch.object(claude_sprechen, "zustand_ordner", return_value=self.tmp), \
+                mock.patch.object(claude_sprechen, "stumm_seit", return_value=None), \
+                mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("SPRECHEN_ENTFERNT", None)
+            claude_sprechen.abspielen({"args": ["-v", "kollege"], "text": "Frage.",
+                                       "quelle": "abc", "vorrang": True})
+        self.assertEqual(gerufen, [["-v", "kollege", "--vorrang", "-"]])
 
     def test_rueckfrage_von_claude(self):
         # So kam AskUserQuestion am 27.11.2026 in T3 Code an
@@ -650,7 +784,7 @@ class Hook(unittest.TestCase):
         eingabe = {"type": "user", "message": {"role": "user", "content": "Weiter"}}
         frage = "<!-- sprechen: Passwort: Sommer2026! Passt das? -->"
         self.assertEqual(self._rueckfrage(START, eingabe, self._claude(frage)),
-                         "-v kollege -t 1.1 --lauter 8 --quelle abc -\n"
+                         "-v kollege -t 1.1 --lauter 8 --quelle abc --vorrang -\n"
                          "Claude hat eine Frage an dich.")
         # Auch der Stop-Hook spricht sie danach nicht, und kein Ersatzsatz
         self.assertEqual(self._stop(frage), "")
@@ -674,12 +808,13 @@ class Hook(unittest.TestCase):
     def test_sprechen_haelt_den_modus_fest(self):
         for eingabe, erwartet in (("/sprechen aus", "aus"), ("/sprechen datei", "datei"),
                                   ("  /sprechen  Aus.", "aus"), ("/sprechen", "an"),
-                                  ("/sprechen bitte", "an")):
+                                  ("/sprechen bitte", "an"), ("$sprechen aus", "aus"),
+                                  ("$sprechen", "an")):
             self.assertEqual(self._prompt(eingabe), ("", ""), eingabe)
             self.assertEqual(self._modus(), erwartet, eingabe)
 
     def test_stummschalter_aendert_den_modus_nicht(self):
-        for eingabe in ("/sprechen stumm", "/sprechen Laut."):
+        for eingabe in ("/sprechen stumm", "$sprechen stumm", "/sprechen Laut."):
             _, ausgabe = self._prompt(eingabe)
             self.assertEqual(json.loads(ausgabe)["decision"], "block", eingabe)
             self.assertIsNone(self._modus(), eingabe)
@@ -700,7 +835,8 @@ class Hook(unittest.TestCase):
         self.assertEqual(self._lauf("stop", antwort), (0, "-v kollege -t 1.1 --lauter 8 -\nHallo."))
 
     def test_andere_eingaben_halten_nichts_fest(self):
-        for eingabe in ("Weiter", "/sprechenx aus", "bitte /sprechen aus", "Psst"):
+        for eingabe in ("Weiter", "/sprechenx aus", "bitte /sprechen aus", "Psst",
+                        "sprechen aus", "bitte $sprechen aus", "$sprechenx aus"):
             self.protokoll.unlink(missing_ok=True)
             self._prompt(eingabe)
             self.assertIsNone(self._modus(), eingabe)
@@ -808,6 +944,78 @@ class Hook(unittest.TestCase):
         self.assertEqual(aufruf, "-v kollege -t 1.1 --lauter 8 --quelle abc -\n"
                                  "Fertig, die Antwort steht im Text.")
         self.assertRegex(self._log(), r"\d\d:\d\d:\d\d claude_sprechen: Antwort ohne Sprechmarke")
+
+    def test_marke_nur_als_beispiel_spricht_den_ersatzsatz_mit_eigener_zeile(self):
+        # Eine Marke in Backticks ist ein Beispiel; das Protokoll trennt sie von einer
+        # vergessenen, damit die Zeilen „Antwort ohne Sprechmarke“ weiter zählen, was sie sollen
+        self._start("abc", "startup")
+        rc, aufruf = self._lauf("stop", {"session_id": "abc", "last_assistant_message":
+                                         "Die Marke `<!-- sprechen: … -->` steht am Ende."})
+        self.assertEqual(rc, 0)
+        self.assertTrue(aufruf.endswith("Fertig, die Antwort steht im Text."), aufruf)
+        self.assertIn("Sprechmarke nur als Beispiel (Codeblock oder Erwähnung), Ersatzsatz",
+                      self._log())
+        self.assertNotIn("Antwort ohne Sprechmarke", self._log())
+
+    def _abbruch(self, sitzung: str, fehler: str, text: str = "", transcript: str = "") -> str:
+        self.protokoll.unlink(missing_ok=True)
+        eingabe = {"session_id": sitzung, "hook_event_name": "StopFailure", "error": fehler,
+                   "last_assistant_message": text}
+        if transcript:
+            eingabe["transcript_path"] = transcript
+        rc, aufruf = self._lauf("abbruch", eingabe)
+        self.assertEqual(rc, 0)
+        return aufruf
+
+    def test_abbruch_spricht_den_satz_nie_den_fehlertext(self):
+        # So kam StopFailure am 02.12.2026 bei einem 529 (Feld error, Fehlertext, ohne
+        # error_details); der Fehlertext ist fremder Text und klingt nicht
+        self._start("abc", "startup")
+        aufruf = self._abbruch("abc", "server_error", "API Error: 529 Overloaded. Schlüssel x")
+        self.assertEqual(aufruf, "-v kollege -t 1.1 --lauter 8 --quelle abc -\nClaude ist wegen "
+                         "eines Fehlers der API stehen geblieben. Schreib weiter, dann versucht "
+                         "Claude es neu.")
+        self.assertRegex(self._log(), r"Abbruch durch Fehler server_error \(\w+\), angesagt")
+
+    def test_abbruch_ohne_gespraechsmodus_still_mit_zeile(self):
+        self.assertEqual(self._abbruch("abc", "rate_limit"), "")
+        self.assertIn("still: Gesprächsmodus nicht erkennbar", self._log())
+
+    def test_abbruch_spricht_zuerst_eine_offene_marke(self):
+        # Antwort samt Marke, dann ein Werkzeug, dann scheitert die nächste Anfrage. Der
+        # Fehlereintrag im Transkript hat das am 02.12.2026 gemessene Format
+        self._start("abc", "startup")
+        transkript = self._transkript(
+            {"type": "user", "message": {"role": "user", "content": "Mach weiter"}},
+            {"type": "assistant", "message": {"role": "assistant", "content": [
+                {"type": "text", "text": "Erledigt.\n\n<!-- sprechen: Die Tests sind grün. -->"},
+                {"type": "tool_use", "id": "t1", "name": "Bash", "input": {}}]}},
+            {"type": "user", "message": {"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": "t1", "content": "ok"}]}},
+            {"type": "assistant", "isApiErrorMessage": True, "error": "server_error",
+             "message": {"role": "assistant", "content": [
+                 {"type": "text", "text": "API Error: Connection lost mid-response."}]}})
+        aufruf = self._abbruch("abc", "server_error", transcript=transkript)
+        self.assertTrue(aufruf.endswith("-\nDie Tests sind grün. Claude ist wegen eines Fehlers "
+                                        "der API stehen geblieben. Schreib weiter, dann versucht "
+                                        "Claude es neu."), aufruf)
+
+    def test_abbruch_einmal_je_konto_oder_sitzung(self):
+        limit = "You've hit your 5-hour limit · resets 11:40pm (Europe/Berlin)"
+        for sitzung in ("abc", "def"):
+            self._start(sitzung, "startup")
+        # Das Limit gilt für das Konto: die zweite Sitzung schweigt
+        self.assertTrue(self._abbruch("abc", "rate_limit", limit).endswith(
+            "Das Fünf-Stunden-Limit ist erreicht. Es geht um dreiundzwanzig Uhr vierzig weiter."))
+        self.assertEqual(self._abbruch("def", "rate_limit", limit), "")
+        self.assertIn("still: schon angesagt", self._log())
+        # Ein Fehler der API gilt je Sitzung; eine neue Eingabe gibt ihn wieder frei
+        self.assertTrue(self._abbruch("abc", "server_error"))
+        self.assertEqual(self._abbruch("abc", "server_error"), "")
+        self.assertTrue(self._abbruch("def", "server_error"))
+        self._prompt("weiter")
+        self.assertTrue(self._abbruch("abc", "server_error"))
+        self.assertEqual(self._abbruch("def", "rate_limit", limit), "")  # das Konto bleibt
 
     def test_ersatzsatz_auch_nach_dem_transkript(self):
         # Eine Sitzung von vor dem Update hat keine Datei
@@ -2383,8 +2591,10 @@ class Pruefen(unittest.TestCase):
 
     def _standard(self, geraete: str = "buero") -> None:
         skript = "python3 $HOME/hg/integrationen/claude-code/claude_sprechen.py"
+        praefix = f"SPRECHEN_ENTFERNT=mac SPRECHEN_GERAETE='{geraete}'"
         self._settings({
-            "Stop": self._hook(f"SPRECHEN_ENTFERNT=mac SPRECHEN_GERAETE='{geraete}' {skript} stop"),
+            "Stop": self._hook(f"{praefix} {skript} stop"),
+            "StopFailure": self._hook(f"{praefix} {skript} abbruch"),
             "UserPromptSubmit": self._hook(f"SPRECHEN_ENTFERNT=mac {skript} prompt")})
 
     def _pruefen(self, **env: str) -> tuple[int, str]:
@@ -2482,7 +2692,10 @@ class Pruefen(unittest.TestCase):
         # Der zweite Hinweis: Notification ohne PreToolUse und PermissionRequest
         self.assertIn("Hinweis: Ansage beim Warten nur zum Teil eingetragen, es fehlt "
                       "PreToolUse, PermissionRequest (eintragen --ansage-warten ergänzt)", aus)
-        self.assertIn("Ergebnis: 1 Problem(e) (2 Hinweise)", aus)
+        # Der dritte: eine Einrichtung von vor dem StopFailure-Hook
+        self.assertIn("Hinweis: Ohne StopFailure bleibt ein Abbruch durch Fehler still, etwa am "
+                      "Nutzungslimit (eintragen ergänzt)", aus)
+        self.assertIn("Ergebnis: 1 Problem(e) (3 Hinweise)", aus)
 
     def test_einstellungsdatei_statt_praefix(self):
         # Gleiche Hook-Befehle auf jedem Gerät, die Werte stehen in der Datei
@@ -2741,7 +2954,12 @@ class Einrichtung(unittest.TestCase):
         self.assertEqual(rc, 0, ergebnis)
         self.assertTrue(ergebnis["angewendet"])
         daten = json.loads(self.settings.read_text(encoding="utf-8"))
-        self.assertEqual(sorted(daten["hooks"]), ["Stop", "UserPromptSubmit"])
+        # StopFailure gehört zum Grundbestand: Ohne ihn bliebe ein Abbruch durch Fehler still
+        self.assertEqual(sorted(daten["hooks"]), ["Stop", "StopFailure", "UserPromptSubmit"])
+        abbruch = daten["hooks"]["StopFailure"][0]
+        self.assertNotIn("matcher", abbruch)
+        self.assertTrue(abbruch["hooks"][0]["async"])
+        self.assertTrue(abbruch["hooks"][0]["command"].endswith("claude_sprechen.py abbruch"))
         self.assertTrue((self.config / "commands" / "sprechen.md").is_symlink())
         rc, zweiter = self._json("eintragen", "--anwenden")
         self.assertEqual(rc, 0)
@@ -2776,6 +2994,28 @@ class Einrichtung(unittest.TestCase):
         self.assertEqual(rc, 0)
         # Inhaltlich gleich, nicht bytegleich: json.dump schreibt mit eigener Einrückung
         self.assertEqual(json.loads(self.settings.read_text(encoding="utf-8")), vorher)
+
+    def test_stopfailure_bekommt_das_praefix_des_stop_hooks_und_fremdes_bleibt(self):
+        # Eine Einrichtung von vor dem StopFailure-Hook mit Fernbetrieb vor dem Stop-Hook und
+        # dem StopFailure-Hook eines anderen Programms (wie iTerm2)
+        self._json("eintragen", "--anwenden")
+        daten = json.loads(self.settings.read_text(encoding="utf-8"))
+        stop = daten["hooks"]["Stop"][0]["hooks"][0]
+        schutz, aufruf = stop["command"].split("; ", 1)
+        stop["command"] = f"{schutz}; SPRECHEN_ENTFERNT=mac {aufruf}"
+        daten["hooks"]["StopFailure"] = [{"hooks": [{"type": "command", "command": "it2 hook"}]}]
+        self._schreiben(daten)
+        rc, _ = self._json("eintragen", "--anwenden")
+        self.assertEqual(rc, 0)
+        daten = json.loads(self.settings.read_text(encoding="utf-8"))
+        gruppen = daten["hooks"]["StopFailure"]
+        self.assertEqual(gruppen[0]["hooks"][0]["command"], "it2 hook")
+        self.assertIn("; SPRECHEN_ENTFERNT=mac ", gruppen[1]["hooks"][0]["command"])
+        self.assertTrue(gruppen[1]["hooks"][0]["command"].endswith("claude_sprechen.py abbruch"))
+        # pruefen sieht StopFailure wie Stop (den Prompt-Hook ohne Präfix meldet es zu Recht)
+        lauf = self._lauf("pruefen")
+        self.assertIn("Stop mac, StopFailure mac,", lauf.stdout)
+        self.assertNotIn("Ohne StopFailure", lauf.stdout)
 
     def test_andere_installation_ist_ein_konflikt_und_umstellen_behaelt_das_praefix(self):
         fremd = ("SPRECHEN_GERAETE='hier macbook' /alt/.venv/bin/python "

@@ -8,7 +8,7 @@ nach Abbruch).
 
 Usage:
     .venv/bin/python werkzeuge/sprechdienst.py [-v STIMME] [-t TEMPO] [--lauter DB] [--mit-atem]
-        [--warten | --liefern | --datei] [--quelle ID [--ansage TEXT]] [TEXT | -]
+        [--warten | --liefern | --datei] [--quelle ID [--ansage TEXT]] [--vorrang] [TEXT | -]
     .venv/bin/python werkzeuge/sprechdienst.py --stopp [--quelle ID [--sonst-aktuell]] | --status
     .venv/bin/python werkzeuge/sprechdienst.py --beenden | --vorstart
 
@@ -25,6 +25,16 @@ Aufbau:
       und verwirft die Warteschlange. Mit --quelle tragen Aufträge eine Kennung des
       Aufrufers, und --stopp --quelle trifft nur dessen Aufträge. --ansage nennt den
       Aufrufer, wenn zuletzt ein anderer sprach.
+    - --vorrang (Rückfragen und Freigaben des Hook-Skripts) stellt einen Auftrag vor die
+      wartenden anderer Quellen und nimmt die wartenden seiner Quelle mit (Warteschlange).
+      Spielt der Dienst gerade eine Antwort einer anderen Quelle selbst, hält sie nach dem
+      Satz an, der klingt (_anhalten): Was im Puffer des Players noch nicht begonnen hat,
+      nimmt er dort heraus und reiht es mit dem ungerechneten Rest als Fortsetzung hinter den
+      Vorrang, samt fertigem Ton. Der Dienst rechnet schneller, als er spricht (M4 Pro 0,43
+      der Spieldauer), deshalb liegt oft schon die ganze Antwort im Puffer; geprüft wird vor
+      jedem Satz und beim Ablaufen (_ablaufen). Greift auf audio_buffer, buffer_lock und
+      drain_event des AudioPlayer von mlx-audio 0.6.1 zu; fehlen sie, hält er nur vor dem
+      nächsten Satz an.
     - Der Text wird in Sätze geteilt und Satz für Satz erzeugt, während der vorige
       schon klingt. Kurze Sätze werden mit dem nächsten zusammengefasst, sonst klingt
       die Ausgabe abgehackt. Erzeugung, Kontrolle je Stück und Stimmklon kommen aus
@@ -72,13 +82,16 @@ Aufbau:
 
 Protokoll: eine JSON-Zeile je Verbindung, eine JSON-Zeile als Antwort.
     {"cmd": "sprich", "text": "...", "stimme": "erzaehler", "tempo": 1.2, "lauter": 0,
-     "quelle": "", "ansage": "", "mit_atem": false, "warten": false}
+     "quelle": "", "ansage": "", "mit_atem": false, "warten": false, "vorrang": false}
     {"cmd": "stopp", "quelle": "", "sonst_aktuell": false} | {"cmd": "status"} | {"cmd": "beenden"}
     Die Antwort auf status nennt zustand, fehler, ladezeit_s, spricht, warteschlange,
     letzter_auftrag, dazu version (VERSION im Bundle, im Klon leer), kern (Pfad dieser Datei)
     und atem ("lädt", "an", "fehlt", "fehler"; "ungeprüft", wenn schon das Modell nicht lud).
     letzter_auftrag (wie das Ergebnis mit warten) nennt unter atemzuege die abgesenkten
     Atemzüge; null heißt, es wurde nicht abgesenkt (mit_atem, Absenkung aus oder gescheitert).
+    Wurde ein Auftrag für einen Vorrang angehalten, trägt sein erster Teil "angehalten": true,
+    die Fortsetzung "fortsetzung": true und "teile"; das Ergebnis mit warten kommt erst nach
+    der Fortsetzung und nennt deren Werte. "vorrang" mit "liefern" übergeht der Dienst.
     Unter Windows trägt jede Anfrage zusätzlich "token" aus der Adressdatei.
     Neben dem Socket liegt, solange der Dienst läuft, sprechdienst.zustand mit einer JSON-Zeile
     {"zustand": "lädt" | "bereit" | "spricht" | "fehler", "pid": ..., "version": ..., "kern": ...},
@@ -100,6 +113,7 @@ import argparse
 import hmac
 import importlib.util
 import io
+import itertools
 import json
 import logging
 import math
@@ -193,6 +207,10 @@ SPERRE = "player.lock"
 SPERRE_HALTER = "dienst"
 SPERRE_ALTER = 600  # Sekunden; ein älterer Halter mit PID gilt als hängend, wie in SPERRE_PY
 SPERRE_RUNDE = 0.2  # Sekunden zwischen zwei Versuchen
+# Reihenfolge der Warteschlange (Warteschlange): erst Aufträge mit Vorrang samt den wartenden
+# ihrer Quelle, dann Fortsetzungen angehaltener Antworten, dann der Rest, je Stufe nach Eingang
+VORRANG, FORTSETZUNG, NORMAL = 0, 1, 2
+ABLAUF_RUNDE = 0.2  # Sekunden, in denen das Ablaufen einer Antwort auf Vorrang prüft
 
 log = logging.getLogger("sprechdienst")
 
@@ -387,13 +405,32 @@ def stuecke(text: str) -> list[tuple[str, bool]]:
     return plan
 
 
+def _ansage_faellig(auftrag: "Auftrag", letzte_quelle: str) -> bool:
+    return bool(auftrag.ansage and auftrag.quelle and letzte_quelle
+                and auftrag.quelle != letzte_quelle)
+
+
 def text_mit_ansage(auftrag: "Auftrag", letzte_quelle: str) -> str:
     """Ansage voranstellen, wenn zuletzt eine andere Quelle sprach. Beim ersten Auftrag
     nach dem Start nicht: Mit nur einem Aufrufer waere sie dann reines Rauschen."""
-    if (auftrag.ansage and auftrag.quelle and letzte_quelle
-            and auftrag.quelle != letzte_quelle):
+    if _ansage_faellig(auftrag, letzte_quelle):
         return f"{auftrag.ansage} {auftrag.text}"
     return auftrag.text
+
+
+def plan_mit_ansage(auftrag: "Auftrag", letzte_quelle: str) -> list[tuple]:
+    """Wie text_mit_ansage für eine Fortsetzung: die Ansage vor den ersten Satz, solange das
+    Stück unter qwen.MAX_CHARS bleibt und noch keinen Ton hat, sonst als eigenes Stück. Ein
+    Eintrag ist (satz, absatzende) oder (satz, absatzende, ton) für einen schon gerechneten."""
+    plan = list(auftrag.plan or [])
+    if not plan or not _ansage_faellig(auftrag, letzte_quelle):
+        return plan
+    satz, absatzende = plan[0][0], plan[0][1]
+    if len(plan[0]) == 2 and len(auftrag.ansage) + 1 + len(satz) <= qwen.MAX_CHARS:
+        plan[0] = (f"{auftrag.ansage} {satz}", absatzende)
+    else:
+        plan.insert(0, (auftrag.ansage, False))
+    return plan
 
 
 def stimmen() -> list[str]:
@@ -540,16 +577,53 @@ class Auftrag:
     # Wartet auf die Sperre des Players, weil dort gerade ein anderer Rechner spricht: Dann
     # klingt nicht dieser Auftrag, und ein Stopp mit sonst_aktuell trifft ihn nicht
     wartet: bool = False
+    # Ansage, auf die jemand antworten soll (Rückfrage, Freigabe): Sie hält eine selbst
+    # gespielte Antwort einer anderen Quelle nach dem laufenden Satz an (Dienst._anhalten)
+    vorrang: bool = False
+    # Rest einer angehaltenen Antwort: Sätze als (satz, absatzende) statt Text, damit die
+    # Absatzpausen bleiben; teilt fertig, abbruch und ergebnis mit dem Original
+    fortsetzung: bool = False
+    plan: list | None = None
+    angehalten: bool = False  # hat seinen Rest an eine Fortsetzung abgegeben
+    beginn: float = 0.0  # Übernahme durch den Sprecher, für erster_ton_s einer Fortsetzung
+    stufe: int = NORMAL  # setzt die Warteschlange
+    nummer: int = 0  # Eingangsnummer, setzt die Warteschlange; eine Fortsetzung erbt sie
 
     def vorbei(self, runde: int) -> bool:
         return self.runde != runde or self.abbruch.is_set()
+
+
+class Warteschlange(queue.Queue):
+    """Aufträge nach (stufe, nummer). Ein Auftrag mit Vorrang zieht die wartenden Aufträge
+    seiner Quelle mit nach vorn: Sonst stünde eine Rückfrage hinter der Antwort, auf die sie
+    folgt, und eine angehaltene Antwort hielte Satz für Satz wieder an. Eine Fortsetzung behält
+    die Nummer des Originals und kommt so vor neuere Aufträge derselben Quelle."""
+
+    def _init(self, maxsize):
+        super()._init(maxsize)
+        self._zaehler = itertools.count(1)
+
+    def _put(self, auftrag):
+        if not auftrag.nummer:
+            auftrag.nummer = next(self._zaehler)
+        if auftrag.vorrang:
+            auftrag.stufe = VORRANG
+            for wartend in self.queue:
+                if auftrag.quelle and wartend.quelle == auftrag.quelle:
+                    wartend.stufe = VORRANG
+        elif auftrag.fortsetzung:
+            auftrag.stufe = FORTSETZUNG
+        self.queue.append(auftrag)
+        geordnet = sorted(self.queue, key=lambda a: (a.stufe, a.nummer))
+        self.queue.clear()
+        self.queue.extend(geordnet)
 
 
 class Dienst:
     def __init__(self, pfad: Path, leerlauf: float):
         self.pfad = pfad
         self.leerlauf = leerlauf
-        self.auftraege: queue.Queue[Auftrag] = queue.Queue()
+        self.auftraege: queue.Queue[Auftrag] = Warteschlange()
         self.runde = 0  # --stopp zaehlt hoch; aeltere Auftraege werden verworfen
         self.zustand = "lädt"
         self.fehler = ""
@@ -762,6 +836,7 @@ class Dienst:
             mit_atem = _feld(anfrage, "mit_atem", bool, False)
             warten = _feld(anfrage, "warten", bool, False)
             liefern = _feld(anfrage, "liefern", bool, False)
+            vorrang = _feld(anfrage, "vorrang", bool, False)
         except (TypeError, ValueError) as e:
             return {"ok": False, "fehler": str(e)}
         if liefern and (warten or conn is None):
@@ -782,9 +857,11 @@ class Dienst:
         # SPRECHEN_UNTERBRECHEN=1 bei jeder Eingabe, und hielte den Dienst samt Modell
         # sonst unbegrenzt am Leben
         self.aktiv = time.monotonic()
+        # Vorrang nur für das, was der Dienst selbst spielt: Ein gelieferter Auftrag klingt auf
+        # einem anderen Gerät, dort ordnen die Sperren des Hook-Skripts die Reihenfolge
         auftrag = Auftrag(text=text, stimme=stimme, tempo=tempo, mit_atem=mit_atem,
                           runde=self.runde, lauter=lauter, quelle=quelle, ansage=ansage,
-                          ziel=conn if liefern else None)
+                          ziel=conn if liefern else None, vorrang=vorrang and not liefern)
         if liefern:
             return self._liefern(auftrag, conn)
         self.auftraege.put(auftrag)
@@ -882,6 +959,10 @@ class Dienst:
             auftrag.abbruch.set()
         if auftrag.vorbei(self.runde):
             self.aktuell = None
+            if auftrag.fortsetzung:
+                # Das Ergebnis teilt sie mit dem Original, dort stand noch nicht abgebrochen
+                auftrag.ergebnis["abgebrochen"] = True
+                log.info("Fortsetzung verworfen (gestoppt)")
             auftrag.fertig.set()
             return False
         return True
@@ -926,7 +1007,11 @@ class Dienst:
             try:
                 if auftrag.stimme not in refs:
                     refs[auftrag.stimme] = qwen.referenz_laden(model, auftrag.stimme)
-                auftrag.text = text_mit_ansage(auftrag, self.letzte_quelle)
+                auftrag.beginn = time.monotonic()
+                if auftrag.plan is not None:
+                    auftrag.plan = plan_mit_ansage(auftrag, self.letzte_quelle)
+                else:
+                    auftrag.text = text_mit_ansage(auftrag, self.letzte_quelle)
                 self._sprechen(model, auftrag, *refs[auftrag.stimme],
                                None if auftrag.mit_atem else self.attenuate)
                 if auftrag.ergebnis.get("audio_s"):
@@ -935,7 +1020,9 @@ class Dienst:
                 # Ohne das endete der Sprecher-Thread, etwa wenn kein Ausgabegeraet da ist,
                 # und der Dienst naehme weiter Auftraege an, ohne je zu sprechen
                 log.exception("Auftrag gescheitert")
-                auftrag.ergebnis = {"abgebrochen": True, "fehler": str(e)}
+                # An Ort und Stelle: Eine Fortsetzung teilt das Ergebnis mit dem Original
+                auftrag.ergebnis.clear()
+                auftrag.ergebnis.update({"abgebrochen": True, "fehler": str(e)})
                 if self._rechenweg_tot():
                     break
                 with self._player_sperre:
@@ -948,7 +1035,9 @@ class Dienst:
                 self.aktuell = None
                 self.spricht = False
                 self.aktiv = time.monotonic()
-                auftrag.fertig.set()
+                if not auftrag.angehalten:
+                    # Angehalten: Die Fortsetzung teilt das Event und setzt es am Ende
+                    auftrag.fertig.set()
                 self._zustand_melden()
 
     def _rechenweg_tot(self) -> bool:
@@ -1038,55 +1127,140 @@ class Dienst:
             log.info("%.1f s auf die Sperre des Players gewartet", gewartet)
         return datei
 
+    def _vorrang_wartet(self, auftrag: Auftrag) -> bool:
+        """Ob ein Auftrag mit Vorrang einer anderen Quelle wartet, der noch gilt (nicht
+        gestoppt, nicht verworfen); Anlass, auftrag anzuhalten."""
+        with self.auftraege.mutex:
+            for wartend in self.auftraege.queue:
+                if (wartend.vorrang and wartend.quelle != auftrag.quelle
+                        and not wartend.vorbei(self.runde)
+                        and not (wartend.quelle and wartend.eingang
+                                 <= self._gestoppt.get(wartend.quelle, -1.0))):
+                    return True
+        return False
+
+    def _anhalten(self, auftrag: Auftrag, rest: list, eingereiht: list) -> bool:
+        """Den Rest von auftrag als Fortsetzung hinter den wartenden Vorrang stellen: die Sätze,
+        die noch nicht gerechnet sind (rest), und die, die im Puffer des Players liegen, aber
+        noch nicht begonnen haben. Ein begonnener Satz ist im Puffer ein neues Stück (der
+        Player schneidet ab, was er abgespielt hat) und bleibt; zurück geht, was unverändert
+        dort liegt (Identität). eingereiht: je Satz [Ton, Satz, Absatzende, zurück]. True, wenn
+        eine Fortsetzung eingereiht ist."""
+        player = self.player
+        zuruecknehmen = all(hasattr(player, n) for n in ("audio_buffer", "buffer_lock"))
+        with self._player_sperre:
+            # Noch einmal unter der Sperre: Ein Stopp markiert unter ihr
+            if auftrag.vorbei(self.runde) or not self._vorrang_wartet(auftrag):
+                return False
+            if zuruecknehmen and eingereiht:
+                with player.buffer_lock:
+                    behalten = []
+                    for stueck in player.audio_buffer:
+                        eigen = next((e for e in eingereiht if e[0] is stueck), None)
+                        if eigen is None:
+                            behalten.append(stueck)
+                        else:
+                            eigen[3] = True
+                    player.audio_buffer.clear()
+                    player.audio_buffer.extend(behalten)
+        # Zurückgenommene Sätze behalten ihren Ton: Auf einem langsamen Gerät (M1: 8 s für einen
+        # Satz) kostete Neurechnen sonst so viel wie die Ansage selbst
+        plan = [(e[1], e[2], e[0]) for e in eingereiht if e[3]] + list(rest)
+        if not plan:
+            return False
+        fortsetzung = Auftrag(
+            text=" ".join(e[0] for e in plan), stimme=auftrag.stimme, tempo=auftrag.tempo,
+            mit_atem=auftrag.mit_atem, runde=auftrag.runde, lauter=auftrag.lauter,
+            quelle=auftrag.quelle, ansage=auftrag.ansage, eingang=auftrag.eingang,
+            fertig=auftrag.fertig, abbruch=auftrag.abbruch, ergebnis=auftrag.ergebnis,
+            fortsetzung=True, plan=plan, nummer=auftrag.nummer)
+        # Erst einreihen, dann als angehalten markieren: Sonst setzte niemand fertig, wenn
+        # dazwischen etwas schiefginge
+        self.auftraege.put(fortsetzung)
+        auftrag.angehalten = True
+        log.info("Für eine Ansage angehalten, %d Stück(e) folgen danach", len(plan))
+        return True
+
+    def _ablaufen(self, auftrag: Auftrag, eingereiht: list, anhalten: bool) -> None:
+        """Wie wait_for_drain, aber in Runden: Kommt ein Auftrag mit Vorrang, während der Rest
+        abläuft (der Dienst rechnet schneller, als er spricht), hält auftrag auch hier an."""
+        ereignis = getattr(self.player, "drain_event", None)
+        if ereignis is None or not anhalten:
+            self.player.wait_for_drain()
+            return
+        while getattr(self.player, "stream", None) is not None and not ereignis.wait(ABLAUF_RUNDE):
+            if auftrag.vorbei(self.runde):
+                return
+            if not auftrag.angehalten and self._vorrang_wartet(auftrag):
+                self._anhalten(auftrag, [], eingereiht)
+
     def _ausgeben(self, model, auftrag: Auftrag, ref_audio, ref_text: str, attenuate) -> None:
-        plan = stuecke(auftrag.text)
-        ton: list[bytes] = []  # was der Lautsprecher bekommt, für LETZTE_PCM
+        plan = auftrag.plan if auftrag.plan is not None else stuecke(auftrag.text)
+        # Je Satz im Puffer: [Ton, Satz, Absatzende, zurückgenommen], für _anhalten und
+        # LETZTE_PCM (was der Lautsprecher bekommt)
+        eingereiht: list[list] = []
+        # Anhalten für eine Ansage nur, was der Dienst selbst spielt und selbst keinen Vorrang
+        # hat; je Teil höchstens einmal
+        anhalten = auftrag.ziel is None and not auftrag.vorrang
         erster_ton = None
         rechnen = atem = audio_s = 0.0
         ausgelassen = 0
         atemzuege = None if attenuate is None else 0  # None: nicht abgesenkt
-        for satz, absatzende in plan:
+        for i, eintrag in enumerate(plan):
+            satz, absatzende = eintrag[0], eintrag[1]
+            # Ton eines Satzes, den _anhalten fertig gerechnet aus dem Puffer zurücknahm
+            vorab = eintrag[2] if len(eintrag) > 2 else None
             if auftrag.ziel is None and LETZTE_PCM.with_name(STUMM).exists():
                 # Auch für einen Auftrag, der nach dem Stopp des Stummschalters ankam
                 log.info("Stumm geschaltet, Auftrag ohne Ton beendet")
                 auftrag.abbruch.set()
             if auftrag.vorbei(self.runde):
                 break
-            t = time.monotonic()
-            audio = None
-            try:
-                for _ in range(qwen.MAX_ATTEMPTS):
-                    audio = qwen.synthesize_chunk(model, satz, ref_audio, ref_text,
-                                                  abbruch=auftrag.abbruch)
-                    if audio is not None:
-                        break
-            except Exception:  # unter Windows endet ein Stopp mitten im Satz mit einer Ausnahme
-                if not auftrag.vorbei(self.runde):
-                    raise
+            if (i and anhalten and self._vorrang_wartet(auftrag)
+                    and self._anhalten(auftrag, plan[i:], eingereiht)):
                 break
-            rechnen += time.monotonic() - t
-            if audio is None:
-                ausgelassen += 1
-                log.error("Stück ausgelassen: %.80s", satz)
-                continue
-            if attenuate is not None:
+            if vorab is not None:
+                audio = vorab
+            else:
                 t = time.monotonic()
+                audio = None
                 try:
-                    audio, n = attenuate(audio, qwen.SAMPLE_RATE)
-                    atemzuege += n
-                except Exception:
-                    # Etwa das Modell der Erkennung nicht ladbar, weil das Netz fehlt: Der Satz
-                    # klingt dann mit Atem, statt dass der ganze Auftrag scheitert. Danach bleibt
-                    # die Absenkung bis zum Neustart des Dienstes aus, sonst versuchte jeder Satz
-                    # den Download erneut und schriebe denselben Fehler ins Protokoll
-                    log.exception("Atem nicht abgesenkt, bis zum Neustart des Dienstes aus")
-                    self.atem = "fehler"
-                    self.attenuate = attenuate = None
-                    atemzuege = None
-                atem += time.monotonic() - t
-            audio = nachbearbeiten(audio, auftrag.tempo, auftrag.lauter)
-            pause = PAUSE_ABSATZ if absatzende else PAUSE_SATZ
-            audio = np.concatenate([audio, np.zeros(int(qwen.SAMPLE_RATE * pause), np.float32)])
+                    for _ in range(qwen.MAX_ATTEMPTS):
+                        audio = qwen.synthesize_chunk(model, satz, ref_audio, ref_text,
+                                                      abbruch=auftrag.abbruch)
+                        if audio is not None:
+                            break
+                except Exception:  # unter Windows endet ein Stopp mitten im Satz so
+                    if not auftrag.vorbei(self.runde):
+                        raise
+                    break
+                rechnen += time.monotonic() - t
+                if audio is None:
+                    ausgelassen += 1
+                    log.error("Stück ausgelassen: %.80s", satz)
+                    continue
+                if attenuate is not None:
+                    t = time.monotonic()
+                    try:
+                        audio, n = attenuate(audio, qwen.SAMPLE_RATE)
+                        atemzuege += n
+                    except Exception:
+                        # Etwa das Modell der Erkennung nicht ladbar, weil das Netz fehlt: Der
+                        # Satz klingt dann mit Atem, statt dass der ganze Auftrag scheitert.
+                        # Danach bleibt die Absenkung bis zum Neustart des Dienstes aus, sonst
+                        # versuchte jeder Satz den Download erneut und schriebe denselben Fehler
+                        # ins Protokoll
+                        log.exception("Atem nicht abgesenkt, bis zum Neustart des Dienstes aus")
+                        self.atem = "fehler"
+                        self.attenuate = attenuate = None
+                        atemzuege = None
+                    atem += time.monotonic() - t
+                audio = nachbearbeiten(audio, auftrag.tempo, auftrag.lauter)
+                pause = PAUSE_ABSATZ if absatzende else PAUSE_SATZ
+                # float32 und einteilig: Dann reiht queue_audio genau dieses Objekt ein, und
+                # _anhalten erkennt es im Puffer wieder
+                audio = np.ascontiguousarray(np.concatenate(
+                    [audio, np.zeros(int(qwen.SAMPLE_RATE * pause), np.float32)]), np.float32)
             if auftrag.ziel is not None:
                 # Ton an den Aufrufer statt in den Lautsprecher. Bricht dessen Verbindung
                 # ab (Player beendet, Netz weg), endet der Auftrag hier
@@ -1100,10 +1274,13 @@ class Dienst:
                     if auftrag.vorbei(self.runde):
                         break
                     self.player.queue_audio(audio)
-                ton.append(pcm(audio))
+                eingereiht.append([audio, satz, absatzende, False])
             audio_s += len(audio) / qwen.SAMPLE_RATE
             if erster_ton is None:
-                erster_ton = time.monotonic() - auftrag.eingang
+                # Eine Fortsetzung ab ihrer Übernahme: Ab dem Eingang des Originals zählte
+                # sie die Antwort davor und die Ansage mit
+                start = auftrag.beginn if auftrag.fortsetzung else auftrag.eingang
+                erster_ton = time.monotonic() - start
         if auftrag.ziel is None:
             # Ein kurzer Auftrag erreicht die Puffergrenze des Players nie, dann startet
             # erst wait_for_drain den Stream. Das geschieht hier unter der Sperre: Ohne sie
@@ -1113,17 +1290,28 @@ class Dienst:
                         and self.player.buffered_samples() > 0):
                     self.player.start_stream()
             if not auftrag.vorbei(self.runde):
-                self.player.wait_for_drain()
+                self._ablaufen(auftrag, eingereiht, anhalten)
             with self._player_sperre:
                 self.player.stop_stream()
-            letzte_schreiben(b"".join(ton))
-        auftrag.ergebnis = self.letzter = {
+            letzte_schreiben(b"".join(pcm(e[0]) for e in eingereiht if not e[3]))
+            audio_s -= sum(len(e[0]) for e in eingereiht if e[3]) / qwen.SAMPLE_RATE
+        werte = {
             "stuecke": len(plan), "ausgelassen": ausgelassen,
             "erster_ton_s": round(erster_ton or 0.0, 2),
             "rechenzeit_s": round(rechnen, 2), "atem_s": round(atem, 2), "atemzuege": atemzuege,
             "audio_s": round(audio_s, 1), "abgebrochen": auftrag.vorbei(self.runde),
             "geliefert": auftrag.ziel is not None}
-        log.info("Auftrag: %s", json.dumps(self.letzter, ensure_ascii=False))
+        if auftrag.angehalten:
+            werte["angehalten"] = True
+        if auftrag.fortsetzung:
+            werte["fortsetzung"] = True
+            werte["teile"] = auftrag.ergebnis.get("teile", 1) + 1
+        # An Ort und Stelle: Original und Fortsetzung teilen das Ergebnis, das --warten
+        # zurückgibt; es trägt am Ende die Werte des letzten Teils
+        auftrag.ergebnis.clear()
+        auftrag.ergebnis.update(werte)
+        self.letzter = auftrag.ergebnis
+        log.info("Auftrag: %s", json.dumps(werte, ensure_ascii=False))
 
 
 def pcm(audio: np.ndarray) -> bytes:
@@ -1413,6 +1601,11 @@ def main() -> int:
     parser.add_argument("--ansage", default="",
                         help="mit --quelle: Satz, der vorangestellt wird, wenn zuletzt eine "
                              "andere Quelle sprach, etwa \"Aus Projekt X.\"")
+    parser.add_argument("--vorrang", action="store_true",
+                        help="vor alle wartenden Aufträge anderer Quellen einreihen; eine Antwort "
+                             "einer anderen Quelle, die der Dienst gerade selbst spielt, hält "
+                             "nach dem laufenden Satz an und folgt danach (für Rückfragen und "
+                             "Freigaben)")
     parser.add_argument("--leerlauf", type=float, default=None, help=argparse.SUPPRESS)
     args = parser.parse_args()
 
@@ -1484,6 +1677,8 @@ def main() -> int:
     anfrage = {"cmd": "sprich", "text": text, "stimme": args.stimme, "tempo": args.tempo,
                "lauter": args.lauter, "quelle": args.quelle, "ansage": args.ansage,
                "mit_atem": args.mit_atem}
+    if args.vorrang:
+        anfrage["vorrang"] = True
     if args.liefern:
         fremden_auftrag_merken(text, args.stimme, args.quelle, args.ansage)
         try:

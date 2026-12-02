@@ -6,6 +6,58 @@ dokumentiert.
 Das Format orientiert sich an [Keep a Changelog](https://keepachangelog.com/de/1.1.0/),
 und dieses Projekt folgt [Semantic Versioning](https://semver.org/lang/de/).
 
+## [0.33.0] - 2026-12-02: Abbrüche ansagen, Rückfragen zuerst
+
+### Hinzugefügt
+
+- **`$sprechen` für die Codex CLI.** Der Prompt-Hook erkennt neben `/sprechen` auch `$sprechen`
+  mit denselben Argumenten. Codex lehnt `/sprechen` als unbekannten Befehl ab, bevor ein Hook
+  die Eingabe sieht; `$sprechen` reicht es unverändert weiter. Mit Codex 0.172.0 und 0.173.0
+  sprachen die Hooks für Start, Eingabe und Ende, „Psst“ brach die Ausgabe ab, und
+  `$sprechen aus` schaltete ab. Eingerichtet wird in Codex von Hand, siehe „In Codex“ in
+  `integrationen/claude-code/README.md`.
+- **Abbruch durch Fehler ansagen.** Endet ein Zug mit einem Fehler der API, läuft statt Stop der
+  Hook StopFailure, und bisher blieb es still. Der Unterbefehl `abbruch` sagt einen festen Satz
+  nach dem Fehler und nennt, was zu tun ist; beim Abo-Limit auch die Uhrzeit: „Das
+  Fünf-Stunden-Limit ist erreicht. Es geht um dreiundzwanzig Uhr vierzig weiter.“ Den Fehlertext
+  selbst spricht er nie. Ein Limit oder ein Fehler des Kontos klingt einmal in zehn Minuten für
+  alle Sitzungen, die übrigen einmal je Sitzung; jeder Abbruch schreibt eine Zeile in
+  `wiedergabe.log`.
+- **Rückfragen und Freigaben zuerst.** `sprechen.sh --vorrang` stellt einen Auftrag vor die
+  wartenden anderer Quellen und nimmt die wartenden seiner Quelle mit. Spricht der Dienst gerade
+  eine Antwort einer anderen Sitzung, hält sie nach dem laufenden Satz an; was schon gerechnet,
+  aber noch nicht zu hören war, nimmt er aus dem Puffer zurück und spielt es danach, ohne neu zu
+  rechnen. `frage`, `freigabe` und `notification` mit festem Satz geben die Option mit. Gilt nur,
+  wo der Dienst selbst spielt, nicht im Fernbetrieb, auf einem anderen Gerät der Gerätewahl und
+  unter Windows.
+
+### Geändert
+
+- **`eintragen` trägt StopFailure immer ein**, mit dem Präfix des Stop-Hooks (etwa
+  `SPRECHEN_ENTFERNT`). Eine bestehende Einrichtung braucht einmal `eintragen`; bis dahin meldet
+  `pruefen` einen Hinweis.
+- **Welche Sprechmarke zählt.** Nur eine Marke außerhalb eines Codeblocks, die eine Zeile beginnt
+  oder die Antwort beendet; eine Marke in Backticks, in einem Zitat oder mitten im Text ist ein
+  Beispiel und klingt nicht. Eine Erwähnung ohne `-->` verschluckt nicht mehr den Text bis zur
+  echten Marke. Steht die Marke nur als Beispiel da, heißt die Zeile in `wiedergabe.log`
+  „Sprechmarke nur als Beispiel“ statt „Antwort ohne Sprechmarke“. `sprechen.md` verlangt die
+  Marke „allein auf der letzten Zeile“.
+- **CI:** Der Job `hoerfassung` lässt drei übersprungene Tests zu statt zwei; der neue Test gegen
+  den Player von mlx-audio überspringt sich dort wie der bestehende.
+
+### Gemessen
+
+- **Sprechmarken** am 02.12.2026 an rund 1 000 Antworten mit Marke aus einem Monat: Keine echte
+  Marke stand anders als die neue Regel verlangt, vier Beispiele hätten bisher geklungen.
+- **StopFailure** mit Claude Code 2.1.334 gegen einen nachgebauten Server der API: Im Modus des
+  Agent SDK kommt StopFailure statt Stop, Notification kommt nicht; 429 ergibt `rate_limit`, 529
+  `server_error`, 400 `unknown`. Mit `claude -p` beendet Claude Code den Hook, bevor Python
+  startet (anthropics/claude-code#101420).
+- **Vorrang** mit zwei Testquellen: Mac mini (M4 Pro) Rückfrage nach 4,4 bis 4,6 s, auch als die
+  lange Antwort schon ganz gerechnet war; MacBook Pro M1 nach 11 s statt rund 60 s. Der M4 Pro
+  rechnet eine Antwort in 0,43 ihrer Spieldauer (Median über 857 Aufträge), deshalb liegt sie oft
+  schon ganz im Puffer des Players.
+
 ## [0.32.0] - 2026-12-02: Rückfragen und Freigaben sofort ansagen
 
 ### Hinzugefügt
@@ -1024,6 +1076,7 @@ es die Referenz bei jedem Satz neu kodiert.
 - **Test der Hörfassung** mit einem selbst erzeugten Test-PDF und erwarteter Ausgabe von
   `hoerfassung.py` und `pruefen.py`, als eigener Job in der CI
 
+[0.33.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.33.0
 [0.32.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.32.0
 [0.31.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.31.0
 [0.30.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.30.0

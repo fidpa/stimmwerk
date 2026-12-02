@@ -11,6 +11,7 @@
 #   ./sprechen.sh --liefern "Text" | <player>       # Ton als PCM nach stdout, etwa über ssh
 #   ./sprechen.sh --datei "Text"                    # als MP3 ablegen, Pfad ausgeben
 #   ./sprechen.sh --quelle ID --ansage "Aus X." -   # Kennung des Aufrufers mitgeben
+#   ./sprechen.sh --quelle ID --vorrang "Frage"     # vor wartende Antworten anderer Quellen
 #   ./sprechen.sh --stopp [--quelle ID [--sonst-aktuell]] | --status | --beenden
 #   ./sprechen.sh --vorstart                        # Dienst starten, sofort zurück
 #

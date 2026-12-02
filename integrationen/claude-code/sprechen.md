@@ -60,7 +60,8 @@ abgefangen, `pruefen` im Terminal zeigt, was fehlt.“
 
 ## Sonst: Modus einschalten
 
-Für den Rest dieser Sitzung endet **jede** Antwort mit genau einer Sprechmarke als HTML-Kommentar:
+Für den Rest dieser Sitzung endet **jede** Antwort mit genau einer Sprechmarke als HTML-Kommentar,
+allein auf der letzten Zeile:
 
 ```
 <!-- sprechen: Gesprochene Fassung in ganzen Sätzen. -->
@@ -134,6 +135,7 @@ Der Gesprächsmodus ist an.
 <!-- sprechen: Der Gesprächsmodus ist an. -->
 ```
 
-Voraussetzung sind die Hooks Stop und UserPromptSubmit in den Einstellungen; SessionStart und
-die Ansage beim Warten (Notification, PreToolUse, PermissionRequest) sind optional.
+Voraussetzung sind die Hooks Stop und UserPromptSubmit in den Einstellungen; StopFailure sagt
+einen Abbruch durch Fehler an, SessionStart und die Ansage beim Warten (Notification, PreToolUse,
+PermissionRequest) sind optional.
 Einrichtung und Grenzen: `integrationen/claude-code/README.md` in Stimmwerk.
