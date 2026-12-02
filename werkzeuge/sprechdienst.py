@@ -65,7 +65,8 @@ Aufbau:
       PCM in LETZTE_PCM ab, auch abgebrochen; das Tastenkürzel „Nochmal“ des Hook-Skripts
       spielt es erneut.
       Liegt daneben die Datei STUMM (/sprechen stumm des Hook-Skripts), spielt er nichts
-      selbst ab und beendet solche Aufträge vor dem nächsten Satz; --liefern bleibt.
+      selbst ab und beendet solche Aufträge vor dem nächsten Satz; --liefern bleibt. Nennt
+      ihre zweite Zeile eine Frist, die vorbei ist, gilt sie nicht mehr (_stumm).
       Solange er selbst abspielt, hält er dort auch die Sperre SPERRE, die der Player des
       Hook-Skripts nimmt. Antworten anderer Rechner, die auf diesem Gerät spielen, laufen so
       vor oder nach seiner eigenen, nicht darüber.
@@ -194,9 +195,24 @@ VERLAUF_QUELLE = "verlauf"
 # Ansage der Hooks (ansage im Hook-Skript): „Aus <Projekt>.“
 ANSAGE_PROJEKT = re.compile(r"Aus (.+?)\.?")
 # Stummschalter des Hook-Skripts (/sprechen stumm), im selben Ordner wie LETZTE_PCM: Solange
-# die Datei liegt, spielt der Dienst nichts selbst ab. Geliefert wird weiter, über den Ton
-# entscheidet dann das Gerät, das spielt
+# die Datei liegt und ihre Frist nicht vorbei ist (_stumm), spielt der Dienst nichts selbst ab.
+# Geliefert wird weiter, über den Ton entscheidet dann das Gerät, das spielt
 STUMM = "stumm"
+
+
+def _stumm() -> bool:
+    """Ob der Stummschalter gilt, nach denselben Regeln wie stumm_lesen im Hook-Skript: Ohne
+    Datei laut; die zweite Zeile ist die Frist in Sekunden seit 1970, nur Ziffern, und ist sie
+    vorbei, gilt die Datei nicht mehr. Ohne Frist, mit einer Zeile, die keine Zahl ist, oder
+    unlesbar gilt stumm. Wegräumen tut der Dienst sie nicht, das tun die Hooks."""
+    try:
+        inhalt = LETZTE_PCM.with_name(STUMM).read_text(encoding="utf-8", errors="replace")
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except OSError:
+        return True
+    frist = (inhalt.splitlines()[1:2] or [""])[0].strip()
+    return not (frist and not frist.strip("0123456789") and int(frist) <= time.time())
 # Sperre des Geräts, das spielt, wie im Hook-Skript (SPERRE_PY). Ein anderer Rechner spielt seine
 # Antworten über ssh mit dieser Sperre auf diesem Mac ab. Der Dienst nimmt sie, solange er selbst
 # spielt, sonst klängen beide übereinander: Einen gelieferten Auftrag hakt er ab, sobald der Ton
@@ -1210,7 +1226,7 @@ class Dienst:
             satz, absatzende = eintrag[0], eintrag[1]
             # Ton eines Satzes, den _anhalten fertig gerechnet aus dem Puffer zurücknahm
             vorab = eintrag[2] if len(eintrag) > 2 else None
-            if auftrag.ziel is None and LETZTE_PCM.with_name(STUMM).exists():
+            if auftrag.ziel is None and _stumm():
                 # Auch für einen Auftrag, der nach dem Stopp des Stummschalters ankam
                 log.info("Stumm geschaltet, Auftrag ohne Ton beendet")
                 auftrag.abbruch.set()

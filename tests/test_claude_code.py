@@ -1628,6 +1628,34 @@ class SperreAmPlayer(unittest.TestCase):
         self.assertEqual(self._ablauf(), [])
         self.assertFalse((self.sperre.parent / "letzte.pcm").exists())
 
+    def test_abgelaufene_frist_spielt_und_raeumt_auf(self):
+        # Zweite Zeile: Frist in Sekunden seit 1970. Vorbei heißt laut, die Datei geht weg,
+        # damit auch die App und ältere Hooks auf diesem Gerät wieder laut sind
+        self.sperre.parent.mkdir(parents=True)
+        stumm = self.sperre.parent / "stumm"
+        stumm.write_text("1700000000\n1700000100\n", encoding="utf-8")
+        a = self._player("a", dauer=0)
+        a.stdin.write(b"PCM")
+        a.stdin.close()
+        self.assertEqual(a.wait(timeout=10), 0)
+        self.assertEqual(self._ablauf(), ["start", "a", "ende", "a"])
+        self.assertEqual(sorted(p.name for p in self.sperre.parent.iterdir()),
+                         ["letzte.pcm", "player.lock"])
+
+    def test_laufende_oder_kaputte_frist_bleibt_stumm(self):
+        self.sperre.parent.mkdir(parents=True)
+        stumm = self.sperre.parent / "stumm"
+        for inhalt in (f"1700000000\n{int(time.time()) + 600}\n", "1700000000\nbald\n",
+                       "1700000000\n-5\n", ""):
+            with self.subTest(inhalt=inhalt):
+                stumm.write_text(inhalt, encoding="utf-8")
+                a = self._player("a", dauer=0)
+                a.stdin.write(b"PCM")
+                a.stdin.close()
+                self.assertEqual(a.wait(timeout=10), self.c.STUMM_RC)
+                self.assertEqual(stumm.read_text(encoding="utf-8"), inhalt)
+        self.assertEqual(self._ablauf(), [])
+
     def test_ohne_python3_prueft_die_shell_den_stummschalter(self):
         # FERN_PLAYER auf einem Gerät, dessen python3 kein fcntl kennt: ohne Sperre, aber still
         bin_ = self.tmp / "bin"
@@ -1648,6 +1676,34 @@ class SperreAmPlayer(unittest.TestCase):
         lauf = subprocess.run(["/bin/sh", "-c", self.c.FERN_PLAYER], input=b"PCM", env=umgebung,
                               capture_output=True, timeout=10)
         self.assertEqual((lauf.returncode, gespielt.read_bytes()), (0, b"PCM"), lauf.stderr)
+        # Mit Frist: still, solange sie läuft oder keine Zahl ist; danach spielt die Shell,
+        # räumt aber nicht auf, das tut der nächste Leser mit python3
+        for inhalt, still in ((f"1700000000\n{int(time.time()) + 600}\n", True),
+                              ("1700000000\nbald\n", True), ("1700000000\n1700000100\n", False)):
+            with self.subTest(inhalt=inhalt):
+                gespielt.unlink(missing_ok=True)
+                stumm.write_text(inhalt, encoding="utf-8")
+                lauf = subprocess.run(["/bin/sh", "-c", self.c.FERN_PLAYER], input=b"PCM",
+                                      env=umgebung, capture_output=True, timeout=10)
+                self.assertEqual((lauf.returncode, gespielt.exists()),
+                                 (self.c.STUMM_RC, False) if still else (0, True), lauf.stderr)
+                self.assertTrue(stumm.exists())
+
+    def test_fern_stumm_lesen_nennt_beginn_und_frist(self):
+        stumm = self.tmp / ".cache" / "stimmwerk" / "stumm"
+        stumm.parent.mkdir(parents=True)
+        umgebung = {"HOME": str(self.tmp), "PATH": "/usr/bin:/bin"}
+        for inhalt, erwartet in (("1700000000\n1700000100\n", "stumm 1700000000 1700000100\n"),
+                                 ("1700000000\n", "stumm 1700000000\n"), ("", "stumm\n")):
+            with self.subTest(inhalt=inhalt):
+                stumm.write_text(inhalt, encoding="utf-8")
+                lauf = subprocess.run(["/bin/sh", "-c", self.c.FERN_STUMM_LESEN], env=umgebung,
+                                      capture_output=True, text=True, timeout=10)
+                self.assertEqual(lauf.stdout, erwartet)
+        stumm.unlink()
+        lauf = subprocess.run(["/bin/sh", "-c", self.c.FERN_STUMM_LESEN], env=umgebung,
+                              capture_output=True, text=True, timeout=10)
+        self.assertEqual((lauf.returncode, lauf.stdout), (0, ""))
 
     def test_der_ton_wird_fuer_nochmal_mitgeschrieben(self):
         ausgabe = self.tmp / "gespielt.pcm"
@@ -2374,6 +2430,221 @@ class Stummschalter(unittest.TestCase):
                          "Gesprächsmodus: stumm hier und auf buero, mac. /sprechen laut hebt es auf.")
         self.assertEqual(self.protokoll.read_text(encoding="utf-8").count("ssh mac\n"), 1)
 
+    def _zeilen(self, ort: str = "") -> list[str]:
+        return self._stumm(ort).read_text(encoding="utf-8").splitlines()
+
+    def _taste(self) -> str:
+        lauf = subprocess.run([sys.executable, str(SKRIPT), "taste-stumm"], text=True,
+                              capture_output=True, env=self.env, timeout=30)
+        self.assertEqual(lauf.returncode, 0, lauf.stderr)
+        return lauf.stdout.strip()
+
+    def test_frist_auf_allen_geraeten(self):
+        vorher = int(time.time())
+        self.assertRegex(self._prompt("/sprechen stumm 30m"),
+                         r"^Gesprächsmodus: stumm hier und auf buero, mac bis (morgen )?\d\d:\d\d\. "
+                         r"/sprechen laut hebt es früher auf\. Nicht erreicht: schlaeft; dort "
+                         r"klingt es weiter\.$")
+        for ort in ("", "buero", "mac"):
+            with self.subTest(ort=ort):
+                beginn, frist = (int(z) for z in self._zeilen(ort))
+                self.assertLessEqual(vorher, beginn)
+                self.assertEqual(frist, int(self._zeilen()[1]))
+                self.assertLessEqual(abs(frist - vorher - 1800), 5)
+                # Geschrieben unter einem Zwischennamen und umbenannt; nichts bleibt liegen
+                self.assertEqual(sorted(p.name for p in self._stumm(ort).parent.iterdir()
+                                        if "stumm" in p.name), ["stumm"])
+        # Ein zweites stumm gilt, auch ohne Frist
+        self._prompt("/sprechen stumm")
+        self.assertEqual(len(self._zeilen()), 1)
+        self.assertEqual(len(self._zeilen("buero")), 1)
+
+    def test_unverstandene_dauer_schaltet_trotzdem(self):
+        self.env["SPRECHEN_GERAETE"] = "buero"
+        self.assertEqual(self._prompt("/sprechen stumm bitte"),
+                         "Gesprächsmodus: stumm hier und auf buero, mac. /sprechen laut hebt es "
+                         "auf. Die Dauer „bitte“ habe ich nicht verstanden, stumm ohne Frist.")
+        self.assertEqual(len(self._zeilen()), 1)
+        # Nach laut zählt kein weiteres Wort
+        self.assertTrue(self._prompt("/sprechen laut 30m").startswith(
+            "Gesprächsmodus: wieder laut hier"))
+        self.assertFalse(self._stumm().exists())
+
+    def test_standarddauer_nur_aus_der_einstellungsdatei(self):
+        self.env["SPRECHEN_GERAETE"] = "buero"
+        # In der Umgebung gilt sie nicht: Die App ruft taste-stumm ohne sie auf
+        self.env["SPRECHEN_STUMM_DAUER"] = "2h"
+        self._prompt("/sprechen stumm")
+        self.assertEqual(len(self._zeilen()), 1)
+        del self.env["SPRECHEN_STUMM_DAUER"]
+        conf = self.tmp / ".config" / "stimmwerk" / "sprechen.conf"
+        conf.parent.mkdir(parents=True)
+        conf.write_text("SPRECHEN_STUMM_DAUER=2h\n", encoding="utf-8")
+        for eingabe in ("/sprechen stumm", "/sprechen stumm bitte"):
+            with self.subTest(eingabe=eingabe):
+                satz = self._prompt(eingabe)
+                self.assertIn(" bis ", satz)
+                self.assertLessEqual(abs(int(self._zeilen()[1]) - time.time() - 7200), 5)
+        self.assertTrue(satz.endswith("nicht verstanden, es gilt die Standardfrist."), satz)
+        # Eine ausdrückliche Dauer geht vor
+        self._prompt("/sprechen stumm 10 min")
+        self.assertLessEqual(abs(int(self._zeilen()[1]) - time.time() - 600), 5)
+        # taste-stumm: stumm ist an, also laut; dann wieder stumm mit der Standardfrist
+        self.assertTrue(self._taste().startswith("Gesprächsmodus: wieder laut hier"))
+        self.assertRegex(self._taste(), r"^Gesprächsmodus: stumm hier und auf buero, mac bis ")
+        self.assertEqual(len(self._zeilen("buero")), 2)
+        # Ein Wert, der keine Dauer ist, gilt nicht und steht im Protokoll
+        conf.write_text("SPRECHEN_STUMM_DAUER=bald\n", encoding="utf-8")
+        self._prompt("/sprechen stumm")
+        self.assertEqual(len(self._zeilen()), 1)
+        self.assertIn("SPRECHEN_STUMM_DAUER='bald' ist keine Dauer",
+                      (self.tmp / "run" / "stimmwerk" / "wiedergabe.log").read_text())
+
+    def test_abgelaufene_frist_gilt_als_laut(self):
+        self.env["SPRECHEN_GERAETE"] = "buero"
+        self._stumm().parent.mkdir(parents=True)
+        self._stumm().write_text("1700000000\n1700000100\n", encoding="utf-8")
+        # taste-stumm sieht ein lautes Gerät und schaltet stumm, ohne Frist
+        self.assertEqual(self._taste(), "Gesprächsmodus: stumm hier und auf buero, mac. "
+                                        "/sprechen laut hebt es auf.")
+        self.assertEqual(len(self._zeilen()), 1)
+
+
+class Dauer(unittest.TestCase):
+    """/sprechen stumm DAUER: stumm_dauer und _bis_text gegen eine feste Uhrzeit, in einer
+    Zeitzone mit Sommerzeit wie Europe/Berlin, als POSIX-Regel (braucht keine tzdata)."""
+
+    def setUp(self):
+        import claude_sprechen
+        self.c = claude_sprechen
+        alt = os.environ.get("TZ")
+        os.environ["TZ"] = "CET-1CEST,M3.5.0,M10.5.0/3"
+        time.tzset()
+
+        def zurueck():
+            if alt is None:
+                os.environ.pop("TZ", None)
+            else:
+                os.environ["TZ"] = alt
+            time.tzset()
+        self.addCleanup(zurueck)
+        self.jetzt = time.mktime((2026, 12, 2, 14, 10, 0, 0, 0, -1))
+
+    def _bis(self, text: str, jetzt: float | None = None) -> str | None:
+        jetzt = self.jetzt if jetzt is None else jetzt
+        frist, rest = self.c.stumm_dauer(text, jetzt)
+        if frist is None:
+            self.assertEqual(rest, " ".join(text.split()))
+            return None
+        self.assertEqual(rest, "")
+        return self.c._bis_text(frist, jetzt)
+
+    def test_dauern(self):
+        for text, erwartet in (
+                ("30m", "bis 14:40"), ("30 min", "bis 14:40"), ("30 Minuten", "bis 14:40"),
+                ("1 minute", "bis 14:11"), ("30", "bis 14:40"), ("2h", "bis 16:10"),
+                ("2 h", "bis 16:10"), ("2 std", "bis 16:10"), ("1 Stunde", "bis 15:10"),
+                ("2 stunden", "bis 16:10"), ("eine Stunde", "bis 15:10"),
+                ("halbe Stunde", "bis 14:40"), ("eine halbe stunde", "bis 14:40"),
+                ("1h30", "bis 15:40"), ("1 stunde 30", "bis 15:40"), ("1,5h", "bis 15:40"),
+                ("1.5h", "bis 15:40"), ("für 30 Minuten.", "bis 14:40"),
+                ("10h", "bis morgen 00:10"), ("24h", "bis morgen 14:10")):
+            with self.subTest(text=text):
+                self.assertEqual(self._bis(text), erwartet)
+
+    def test_uhrzeiten(self):
+        for text, erwartet in (
+                ("bis 17", "bis 17:00"), ("bis 17:30", "bis 17:30"), ("bis 17.30", "bis 17:30"),
+                ("bis 17 Uhr", "bis 17:00"), ("bis 17h", "bis 17:00"),
+                # Erreicht, auch genau jetzt: morgen
+                ("bis 14:10", "bis morgen 14:10"), ("bis 5", "bis morgen 05:00"),
+                ("bis morgen 7", "bis morgen 07:00"), ("bis morgen 17:30", "bis morgen 17:30")):
+            with self.subTest(text=text):
+                self.assertEqual(self._bis(text), erwartet)
+
+    def test_unverstaendlich_zu_kurz_oder_zu_lang(self):
+        for text in ("0", "30s", "48h", "25h", "bis gleich", "bis 25", "bis 17:60", "bitte",
+                     "bald\nund mehr"):
+            with self.subTest(text=text):
+                self.assertIsNone(self._bis(text))
+        self.assertEqual(self.c.stumm_dauer("", self.jetzt), (None, ""))
+        lang = "x" * 100
+        self.assertEqual(self.c.stumm_dauer(lang, self.jetzt), (None, lang[:40]))
+
+    def test_morgen_ueber_die_zeitumstellung(self):
+        # Samstag 24.10.2026 17:30, in der Nacht endet die Sommerzeit: bis morgen 17 Uhr sind
+        # 24,5 Stunden, die Uhrzeit stimmt trotzdem
+        jetzt = time.mktime((2026, 10, 24, 17, 30, 0, 0, 0, -1))
+        frist, _ = self.c.stumm_dauer("bis 17", jetzt)
+        self.assertEqual(frist - jetzt, 24.5 * 3600)
+        self.assertEqual(time.strftime("%d.%m. %H:%M", time.localtime(frist)), "25.10. 17:00")
+        self.assertEqual(self.c._bis_text(frist, jetzt), "bis morgen 17:00")
+
+    def test_bis_text_mit_datum(self):
+        self.assertEqual(self.c._bis_text(int(self.jetzt) + 3 * 86400, self.jetzt),
+                         "bis 05.12. 14:10")
+
+    def test_eingabe(self):
+        self.assertEqual(self.c.stumm_aus_eingabe("/sprechen stumm 30m", self.jetzt),
+                         ("stumm", int(self.jetzt) + 1800, ""))
+        self.assertEqual(self.c.stumm_aus_eingabe("$sprechen Stumm. bis gleich", self.jetzt),
+                         ("stumm", None, "bis gleich"))
+        self.assertEqual(self.c.stumm_aus_eingabe("/sprechen laut 30m", self.jetzt),
+                         ("laut", None, ""))
+        self.assertEqual(self.c.stumm_aus_eingabe("/sprechen stumm", self.jetzt),
+                         ("stumm", None, ""))
+        self.assertEqual(self.c.stumm_aus_eingabe("/sprechen aus", self.jetzt), (None, None, ""))
+
+    def test_dauer_fuer_die_einstellung(self):
+        self.assertEqual([self.c.dauer_sekunden(w) for w in ("2h", "1h30", "30", "bis 17", "")],
+                         [7200, 5400, 1800, None, None])
+
+
+class StummLesen(unittest.TestCase):
+    """stumm_lesen und stumm_seit gegen eine Datei unter einem eigenen HOME."""
+
+    def setUp(self):
+        import claude_sprechen
+        self.c = claude_sprechen
+        self.tmp = Path(tempfile.mkdtemp(prefix="stummlesen"))
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.stumm = self.tmp / "stumm"
+        patch = mock.patch.object(claude_sprechen, "player_sperre",
+                                  return_value=self.tmp / "player.lock")
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def test_ohne_datei_laut(self):
+        self.assertIsNone(self.c.stumm_lesen())
+        self.assertIsNone(self.c.stumm_seit())
+
+    def test_ohne_frist_oder_kaputt_stumm(self):
+        for inhalt, erwartet in (("", (0.0, None)), ("1700000000\n", (1700000000.0, None)),
+                                 ("1700000000\nbald\n", (1700000000.0, None)),
+                                 ("1700000000\n+5\n", (1700000000.0, None)),
+                                 ("x\n1900000000\n", (0.0, 1900000000))):
+            with self.subTest(inhalt=inhalt):
+                self.stumm.write_text(inhalt, encoding="utf-8")
+                self.assertEqual(self.c.stumm_lesen(), erwartet)
+                self.assertEqual(self.c.stumm_seit(), erwartet[0])
+                self.assertTrue(self.stumm.exists())
+
+    def test_abgelaufen_laut_und_aufgeraeumt(self):
+        self.stumm.write_text("1700000000\n1700000100\n", encoding="utf-8")
+        # stumm_lesen ändert nichts (pruefen), stumm_seit räumt weg
+        self.assertEqual(self.c.stumm_lesen(), (1700000000.0, 1700000100))
+        self.assertTrue(self.stumm.exists())
+        self.assertIsNone(self.c.stumm_seit())
+        self.assertEqual(list(self.tmp.iterdir()), [])
+
+    def test_neues_stumm_beim_aufraeumen_kommt_zurueck(self):
+        # Zwischen Lesen und Umbenennen kam ein /sprechen stumm mit neuer Frist: Es bleibt
+        neu = f"1700000000\n{int(time.time()) + 600}\n"
+        self.stumm.write_text(neu, encoding="utf-8")
+        self.c._abgelaufene_wegraeumen(self.stumm)
+        self.assertEqual(self.stumm.read_text(encoding="utf-8"), neu)
+        self.assertEqual([p.name for p in self.tmp.iterdir()], ["stumm"])
+
 
 class Sitzungsbeginn(unittest.TestCase):
     """start: Der SessionStart-Hook gibt die Regeln aus sprechen.md als Kontext aus."""
@@ -2567,7 +2838,8 @@ class Pruefen(unittest.TestCase):
             '  *--status*) echo \'{"ok": true, "zustand": "bereit"}\';;\n'
             '  *describe*) echo v9.9.9;;\n'
             '  *leerlauf*) echo "leerlauf 12"; echo "player ffmpeg"\n'
-            '              [ "$ziel" = still ] && echo "stumm 1700000000";;\n'
+            '              [ "$ziel" = still ] && echo "stumm 1700000000"\n'
+            '              [ "$ziel" = abgelaufen ] && echo "stumm 1700000000 1700000100";;\n'
             'esac\n', encoding="utf-8")
         ssh.chmod(0o755)
         self.env = {"PATH": f"{self.bin}:/usr/bin:/bin", "HOME": str(self.tmp)}
@@ -2667,6 +2939,42 @@ class Pruefen(unittest.TestCase):
         self.assertRegex(aus, r"Stumm     Hinweis: still seit \d\d\.\d\d\. \d\d:\d\d, ")
         self.assertNotIn("buero seit", aus)
         self.assertIn("Ergebnis: alles da (2 Hinweise)", aus)
+
+    def test_stumm_mit_frist(self):
+        # Laufende Frist hier, abgelaufene auf einem Gerät: pruefen nennt beide und räumt nichts
+        self._standard("buero abgelaufen")
+        stumm = self.tmp / ".cache" / "stimmwerk" / "stumm"
+        stumm.parent.mkdir(parents=True)
+        inhalt = f"1700000000\n{int(time.time()) + 600}\n"
+        stumm.write_text(inhalt, encoding="utf-8")
+        rc, aus = self._pruefen()
+        self.assertEqual(rc, 0, aus)
+        self.assertRegex(aus, r"Stumm     Hinweis: hier seit \d\d\.\d\d\. \d\d:\d\d bis (morgen )?"
+                              r"\d\d:\d\d, /sprechen laut hebt es früher auf")
+        self.assertRegex(aus, r"Stumm     Hinweis: abgelaufen: Frist um \d\d:\d\d vorbei, die Datei "
+                              r"liegt noch; ein älterer Stand dort bleibt stumm")
+        stumm.write_text("1700000000\n1700000100\n", encoding="utf-8")
+        rc, aus = self._pruefen()
+        self.assertIn("Hinweis: hier: Frist um", aus)
+        self.assertTrue(stumm.exists())
+
+    def test_stumm_dauer_aus_der_datei_und_anderswo(self):
+        self._standard()
+        conf = self.tmp / ".config" / "stimmwerk" / "sprechen.conf"
+        conf.parent.mkdir(parents=True)
+        conf.write_text("SPRECHEN_STUMM_DAUER=bald\n", encoding="utf-8")
+        rc, aus = self._pruefen()
+        self.assertEqual(rc, 1, aus)
+        self.assertIn("FEHLER: SPRECHEN_STUMM_DAUER='bald' ist keine Dauer", aus)
+        conf.write_text("SPRECHEN_STUMM_DAUER=2h\n", encoding="utf-8")
+        skript = "python3 $HOME/hg/integrationen/claude-code/claude_sprechen.py"
+        self._settings({
+            "Stop": self._hook(f"SPRECHEN_GERAETE=buero {skript} stop"),
+            "UserPromptSubmit": self._hook(f"SPRECHEN_STUMM_DAUER=1h {skript} prompt")})
+        rc, aus = self._pruefen()
+        self.assertNotIn("ist keine Dauer", aus)
+        self.assertIn("Hinweis: SPRECHEN_STUMM_DAUER in das Präfix vor dem UserPromptSubmit-Hook "
+                      "gilt nicht", aus)
 
     def test_antwortet_kein_geraet_ist_es_ein_problem(self):
         self._standard("schlaeft")
@@ -3127,6 +3435,18 @@ class Einrichtung(unittest.TestCase):
                 self.assertEqual(rc, 1, ergebnis)
                 self.assertIn("keine Zahl", ergebnis["fehler"])
                 self.assertEqual(conf.read_text(encoding="utf-8"), "SPRECHEN_TEMPO=2.0\n")
+
+    def test_einstellen_prueft_die_stumm_dauer(self):
+        # Gilt nur aus der Datei: env in settings.json überstimmt sie nicht
+        conf = self.tmp / "xdg" / "stimmwerk" / "sprechen.conf"
+        self._schreiben({"env": {"SPRECHEN_STUMM_DAUER": "1h"}})
+        rc, ergebnis = self._json("einstellen", "SPRECHEN_STUMM_DAUER=2h")
+        self.assertEqual((rc, ergebnis["gilt"], ergebnis["ueberstimmt"]), (0, "2h", []), ergebnis)
+        for wert in ("bald", "30s", "48h", "bis 17"):
+            with self.subTest(wert=wert):
+                rc, ergebnis = self._json("einstellen", f"SPRECHEN_STUMM_DAUER={wert}")
+                self.assertEqual(rc, 1, ergebnis)
+                self.assertEqual(conf.read_text(encoding="utf-8"), "SPRECHEN_STUMM_DAUER=2h\n")
 
     def test_einstellen_meldet_was_gilt(self):
         # Danach setzt die Mac-App ihr Häkchen: Datei, darüber env, darüber das Präfix vor Stop

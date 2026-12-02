@@ -1,6 +1,6 @@
 ---
 description: "Gesprächsmodus an oder aus: Claude hängt jeder Antwort eine gesprochene Fassung an, die der Stop-Hook über den Sprechdienst (Qwen3-TTS) vorliest, oder mit datei als eingebettete Audiodatei."
-argument-hint: "[aus | datei | stumm | laut]"
+argument-hint: "[aus | datei | stumm [DAUER] | laut]"
 disable-model-invocation: true
 ---
 

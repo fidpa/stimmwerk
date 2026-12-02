@@ -16,6 +16,18 @@ enum Texte {
     static let ausDerApp = "aus der App"
     static let ausDemKlon = "aus dem Klon"
     static let stumm = "Stumm"
+    /// Menüeintrag bei Stumm mit Frist: „Stumm bis 17:30“, „Stumm bis morgen 07:00“, sonst
+    /// mit Datum, wie _bis_text im Hook-Skript
+    static func stummBis(_ bis: Date) -> String {
+        let format = DateFormatter()
+        format.locale = Locale(identifier: "en_US_POSIX")
+        format.dateFormat = "HH:mm"
+        let uhr = format.string(from: bis)
+        if Calendar.current.isDateInToday(bis) { return "\(stumm) bis \(uhr)" }
+        if Calendar.current.isDateInTomorrow(bis) { return "\(stumm) bis morgen \(uhr)" }
+        format.dateFormat = "dd.MM. HH:mm"
+        return "\(stumm) bis \(format.string(from: bis))"
+    }
     static let stopp = "Stopp"
     static let nochmal = "Nochmal"
     static let verlauf = "Verlauf"

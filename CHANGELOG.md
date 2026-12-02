@@ -6,6 +6,44 @@ dokumentiert.
 Das Format orientiert sich an [Keep a Changelog](https://keepachangelog.com/de/1.1.0/),
 und dieses Projekt folgt [Semantic Versioning](https://semver.org/lang/de/).
 
+## [0.34.0] - 2026-12-02: Stumm mit Frist
+
+### Hinzugefügt
+
+- **Stumm mit Frist.** Hinter `/sprechen stumm` darf eine Dauer oder Uhrzeit stehen: `30m`,
+  `2 stunden`, `1h30`, `eine halbe stunde`, `bis 17`, `bis 17:30`, `bis morgen 7`. Eine Zahl
+  ohne Einheit sind Minuten, eine Dauer liegt zwischen einer Minute und 24 Stunden, eine Uhrzeit,
+  die heute schon erreicht ist, gilt morgen. Die Meldung nennt das Ende („stumm hier und auf
+  macbook bis 17:30“). Was der Hook nicht versteht, schaltet trotzdem stumm, ohne Frist, und die
+  Meldung sagt es. Die Frist steht als zweite Zeile in der Datei `stumm`; Player, Dienst, Hooks
+  und App werten sie selbst aus, und wer auf dem Gerät spielen soll, räumt eine abgelaufene
+  Datei weg. Einen Prozess, der zur Frist löscht, gibt es nicht.
+- **`SPRECHEN_STUMM_DAUER`**: Frist für ein `stumm` ohne Dauer, auch für das Menü der App und
+  `taste-stumm`. Gilt nur aus der Einstellungsdatei, weil die App `taste-stumm` ohne die Umgebung
+  von Claude Code aufruft. Standard leer, also ohne Frist wie bisher. `einstellen` lehnt einen
+  Wert ab, der keine Dauer ist, `pruefen` meldet ihn.
+- **Mac-App:** Der Menüeintrag heißt bei Stumm mit Frist etwa „Stumm bis 17:30“. Zur Frist und
+  nach dem Aufwachen liest die App den Stummschalter einmal neu; eine abgelaufene Frist gilt als
+  laut.
+- **`pruefen`** zeigt im Bereich `Stumm` das Ende der Frist und eine abgelaufene Datei, die noch
+  liegt.
+
+### Geändert
+
+- **Die Datei `stumm` wird ersetzt statt überschrieben**, hier wie auf den anderen Geräten, damit
+  ein Leser nie eine halbe Datei sieht und die App auch eine zweite Frist bemerkt.
+- **Ein Gerät mit älterem Stand** liest nur, ob die Datei da ist. Es bleibt nach der Frist stumm,
+  bis ein Rechner mit diesem Stand dort spielt und dabei aufräumt oder `/sprechen laut` es
+  erreicht. Hooks vor dieser Version lesen `/sprechen stumm 30m` als `stumm` ohne Frist.
+
+### Gemessen
+
+- **Ende zu Ende** am 02.12.2026 mit der neu gebauten App auf einem Mac mini M4 Pro und einem
+  MacBook Pro M1 mit App 0.29.0 in der Gerätewahl: Menüeintrag mit Frist, auch nach einer zweiten
+  Frist; Symbol ohne Schrägstrich zur Frist; ein zweites `stumm` ohne Frist hält über die alte
+  hinaus; auf dem MacBook räumte der Player die abgelaufene Datei weg. Die Befehle für die
+  anderen Geräte liefen dort unter zsh als Login-Shell.
+
 ## [0.33.0] - 2026-12-02: Abbrüche ansagen, Rückfragen zuerst
 
 ### Hinzugefügt
@@ -1076,6 +1114,7 @@ es die Referenz bei jedem Satz neu kodiert.
 - **Test der Hörfassung** mit einem selbst erzeugten Test-PDF und erwarteter Ausgabe von
   `hoerfassung.py` und `pruefen.py`, als eigener Job in der CI
 
+[0.34.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.34.0
 [0.33.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.33.0
 [0.32.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.32.0
 [0.31.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.31.0

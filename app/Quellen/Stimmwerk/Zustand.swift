@@ -4,6 +4,11 @@
 // werkzeuge/sprechdienst.py), der Stummschalter ist die Datei stumm unter ~/.cache/stimmwerk.
 // Beide Ordner beobachtet die App mit einer DispatchSource; ein Wechsel ersetzt die Datei per
 // rename, das meldet der Ordner. Den ausführlichen Status holt sie nur, wenn das Menü aufgeht.
+// Die zweite Zeile von stumm ist eine Frist (/sprechen stumm 30m). Niemand löscht die Datei
+// pünktlich, deshalb liest die App sie zur Frist einmal neu, mit einem Timer auf die Wanduhr,
+// der auch den Ruhezustand übersteht, und nach dem Aufwachen. Das ist kein Takt. Die Regeln
+// sind die von stumm_lesen im Hook-Skript; die App wertet nur die Zahl gegen die Uhr aus.
+import AppKit
 import Darwin
 import Foundation
 
@@ -14,8 +19,11 @@ enum Lage {
 final class Zustand {
     private(set) var lage = Lage.aus
     private(set) var stumm = false
+    /// Ende der Frist des Stummschalters; nil ohne Frist oder wenn nicht stumm
+    private(set) var stummBis: Date?
     var geaendert: (() -> Void)?
     private var quellen: [DispatchSourceFileSystemObject] = []
+    private var fristTimer: DispatchSourceTimer?
 
     func beobachten() {
         for ordner in [Kennung.dienstOrdner, Kennung.stummOrdner] {
@@ -29,6 +37,9 @@ final class Zustand {
             quelle.resume()
             quellen.append(quelle)
         }
+        NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
+        ) { [weak self] _ in self?.lesen() }
         lesen()
     }
 
@@ -47,13 +58,46 @@ final class Zustand {
             default: neu = .aus
             }
         }
-        let neuStumm = FileManager.default.fileExists(
-            atPath: Kennung.stummOrdner.appendingPathComponent(Kennung.stummDatei).path)
-        if neu != lage || neuStumm != stumm {
+        let (neuStumm, neuBis) = Zustand.stummLesen()
+        fristStellen(neuBis)
+        if neu != lage || neuStumm != stumm || neuBis != stummBis {
             lage = neu
             stumm = neuStumm
+            stummBis = neuBis
             geaendert?()
         }
+    }
+
+    /// Stummschalter wie stumm_lesen im Hook-Skript: ohne Datei laut; die zweite Zeile ist die
+    /// Frist in Sekunden seit 1970, nur Ziffern. Vorbei heißt laut. Ohne Frist, mit einer Zeile,
+    /// die keine Zahl ist, oder unlesbar heißt stumm ohne Frist
+    static func stummLesen(jetzt: Date = Date()) -> (stumm: Bool, bis: Date?) {
+        let pfad = Kennung.stummOrdner.appendingPathComponent(Kennung.stummDatei).path
+        guard FileManager.default.fileExists(atPath: pfad) else { return (false, nil) }
+        guard let daten = FileManager.default.contents(atPath: pfad),
+              let text = String(data: daten, encoding: .utf8) else { return (true, nil) }
+        let zeilen = text.split(separator: "\n", omittingEmptySubsequences: false)
+        let zeile = zeilen.count > 1
+            ? zeilen[1].trimmingCharacters(in: .whitespacesAndNewlines) : ""
+        guard !zeile.isEmpty, zeile.allSatisfy({ $0 >= "0" && $0 <= "9" }),
+              let sekunden = Double(zeile) else { return (true, nil) }
+        let bis = Date(timeIntervalSince1970: sekunden)
+        return bis > jetzt ? (true, bis) : (false, nil)
+    }
+
+    /// Einmal zur Frist neu lesen, nicht selbst auf laut stellen: Ein Hook vor v0.34.0 kann die
+    /// Datei inzwischen an Ort und Stelle überschrieben haben, und das meldet der Ordner nicht.
+    /// Die Wanduhr läuft im Ruhezustand weiter; eine Sekunde Zugabe, damit die Frist sicher vorbei
+    /// ist, wenn lesen sie prüft
+    private func fristStellen(_ bis: Date?) {
+        fristTimer?.cancel()
+        fristTimer = nil
+        guard let bis else { return }
+        let timer = DispatchSource.makeTimerSource(queue: .main)
+        timer.schedule(wallDeadline: .now() + max(0, bis.timeIntervalSinceNow) + 1)
+        timer.setEventHandler { [weak self] in self?.lesen() }
+        timer.resume()
+        fristTimer = timer
     }
 
     /// Status des Dienstes über den Socket (eine JSON-Zeile hin, eine zurück), mit kurzer

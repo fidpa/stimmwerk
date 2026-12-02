@@ -85,6 +85,10 @@ des Macs mit der App.
 Socket (Docstring von `werkzeuge/sprechdienst.py`); die App beobachtet diesen Ordner und
 `~/.cache/stimmwerk/stumm`, statt im Takt zu fragen. Die vier Pfeifen stehen als Umriss für
 „aus“, gefüllt für „bereit“, mit Punkt für „lädt“ oder „spricht“, mit Schrägstrich für „stumm“.
+Hat der Stummschalter eine Frist (`/sprechen stumm 30m`), heißt der Menüeintrag etwa „Stumm bis
+17:30“. Zur Frist löscht niemand die Datei; die App liest sie dann einmal neu, mit einem Timer
+auf die Wanduhr, der den Ruhezustand übersteht, und nach dem Aufwachen. Eine abgelaufene Frist
+gilt als laut.
 
 Aus dem DMG oder einem Übergangsordner von macOS (App Translocation) richtet die App nichts ein:
 Der Pfad verschwindet nach dem Auswerfen, und die Hooks endeten dann still. `eintragen` lehnt

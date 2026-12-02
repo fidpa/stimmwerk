@@ -481,6 +481,19 @@ class Stummschalter(unittest.TestCase):
         self.assertNotEqual(self.gespielt, [])
         self.assertFalse(auftrag.ergebnis["abgebrochen"])
 
+    def test_frist_in_der_zweiten_zeile(self):
+        # Wie stumm_lesen im Hook-Skript: vorbei heißt laut, laufend oder kaputt heißt stumm.
+        # Wegräumen tut der Dienst die Datei nicht
+        for inhalt, stumm in (("1700000000\n1700000100\n", False),
+                              (f"1700000000\n{int(time.time()) + 600}\n", True),
+                              ("1700000000\nbald\n", True), ("", True)):
+            with self.subTest(inhalt=inhalt):
+                self.stumm.write_text(inhalt, encoding="utf-8")
+                self.assertEqual(self.s._stumm(), stumm)
+                self.assertTrue(self.stumm.exists())
+        self.stumm.unlink()
+        self.assertFalse(self.s._stumm())
+
     def test_geliefert_wird_trotzdem(self):
         auftrag = self._auftrag(ziel=self.dienst_seite)
         # Lesen in einem eigenen Thread wie bei Liefern: Der Puffer eines socketpair fasst nur

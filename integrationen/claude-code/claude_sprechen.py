@@ -30,6 +30,7 @@ Usage (als Hook, Eingabe ist das Hook-JSON auf stdin; Einrichtung: README.md dan
     python3 integrationen/claude-code/claude_sprechen.py nochmal N | --kennung ID   aus dem Verlauf
     python3 integrationen/claude-code/claude_sprechen.py verlauf [--json [--anzahl N]] | --loeschen
     python3 integrationen/claude-code/claude_sprechen.py taste-stumm  alle Geräte stumm oder laut
+        (stumm mit SPRECHEN_STUMM_DAUER, wenn die Einstellungsdatei sie setzt)
     python3 integrationen/claude-code/claude_sprechen.py datei TEXT   Datei ohne .venv, Ton über ssh
 
 Was die Hooks tun, wann sie stumm bleiben und wie Fernbetrieb und Gerätewahl zusammenspielen,
@@ -73,7 +74,8 @@ steht in README.md daneben; hier nur das Nötigste zum Lesen des Codes:
   Sicherung; ein Symlink settings.json bleibt ein Symlink.
 - einstellen schreibt eine Zeile in die Einstellungsdatei und meldet, wenn settings.json den
   Wert überstimmt, mit --json auch den Wert, der für den Stop-Hook gilt (gilt). Eine Stimme,
-  die es nicht gibt, und ein Tempo außerhalb von TEMPO_BEREICH lehnt es ab.
+  die es nicht gibt, ein Tempo außerhalb von TEMPO_BEREICH und eine Stumm-Dauer, die
+  dauer_sekunden nicht versteht, lehnt es ab.
 - Der SessionStart- und der Prompt-Hook starten im Modus an oder datei den Dienst vor
   (sprechen.sh --vorstart), wenn er hier läuft und noch nicht gestartet ist: Das Modell lädt,
   während Claude schreibt.
@@ -87,6 +89,11 @@ steht in README.md daneben; hier nur das Nötigste zum Lesen des Codes:
   auf diesem Gerät, auf den Geräten der Gerätewahl und dem Mac, der rechnet, an oder löschen
   sie. Wo sie liegt, spielt nichts (SPERRE_PY, FERN_PLAYER, abspielen, sprechen_lassen, dazu
   der Dienst selbst, sprechdienst.py); der Modus der Sitzungen bleibt, wie er war.
+  /sprechen stumm DAUER (30m, 2h, bis 17:30; stumm_dauer) schreibt eine Frist in die zweite
+  Zeile, ohne Dauer gilt SPRECHEN_STUMM_DAUER. Ist sie vorbei, gilt die Datei nicht mehr, und
+  wer sie liest und spielen will, räumt sie weg (stumm_seit, SPERRE_PY). Einen Prozess, der zur
+  Frist löscht, gibt es nicht: Ein älterer Stand auf einem Gerät bleibt stumm, bis ein neuer
+  Leser dort spielt oder /sprechen laut ihn erreicht.
 - Unter Windows (WINDOWS) ohne SPERRE_PY: Gespielt wird immer im Hintergrundprozess mit ffplay,
   ob der Ton aus dem Fernbetrieb kommt oder vom Dienst hier (nach einrichten.sh, Vulkan-Karte;
   er liefert nur, kern_befehl). Der Hintergrundprozess sperrt mit msvcrt, nennt sich in
@@ -127,6 +134,9 @@ der Datei (konfig_anwenden):
                        endet (Standard: 1200, mindestens 60); liest der Dienst selbst
     SPRECHEN_AUSGABE   Ausgabegerät des Sprechdienstes auf diesem Gerät, Name oder Nummer wie
                        in sounddevice (Standard: das Standardgerät); liest der Dienst selbst
+    SPRECHEN_STUMM_DAUER  Frist für ein stumm ohne Dauer, auch über taste-stumm (30m, 2h, 1h30;
+                       Standard: keine). Gilt nur aus der Einstellungsdatei: Die App ruft
+                       taste-stumm ohne die Umgebung von Claude Code auf
 
 Hooks laufen außerhalb einer Bash-Sandbox; nur dort stehen Metal und Audio zur Verfügung.
 Fehler gehen nach stderr und brechen die Sitzung nie ab (Exit 0). Nur Standardbibliothek.
@@ -194,6 +204,21 @@ VORSPANN_DATEI = ("Der Gesprächsmodus dieser Sitzung steht auf Datei (/sprechen
 SPRECHEN_EINGABE = re.compile(r"\s*[/$]sprechen(?:\s+(.*))?\Z", re.DOTALL)
 # /sprechen stumm und laut: Stummschalter für alle Sitzungen, der Prompt-Hook erledigt sie
 SCHALTER = ("stumm", "laut")
+# /sprechen stumm DAUER (stumm_dauer): die Wörter, die der Parser kennt. Der Port nach voicemill
+# tauscht diese Tabelle, die Regeln bleiben
+STUMM_FUER = "für"
+STUMM_BIS = "bis"
+STUMM_MORGEN = "morgen"
+STUMM_UHR = ("uhr", "h")
+STUMM_EINE = "eine"
+STUMM_HALBE_STUNDE = ("halbe stunde", "eine halbe stunde")
+STUMM_MINUTEN = ("m", "min", "minute", "minuten")
+STUMM_STUNDEN = ("h", "std", "stunde", "stunden")
+STUMM_DAUER_GRENZEN = (60, 24 * 3600)  # Sekunden; länger ist vergessen, dafür gibt es stumm
+STUMM_HINWEIS_MAX = 40  # Zeichen einer unverständlichen Dauer, die die Meldung wiederholt
+# Standardfrist für ein stumm ohne Dauer, auch für taste-stumm aus Menü und Tastenkürzel. Gilt nur
+# aus der Einstellungsdatei: Die App ruft taste-stumm ohne die Umgebung von Claude Code auf
+STUMM_DAUER = "SPRECHEN_STUMM_DAUER"
 # Sekunden; ältere Dateien unter modus/ und gesprochen/ räumt das nächste Schreiben dort weg
 MODUS_HALTEN = 30 * 24 * 3600
 # Notification: ein fester Satz je Typ. idle_prompt fehlt mit Absicht: Er kommt rund 60 s nach
@@ -446,7 +471,10 @@ SPIELER_WAHL = (
 # (Stoppwort der eigenen Sitzung, ssh fort): Sonst spielte der Player noch die Puffer von
 # Halter und Pipe aus, länger als einst mit exec
 # Liegt STUMM neben der Sperrdatei, endet der Halter mit STUMM_RC, sobald er die Sperre hat,
-# und der Player startet nicht (Stummschalter, stumm_schalten)
+# und der Player startet nicht (Stummschalter, stumm_schalten). Nennt ihre zweite Zeile eine
+# Frist, die vorbei ist, spielt er und räumt die Datei weg, wie stumm_seit: erst unter eigenem
+# Namen, damit ein /sprechen stumm, das gerade dazwischenkommt, nicht verloren geht. Eine
+# unlesbare Datei oder eine Zeile, die keine Zahl ist, gilt als stumm
 SPERRE_DATEI = "$HOME/.cache/stimmwerk/player.lock"
 LETZTE_PCM = "letzte.pcm"
 STUMM = "stumm"
@@ -479,7 +507,21 @@ SPERRE_PY = (
     "    time.sleep(0.2)\n"
     "if os.getppid() != eltern or eltern == 1:\n"
     "    sys.exit(0)\n"
-    f"if os.path.exists(os.path.join(os.path.dirname(sys.argv[1]), {STUMM!r})):\n"
+    f"p = os.path.join(os.path.dirname(sys.argv[1]), {STUMM!r})\n"
+    "try:\n"
+    "    b = (open(p).read().splitlines()[1:2] or [''])[0].strip()\n"
+    "    if not (b and not b.strip('0123456789') and int(b) <= time.time()):\n"
+    f"        sys.exit({STUMM_RC})\n"
+    "    a = '%s.alt.%d' % (p, os.getpid())\n"
+    "    os.rename(p, a)\n"
+    "    if (open(a).read().splitlines()[1:2] or [''])[0].strip() == b:\n"
+    "        os.unlink(a)\n"
+    "    else:\n"
+    "        os.replace(a, p)\n"
+    f"        sys.exit({STUMM_RC})\n"
+    "except (FileNotFoundError, NotADirectoryError):\n"
+    "    pass\n"
+    "except (OSError, ValueError, IndexError):\n"
     f"    sys.exit({STUMM_RC})\n"
     "if f is None:\n"
     "    os.execvp(sys.argv[2], sys.argv[2:])\n"
@@ -542,13 +584,17 @@ SPERRE_PY = (
 # und öffnet bei jedem Aufruf den Dialog zur Installation. xcode-select -p fragt, ohne ihn
 SPERRE_DA = ('{ [ "$(uname)" != Darwin ] || [ "$(command -v python3)" != /usr/bin/python3 ] '
              "|| xcode-select -p >/dev/null 2>&1; } && python3 -c 'import fcntl' >/dev/null 2>&1")
-# Ohne python3 spielt der Player ohne Sperre; den Stummschalter prüft dann die Shell
+# Ohne python3 spielt der Player ohne Sperre; den Stummschalter prüft dann die Shell, mit
+# denselben Regeln wie SPERRE_PY, nur ohne aufzuräumen: still, solange die Datei liegt und keine
+# Frist nennt oder ihre Frist noch nicht vorbei ist
 FERN_STUMM = f'"$HOME/.cache/stimmwerk/{STUMM}"'
 FERN_PLAYER = (
     f'{FERN_PATH}S="{SPERRE_DATEI}"; '
     f"if {SPERRE_DA}; then exec python3 -c {shlex.quote(SPERRE_PY)} \"$S\" "
     f"sh -c {shlex.quote(SPIELER_WAHL)}; fi; "
-    f"if [ -e {FERN_STUMM} ]; then exit {STUMM_RC}; fi; {SPIELER_WAHL}")
+    f"if [ -e {FERN_STUMM} ]; then b=$(sed -n 2p {FERN_STUMM}); "
+    f"case $b in ''|*[!0-9]*) exit {STUMM_RC};; esac; "
+    f'[ "$(date +%s)" -lt "$b" ] && exit {STUMM_RC}; fi; {SPIELER_WAHL}')
 # Stoppwort ohne eigene Ausgabe: den Player beenden, der dort gerade die Sperre hält. Ist sie
 # frei, klingt dort nichts, und die PID in der Datei gehört einem beendeten Player
 STOPP_PY = (
@@ -563,11 +609,11 @@ STOPP_PY = (
     "        pass\n")
 FERN_STOPP = (f'{FERN_PATH}S="{SPERRE_DATEI}"; if [ -f "$S" ] && {SPERRE_DA}; then '
               f'python3 -c {shlex.quote(STOPP_PY)} "$S"; fi; true')
-# Stummschalter auf einem anderen Gerät: Exit 0 nur, wenn die Datei angelegt oder fort ist
-FERN_STUMM_AN = (f'mkdir -p "$HOME/.cache/stimmwerk" && date +%s > {FERN_STUMM} '
-                 f"|| exit 1; {FERN_STOPP}")
+# Stummschalter auf einem anderen Gerät aufheben (anlegen: fern_stumm_an): Exit 0, wenn die
+# Datei fort ist
 FERN_STUMM_AUS = f"rm -f {FERN_STUMM}"
-FERN_STUMM_LESEN = f'if [ -e {FERN_STUMM} ]; then echo "stumm $(head -c 20 {FERN_STUMM})"; fi'
+# Für pruefen: Beginn und Frist auf einer Zeile; die Ersetzung ohne Anführungszeichen trennt sie
+FERN_STUMM_LESEN = f"if [ -e {FERN_STUMM} ]; then echo {STUMM} $(sed -n 1,2p {FERN_STUMM}); fi"
 # Für pruefen: dieselbe Suche, nur den Namen ausgeben statt abzuspielen, dazu die Sperre
 FERN_PLAYER_NAME = (FERN_PATH + re.sub(r"exec (\S+)[^;]*;", r"printf %s \1;", SPIELER_WAHL)
                     + f"; if {SPERRE_DA}; then echo ' mit Sperre'; "
@@ -588,7 +634,7 @@ KONFIG_NAMEN = ("SPRECHEN_STIMME", "SPRECHEN_STIMMEN", "SPRECHEN_ANSAGE", "SPREC
                 "SPRECHEN_LAUTER", "SPRECHEN_UNTERBRECHEN",
                 "SPRECHEN_ENTFERNT", "SPRECHEN_ENTFERNT_REPO", "SPRECHEN_PLAYER",
                 "SPRECHEN_GERAETE", "SPRECHEN_LEERLAUF", "SPRECHDIENST_LEERLAUF",
-                "SPRECHEN_AUSGABE")
+                "SPRECHEN_AUSGABE", STUMM_DAUER)
 # Gilt für den Sprechdienst, nicht für die Hooks: Er liest die Datei selbst (sprechdienst.py,
 # leerlauf_vorgabe), hier steht der Name nur, damit konfig_lesen die Zeile annimmt
 LEERLAUF_DIENST = "SPRECHDIENST_LEERLAUF"
@@ -685,6 +731,99 @@ def schalter_aus_eingabe(prompt: str) -> str | None:
     treffer = SPRECHEN_EINGABE.match(prompt or "")
     wort = _erstes_wort(treffer.group(1) or "") if treffer else ""
     return wort if wort in SCHALTER else None
+
+
+def _worte(worte: tuple[str, ...]) -> str:
+    """Wörter als Alternative für einen regulären Ausdruck, die längsten zuerst."""
+    return "|".join(re.escape(w) for w in sorted(worte, key=len, reverse=True))
+
+
+def _dauer_text(text: str) -> str:
+    """Text einer Dauer zum Vergleichen: klein, Leerraum zusammengezogen, ohne Satzzeichen am
+    Ende und ohne ein führendes „für“."""
+    text = " ".join(text.casefold().split()).rstrip(".!?;")
+    return text[len(STUMM_FUER) + 1:] if text.startswith(STUMM_FUER + " ") else text
+
+
+def dauer_sekunden(text: str) -> int | None:
+    """Sekunden einer Dauer wie „30m“, „2 stunden“, „1h30“, „1,5h“ oder „eine halbe stunde“;
+    eine Zahl ohne Einheit sind Minuten. None, wenn der Text keine Dauer ist oder außerhalb von
+    STUMM_DAUER_GRENZEN liegt."""
+    text = _dauer_text(text)
+    stunden, minuten = _worte(STUMM_STUNDEN), _worte(STUMM_MINUTEN)
+    if text in STUMM_HALBE_STUNDE:
+        sekunden = 1800.0
+    else:
+        text = re.sub(rf"^{re.escape(STUMM_EINE)}(?= )", "1", text)
+        gemischt = re.fullmatch(rf"([0-9]+) ?(?:{stunden}) ?([0-9]+) ?(?:{minuten})?", text)
+        einfach = re.fullmatch(rf"([0-9]+(?:[.,][0-9]+)?) ?({stunden}|{minuten})?", text)
+        if gemischt:
+            sekunden = int(gemischt.group(1)) * 3600.0 + int(gemischt.group(2)) * 60
+        elif einfach:
+            zahl = float(einfach.group(1).replace(",", "."))
+            sekunden = zahl * (3600 if einfach.group(2) in STUMM_STUNDEN else 60)
+        else:
+            return None
+    if not STUMM_DAUER_GRENZEN[0] <= sekunden <= STUMM_DAUER_GRENZEN[1]:
+        return None
+    return round(sekunden)
+
+
+def stumm_dauer(text: str, jetzt: float) -> tuple[int | None, str]:
+    """Frist für /sprechen stumm DAUER (Sekunden seit 1970) aus einer Dauer (dauer_sekunden)
+    oder einer Uhrzeit: „bis 17“, „bis 17:30“, „bis 17.30 uhr“, „bis morgen 7“. Eine Uhrzeit,
+    die heute schon erreicht ist, gilt morgen; „morgen“ rechnet über das Datum, nicht über 24
+    Stunden, damit die Uhrzeit auch am Tag der Zeitumstellung stimmt. Liefert die Frist und
+    einen leeren Hinweis; ohne Text (None, ""), unverständlich (None, Text für die Meldung)."""
+    roh = " ".join(text.split())
+    if not roh:
+        return None, ""
+    uhrzeit = re.fullmatch(rf"{re.escape(STUMM_BIS)} (?:({re.escape(STUMM_MORGEN)}) )?"
+                           rf"([0-9]{{1,2}})(?:[:.]([0-9]{{2}}))? ?(?:{_worte(STUMM_UHR)})?",
+                           _dauer_text(roh))
+    if uhrzeit:
+        stunde, minute = int(uhrzeit.group(2)), int(uhrzeit.group(3) or 0)
+        if stunde <= 23 and minute <= 59:
+            t = time.localtime(jetzt)
+
+            def um(tage: int) -> int:
+                return int(time.mktime((t.tm_year, t.tm_mon, t.tm_mday + tage, stunde, minute,
+                                        0, 0, 0, -1)))
+            frist = um(1 if uhrzeit.group(1) else 0)
+            return (um(1) if frist <= jetzt else frist), ""
+    else:
+        sekunden = dauer_sekunden(roh)
+        if sekunden is not None:
+            return int(jetzt) + sekunden, ""
+    return None, roh[:STUMM_HINWEIS_MAX]
+
+
+def stumm_aus_eingabe(prompt: str, jetzt: float | None = None) -> tuple[str | None, int | None,
+                                                                         str]:
+    """Schalter, Frist und Hinweis für /sprechen stumm [DAUER] und /sprechen laut, sonst
+    (None, None, ""). Eine unverständliche Dauer schaltet trotzdem stumm; der Hinweis nennt sie.
+    Nach „laut“ zählt kein weiteres Wort."""
+    schalter = schalter_aus_eingabe(prompt)
+    if schalter != "stumm":
+        return schalter, None, ""
+    treffer = SPRECHEN_EINGABE.match(prompt)
+    teile = (treffer.group(1) or "").split(None, 1) if treffer else []
+    frist, unverstanden = stumm_dauer(teile[1] if len(teile) > 1 else "",
+                                      time.time() if jetzt is None else jetzt)
+    return schalter, frist, unverstanden
+
+
+def stumm_standard(jetzt: float | None = None) -> int | None:
+    """Frist aus STUMM_DAUER in der Einstellungsdatei für ein stumm ohne Dauer; None, wenn die
+    Datei keine setzt oder der Wert keine Dauer ist (das steht dann in wiedergabe.log)."""
+    wert = konfig_lesen(konfig_pfad())[0].get(STUMM_DAUER, "").strip()
+    if not wert:
+        return None
+    sekunden = dauer_sekunden(wert)
+    if sekunden is None:
+        protokollieren(f"{STUMM_DAUER}={wert!r} ist keine Dauer, stumm ohne Frist")
+        return None
+    return int(time.time() if jetzt is None else jetzt) + sekunden
 
 
 def _modus_pfad(sitzung: str) -> Path:
@@ -1690,21 +1829,81 @@ def datei_befehl(argumente: list[str]) -> int:
 
 # --- Stummschalter für alle Sitzungen ------------------------------------------------------
 
-def stumm_seit() -> float | None:
-    """Seit wann dieses Gerät stumm ist (Sekunden seit 1970); 0.0, wenn die Datei keine Zeit
-    nennt, None, wenn es nicht stumm ist."""
+def _stumm_frist(inhalt: str) -> int | None:
+    """Frist aus der zweiten Zeile der Datei STUMM (Sekunden seit 1970); None, wenn sie keine
+    nennt oder die Zeile nicht nur aus Ziffern besteht. Beides heißt: stumm ohne Frist. Dieselbe
+    Regel wie in SPERRE_PY, FERN_PLAYER, sprechdienst.py und der App; int() allein nähme auch
+    "-5" oder "1_000"."""
+    zeile = (inhalt.splitlines()[1:2] or [""])[0].strip()
+    return int(zeile) if zeile and not zeile.strip("0123456789") else None
+
+
+def stumm_lesen() -> tuple[float, int | None] | None:
+    """Beginn und Frist des Stummschalters, ohne etwas zu ändern; None ohne Datei. Der Beginn ist
+    0.0, wenn die Datei keinen nennt. Eine Datei, die da, aber nicht lesbar ist, gilt als stumm
+    ohne Frist: Das ist die Richtung, die der Nutzer wollte."""
     try:
         inhalt = player_sperre().with_name(STUMM).read_text(encoding="utf-8", errors="replace")
-    except OSError:
+    except (FileNotFoundError, NotADirectoryError):
         return None
+    except OSError:
+        return 0.0, None
     try:
-        return float(inhalt.split()[0])
-    except (ValueError, IndexError):
-        return 0.0
+        seit = float((inhalt.splitlines()[:1] or [""])[0])
+    except ValueError:
+        seit = 0.0
+    return seit, _stumm_frist(inhalt)
+
+
+def _abgelaufene_wegraeumen(datei: Path) -> None:
+    """Datei STUMM mit abgelaufener Frist löschen, für Leser, die die Frist nicht kennen (ältere
+    Hooks, die App vor v0.34.0). Erst unter eigenem Namen: Legt ein /sprechen stumm dazwischen
+    eine neue Datei hin, kommt die zurück, statt verloren zu gehen."""
+    alt = datei.with_name(f"{STUMM}.alt.{os.getpid()}")
+    try:
+        os.rename(datei, alt)
+    except OSError:
+        return  # schon fort oder nicht zu fassen; der nächste Leser versucht es wieder
+    try:
+        frist = _stumm_frist(alt.read_text(encoding="utf-8", errors="replace"))
+        if frist is not None and frist <= time.time():
+            alt.unlink()
+        else:
+            os.replace(alt, datei)
+    except OSError as e:
+        log.error("Stummschalter nicht aufgeräumt: %s", e)
+
+
+def stumm_seit() -> float | None:
+    """Seit wann dieses Gerät stumm ist (Sekunden seit 1970); 0.0, wenn die Datei keine Zeit
+    nennt, None, wenn es nicht stumm ist. Ist die Frist vorbei, ist es nicht mehr stumm, und die
+    Datei verschwindet (_abgelaufene_wegraeumen). pruefen liest mit stumm_lesen und ändert nichts."""
+    gelesen = stumm_lesen()
+    if gelesen is None:
+        return None
+    seit, frist = gelesen
+    if frist is not None and frist <= time.time():
+        _abgelaufene_wegraeumen(player_sperre().with_name(STUMM))
+        return None
+    return seit
 
 
 def _seit(sekunden: float) -> str:
     return f" seit {time.strftime('%d.%m. %H:%M', time.localtime(sekunden))}" if sekunden else ""
+
+
+def _bis_text(frist: int, jetzt: float | None = None) -> str:
+    """„bis 17:30“, „bis morgen 07:00“, sonst mit Datum; in der Ortszeit dieses Geräts."""
+    jetzt = time.time() if jetzt is None else jetzt
+    ziel, heute = time.localtime(frist), time.localtime(jetzt)
+    uhr = time.strftime("%H:%M", ziel)
+    if ziel[:3] == heute[:3]:
+        return f"{STUMM_BIS} {uhr}"
+    morgen = time.localtime(time.mktime((heute.tm_year, heute.tm_mon, heute.tm_mday + 1,
+                                         12, 0, 0, 0, 0, -1)))
+    if ziel[:3] == morgen[:3]:
+        return f"{STUMM_BIS} {STUMM_MORGEN} {uhr}"
+    return f"{STUMM_BIS} {time.strftime('%d.%m.', ziel)} {uhr}"
 
 
 def stumm_ziele() -> list[str]:
@@ -1714,17 +1913,36 @@ def stumm_ziele() -> list[str]:
     return [g for g in dict.fromkeys([*stopp_geraete(), entfernt]) if g and g != HIER]
 
 
-def stumm_schalten(stumm: bool) -> str:
+def fern_stumm_an(frist: int | None) -> str:
+    """Befehl, der den Stummschalter auf einem anderen Gerät anlegt, mit Frist in der zweiten
+    Zeile, und dann stoppt, was dort klingt. Geschrieben wird unter einem Zwischennamen im selben
+    Ordner und dann umbenannt: Ein Leser sieht nie eine halbe Datei, und die App dort bemerkt
+    auch eine zweite Frist. Exit 0 nur, wenn die Datei liegt."""
+    ordner = '"$HOME/.cache/stimmwerk"'
+    neu = f'"$HOME/.cache/stimmwerk/.{STUMM}.$$"'
+    zeilen = ("'%s\\n' \"$(date +%s)\"" if frist is None
+              else f"'%s\\n%s\\n' \"$(date +%s)\" {int(frist)}")
+    return (f"mkdir -p {ordner} && printf {zeilen} > {neu} && mv -f {neu} {FERN_STUMM} "
+            f"|| {{ rm -f {neu}; exit 1; }}; {FERN_STOPP}")
+
+
+def stumm_schalten(stumm: bool, frist: int | None = None, unverstanden: str = "") -> str:
     """Alle Sitzungen stumm oder wieder laut: die Datei STUMM hier und auf jedem Gerät aus
-    stumm_ziele anlegen oder löschen. Stumm beendet auch, was gerade klingt, und leert die
-    Warteschlange des Dienstes. Liefert den Satz für den Nutzer, samt der Geräte, die ssh
-    nicht erreichte: Dort gilt der alte Zustand weiter."""
+    stumm_ziele anlegen oder löschen, mit einer Frist (Sekunden seit 1970) in der zweiten Zeile.
+    Stumm beendet auch, was gerade klingt, und leert die Warteschlange des Dienstes. Liefert den
+    Satz für den Nutzer, samt der Geräte, die ssh nicht erreichte: Dort gilt der alte Zustand
+    weiter. unverstanden ist eine Dauer, die stumm_dauer nicht verstand."""
     datei = player_sperre().with_name(STUMM)
     hier_ok = True
     try:
         if stumm:
-            datei.parent.mkdir(parents=True, exist_ok=True)
-            datei.write_text(f"{int(time.time())}\n", encoding="utf-8")
+            inhalt = f"{int(time.time())}\n" + (f"{int(frist)}\n" if frist is not None else "")
+            try:
+                # Ersetzen statt überschreiben: Den Ordner beobachtet die App
+                _ersetzen(datei, inhalt.encode("utf-8"))
+            except PermissionError:
+                # Unter Windows scheitert das Ersetzen, solange ein Leser die Datei offen hat
+                datei.write_text(inhalt, encoding="utf-8")
         else:
             datei.unlink(missing_ok=True)
     except OSError as e:
@@ -1733,7 +1951,7 @@ def stumm_schalten(stumm: bool) -> str:
     entfernt = os.environ.get("SPRECHEN_ENTFERNT", "")
     befehle = []
     for ziel in stumm_ziele():
-        befehl = FERN_STUMM_AN if stumm else FERN_STUMM_AUS
+        befehl = fern_stumm_an(frist) if stumm else FERN_STUMM_AUS
         if stumm and ziel == entfernt:
             befehl += f"; {_fern_pfad('sprechen.sh')} --stopp >/dev/null 2>&1; true"
         befehle.append((ziel, ["ssh", *SSH_OPTIONEN, ziel, befehl]))
@@ -1763,7 +1981,11 @@ def stumm_schalten(stumm: bool) -> str:
             (erreicht if fertig and lauf.returncode == 0 else fehlt).append(ziel)
     teile = ([HIER] if hier_ok else []) + ([f"auf {', '.join(erreicht)}"] if erreicht else [])
     orte = " und ".join(teile) or "nirgends"
-    if stumm:
+    if stumm and frist is not None:
+        satz = (f"Gesprächsmodus: stumm {orte} {_bis_text(frist)}. /sprechen laut hebt es "
+                "früher auf.")
+        rest = "dort klingt es weiter"
+    elif stumm:
         satz = f"Gesprächsmodus: stumm {orte}. /sprechen laut hebt es auf."
         rest = "dort klingt es weiter"
     else:
@@ -1771,14 +1993,21 @@ def stumm_schalten(stumm: bool) -> str:
         rest = "dort bleibt es stumm, bis /sprechen laut es erreicht"
     if fehlt or not hier_ok:
         satz += f" Nicht erreicht: {', '.join([*([] if hier_ok else [HIER]), *fehlt])}; {rest}."
+    if stumm and unverstanden:
+        satz += (f" Die Dauer „{unverstanden}“ habe ich nicht verstanden, "
+                 f"{'es gilt die Standardfrist' if frist is not None else 'stumm ohne Frist'}.")
     protokollieren(f"Stummschalter {'an' if stumm else 'aus'}: {satz}")
     return satz
 
 
 def taste_stumm() -> int:
-    """Tastenkürzel: Stummschalter umlegen, je nachdem, ob dieses Gerät gerade stumm ist. Der
-    Satz geht nach stdout, damit eine Kurzbefehle-App ihn anzeigen kann."""
-    print(stumm_schalten(stumm_seit() is None))
+    """Tastenkürzel: Stummschalter umlegen, je nachdem, ob dieses Gerät gerade stumm ist; stumm
+    mit der Standardfrist aus der Einstellungsdatei (stumm_standard). Eine abgelaufene Frist
+    gilt als laut. Der Satz geht nach stdout, damit eine Kurzbefehle-App ihn anzeigen kann."""
+    if stumm_seit() is None:
+        print(stumm_schalten(True, stumm_standard()))
+    else:
+        print(stumm_schalten(False))
     return 0
 
 
@@ -2759,6 +2988,15 @@ def pruefen(als_json: bool = False) -> int:
     if tempo is not None and not tempo_gueltig(tempo):
         melden("Tempo", f"SPRECHEN_TEMPO={tempo!r} ist keine Zahl von {TEMPO_BEREICH[0]} bis "
                f"{TEMPO_BEREICH[1]}, jede Antwort scheitert", True)
+    dauer = datei.get(STUMM_DAUER, "").strip()
+    if dauer and dauer_sekunden(dauer) is None:
+        melden("Stumm", f"{STUMM_DAUER}={dauer!r} ist keine Dauer von einer Minute bis 24 "
+               "Stunden, stumm gilt ohne Frist", True)
+    woanders = (["env in settings.json"] if STUMM_DAUER in umgebung else []) + \
+        [f"das Präfix vor dem {e}-Hook" for e, p in praefixe.items() if STUMM_DAUER in p]
+    if woanders:
+        melden("Stumm", f"{STUMM_DAUER} in {', '.join(woanders)} gilt nicht, auch nicht für "
+               "Menü und taste-stumm; sie gehört in die Einstellungsdatei", hinweis=True)
     paare, falsch = stimmen_paare(os.environ.get("SPRECHEN_STIMMEN", ""))
     vorhanden = vorhandene_stimmen()
     for teil in falsch:
@@ -2811,9 +3049,11 @@ def pruefen(als_json: bool = False) -> int:
     # Ein Fehler ist es erst, wenn keines antwortet
     befunde: list[tuple[str, bool, bool]] = []  # Text, Problem, ssh antwortet nicht
     # Ein Hinweis, kein Fehler: Wer im Meeting stumm schaltet und es vergisst, soll es hier sehen
-    stille: list[tuple[str, float]] = []
-    if stumm_seit() is not None:
-        stille.append((HIER, stumm_seit() or 0.0))
+    # Nur lesen: Eine abgelaufene Datei räumen die Leser beim Spielen weg, nicht pruefen
+    stille: list[tuple[str, float, int | None]] = []
+    gelesen = stumm_lesen()
+    if gelesen is not None:
+        stille.append((HIER, *gelesen))
     for geraet in geraete():
         if geraet == HIER:
             befehl = _leerlauf_befehl(HIER)
@@ -2828,8 +3068,10 @@ def pruefen(als_json: bool = False) -> int:
         werte = dict(zeile.split(" ", 1) for zeile in aus.splitlines() if " " in zeile)
         zeile = next((z for z in aus.splitlines() if z.startswith(STUMM)), None)
         if geraet != HIER and zeile is not None:
-            zeit = zeile[len(STUMM):].strip()
-            stille.append((geraet, float(zeit) if zeit.isdigit() else 0.0))
+            # "stumm BEGINN FRIST" (FERN_STUMM_LESEN); jeder Teil kann fehlen
+            zeiten = zeile[len(STUMM):].split()[:2]
+            seit = float(zeiten[0]) if zeiten and zeiten[0].isdigit() else 0.0
+            stille.append((geraet, seit, _stumm_frist("\n".join(zeiten))))
         sekunden = (werte.get("leerlauf", "") if geraet != HIER else aus).strip()
         teile = []
         problem = False
@@ -2849,8 +3091,18 @@ def pruefen(als_json: bool = False) -> int:
     keines = all(stumm for _, _, stumm in befunde)
     for text, problem, stumm in befunde:
         melden("Gerät", text, problem and (keines or not stumm), hinweis=stumm)
-    for geraet, seit in stille:
-        melden("Stumm", f"{geraet}{_seit(seit)}, /sprechen laut hebt es auf", hinweis=True)
+    for geraet, seit, frist in stille:
+        if frist is None:
+            text = f"{geraet}{_seit(seit)}, /sprechen laut hebt es auf"
+        elif frist > time.time():
+            text = f"{geraet}{_seit(seit)} {_bis_text(frist)}, /sprechen laut hebt es früher auf"
+        else:
+            # Ein Gerät mit älterem Stand kennt die Frist nicht; ein neuer Leser räumt die Datei
+            # erst weg, wenn er dort spielen soll
+            text = (f"{geraet}: Frist um {time.strftime('%H:%M', time.localtime(frist))} vorbei, "
+                    "die Datei liegt noch; ein älterer Stand dort bleibt stumm, /sprechen laut "
+                    "räumt sie weg")
+        melden("Stumm", text, hinweis=True)
 
     if als_json:
         # hooks_kern: die Hook-Skripte, die settings.json aufruft. Die App ruft für Probe,
@@ -3469,8 +3721,9 @@ def einstellen(argumente: list[str]) -> int:
     """Eine Zeile NAME=WERT in der Einstellungsdatei setzen, ohne WERT entfernen; andere Zeilen
     und Kommentare bleiben. Meldet, wenn settings.json den Wert überstimmt, und unter gilt den
     Wert, mit dem der Stop-Hook danach läuft (None: nicht gesetzt); danach setzt die Mac-App ihr
-    Häkchen. Eine Stimme, die es nicht gibt, und ein ungültiges Tempo lehnt es ab. Exit 0
-    geschrieben, 1 Fehler, 2 falscher Aufruf."""
+    Häkchen. Eine Stimme, die es nicht gibt, ein ungültiges Tempo und eine Stumm-Dauer, die
+    dauer_sekunden nicht versteht, lehnt es ab. STUMM_DAUER gilt nur aus der Datei, für sie
+    meldet gilt den Wert dort. Exit 0 geschrieben, 1 Fehler, 2 falscher Aufruf."""
     parser = argparse.ArgumentParser(prog="claude_sprechen.py einstellen")
     parser.add_argument("zuweisung", metavar="NAME=WERT")
     parser.add_argument("--json", action="store_true", help="Ergebnis als JSON")
@@ -3504,6 +3757,9 @@ def einstellen(argumente: list[str]) -> int:
     if name == "SPRECHEN_TEMPO" and wert and not tempo_gueltig(wert):
         return ende(1, f"Tempo {wert} ist keine Zahl von {TEMPO_BEREICH[0]} bis "
                        f"{TEMPO_BEREICH[1]}")
+    if name == STUMM_DAUER and wert and dauer_sekunden(wert) is None:
+        return ende(1, f"Dauer {wert} verstehe ich nicht (etwa 30m, 2h, 1h30), oder sie liegt "
+                       "nicht zwischen einer Minute und 24 Stunden")
     try:
         alt = pfad.read_text(encoding="utf-8-sig") if pfad.is_file() else ""
     except (OSError, UnicodeDecodeError) as e:
@@ -3526,6 +3782,11 @@ def einstellen(argumente: list[str]) -> int:
     except (OSError, UnicodeDecodeError, ValueError):
         daten = {}
     umgebung, _, praefixe = hooks_lesen(daten)
+    if name == STUMM_DAUER:
+        # Gilt nur aus der Datei (stumm_standard); env und Präfix überstimmen nichts
+        ergebnis["ueberstimmt"] = []
+        ergebnis["gilt"] = konfig_lesen(pfad)[0].get(name)
+        return ende(0)
     ueberstimmt = (["env in settings.json"] if name in umgebung else []) + \
         [f"das Präfix vor dem {e}-Hook" for e, p in praefixe.items() if name in p]
     ergebnis["ueberstimmt"] = ueberstimmt
@@ -3706,11 +3967,15 @@ def main() -> int:
 
     if args.ereignis == "prompt":
         prompt = str(eingabe.get("prompt", ""))
-        schalter = schalter_aus_eingabe(prompt)
+        schalter, frist, unverstanden = stumm_aus_eingabe(prompt)
         if schalter:
             # Wie beim Stoppwort erreicht die Eingabe Claude nicht: Der Modus der Sitzung bleibt,
-            # und eine Antwort mit Marke bliebe ohnehin still
-            print(json.dumps({"decision": "block", "reason": stumm_schalten(schalter == "stumm")},
+            # und eine Antwort mit Marke bliebe ohnehin still. Ohne verstandene Dauer gilt die
+            # Standardfrist, sonst stumm ohne Frist
+            if schalter == "stumm" and frist is None:
+                frist = stumm_standard()
+            print(json.dumps({"decision": "block",
+                              "reason": stumm_schalten(schalter == "stumm", frist, unverstanden)},
                              ensure_ascii=False))
             return 0
         gesprochen_vergessen(sitzung)

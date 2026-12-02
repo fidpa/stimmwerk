@@ -259,7 +259,7 @@ ihn beendet; den nächsten Start übernimmt der Hook.
 | Gesprächsmodus aus | `/sprechen aus` |
 | Audiodatei in der Antwort statt Ton, etwa am Handy | `/sprechen datei`; zurück mit `/sprechen` |
 | Ausgabe abbrechen | nur ein Stoppwort eingeben: „Psst“, „Pst“, „Still“ oder „Ruhe“, Satzzeichen egal; Claude bekommt es nicht. Oder `./sprechen.sh --stopp` |
-| Alle Sitzungen auf allen Geräten still, etwa für ein Meeting | `/sprechen stumm`; zurück mit `/sprechen laut`. Claude bekommt beides nicht, siehe unten |
+| Alle Sitzungen auf allen Geräten still, etwa für ein Meeting | `/sprechen stumm`, mit Frist `/sprechen stumm 1h` oder `/sprechen stumm bis 17:30`; zurück mit `/sprechen laut`. Claude bekommt beides nicht, siehe unten |
 | Weiterfragen | einfach eingeben: Die laufende Antwort spricht zu Ende, die nächste folgt danach |
 | Dienst beenden | `./sprechen.sh --beenden`; sonst endet er 20 Minuten nach dem letzten Auftrag (Eingaben ohne gesprochene Antwort zählen nicht; einstellbar mit `SPRECHDIENST_LEERLAUF`) |
 
@@ -315,7 +315,7 @@ in der Sitzung der angehaltenen Antwort trifft ihren Rest, nicht die Ansage, die
 **Stummschalter für alle Sitzungen:** `/sprechen stumm` in irgendeiner Sitzung legt die Datei
 `~/.cache/stimmwerk/stumm` an, und zwar auf diesem Gerät, auf jedem Gerät aus
 `SPRECHEN_GERAETE` und auf dem Mac aus `SPRECHEN_ENTFERNT`. Was dort gerade klingt, bricht ab,
-und der Dienst leert seine Warteschlange. Solange die Datei liegt, spielt das Gerät nichts: Der
+und der Dienst leert seine Warteschlange. Solange die Datei gilt, spielt das Gerät nichts: Der
 Player unter der Sperre startet nicht, und der Dienst spielt selbst nichts ab, gleich aus
 welcher Sitzung und von welchem Rechner der Auftrag kommt, auch nicht über `./sprechen.sh` im
 Terminal. Ton für andere Geräte liefert er weiter. `/sprechen laut` löscht die Datei auf
@@ -329,6 +329,26 @@ klingt; die nächste Antwort spielt es aber nicht mehr. Ein Dienst, der schon vo
 v0.15.0 lief, kennt die Datei bis zu seinem Neustart nicht (`./sprechen.sh --beenden`). Als
 Tastenkürzel:
 `taste-stumm` (siehe unten).
+
+**Stumm mit Frist:** Hinter `stumm` darf eine Dauer oder eine Uhrzeit stehen, etwa
+`/sprechen stumm 30m`, `stumm 2 stunden`, `stumm 1h30`, `stumm eine halbe stunde`,
+`stumm bis 17`, `stumm bis 17:30` oder `stumm bis morgen 7`. Eine Zahl ohne Einheit sind
+Minuten. Eine Uhrzeit, die heute schon erreicht ist, gilt morgen, und die Meldung nennt das Ende
+(„stumm hier und auf macbook bis 17:30“). Eine Dauer liegt zwischen einer Minute und 24 Stunden.
+Was der Hook nicht versteht, schaltet trotzdem stumm, ohne Frist, und die Meldung sagt es. Ein
+`stumm` ohne Dauer bekommt die Frist aus `SPRECHEN_STUMM_DAUER`, sofern die Einstellungsdatei
+sie setzt; das gilt auch für das Menü der App und `taste-stumm`. Die Variable wirkt nur aus der
+Datei, weil die App `taste-stumm` ohne die Umgebung von Claude Code aufruft; steht sie in
+`settings.json`, meldet `pruefen` das. Ein zweites `stumm` ersetzt die Frist, mit oder ohne
+eigene.
+
+Die Frist steht in der zweiten Zeile der Datei. Zur Frist löscht niemand die Datei; wer sie
+liest, wertet die Frist selbst aus: Player, Dienst, Hooks und die App ab v0.34.0. Eine
+abgelaufene Datei räumt weg, wer auf dem Gerät spielen soll. Ein Gerät mit älterem Stand liest
+nur, ob die Datei da ist: Seine App zeigt den Schrägstrich, und seine eigenen Sitzungen bleiben
+still, bis ein neuerer Rechner dort spielt und dabei aufräumt oder `/sprechen laut` es erreicht.
+Hooks vor v0.34.0 lesen `/sprechen stumm 30m` als `stumm` ohne Frist. `pruefen` zeigt eine
+abgelaufene Datei, die noch liegt, als Hinweis.
 
 **Warum „Stopp“ kein Stoppwort ist:** Mit „Stopp“ hält man oft Claude selbst an, etwa in einer
 Oberfläche, die Eingaben während einer laufenden Antwort weiterreicht. Das Wort soll dann bei
@@ -415,6 +435,7 @@ Player in `SPRECHEN_PLAYER` mit vollem Pfad angeben, `~/bin/player` fände der H
 | `SPRECHEN_ENTFERNT`, `SPRECHEN_ENTFERNT_REPO`, `SPRECHEN_PLAYER` | leer | Fernbetrieb, siehe unten |
 | `SPRECHEN_GERAETE`, `SPRECHEN_LEERLAUF` | leer, `1800` | Gerätewahl, siehe unten |
 | `SPRECHDIENST_LEERLAUF` | `1200` | Sekunden ohne Auftrag, nach denen der Sprechdienst endet, mindestens 60 |
+| `SPRECHEN_STUMM_DAUER` | leer | Frist für ein `stumm` ohne Dauer, etwa `2h`, auch für Menü und `taste-stumm`; gilt nur in dieser Datei, siehe „Stumm mit Frist“ oben |
 
 **Eigene Stimme je Projekt:** `SPRECHEN_STIMMEN='stimmwerk=dozent notizen=erzaehler'` lässt
 jedes genannte Projekt mit seiner Stimme sprechen, alle anderen mit `SPRECHEN_STIMME`. Projekt ist
@@ -667,7 +688,7 @@ Drei Befehle für Tastenkürzel auf dem Gerät, das spielt. Sie lesen kein stdin
 |---|---|
 | `python3 <REPO>/integrationen/claude-code/claude_sprechen.py taste-stopp` | beendet, was auf diesem Gerät klingt: den Player, der die Sperre hält, und, wo der Dienst läuft, dessen eigene Wiedergabe. Wartende Antworten bleiben |
 | `python3 <REPO>/integrationen/claude-code/claude_sprechen.py nochmal` | spielt die letzte Antwort, die dieses Gerät gespielt hat, noch einmal, unter derselben Sperre; kehrt sofort zurück. Bei stummem Gerät nicht. Ältere Antworten: Verlauf (unten) |
-| `python3 <REPO>/integrationen/claude-code/claude_sprechen.py taste-stumm` | legt den Stummschalter um wie `/sprechen stumm` und `/sprechen laut`, je nachdem, ob dieses Gerät gerade stumm ist, und gibt die Meldung aus. Die Geräte liest es aus der Einstellungsdatei und aus `settings.json`; ssh muss ohne Rückfrage durchgehen |
+| `python3 <REPO>/integrationen/claude-code/claude_sprechen.py taste-stumm` | legt den Stummschalter um wie `/sprechen stumm` und `/sprechen laut`, je nachdem, ob dieses Gerät gerade stumm ist (eine abgelaufene Frist gilt als laut), und gibt die Meldung aus. Stumm schaltet es mit `SPRECHEN_STUMM_DAUER` aus der Einstellungsdatei, sonst ohne Frist. Die Geräte liest es aus der Einstellungsdatei und aus `settings.json`; ssh muss ohne Rückfrage durchgehen |
 
 Für „Nochmal“ schreibt der Player unter der Sperre den Ton mit
 (`~/.cache/stimmwerk/letzte.pcm`, rund 50 KB je Sekunde), ebenso der Dienst, was er
@@ -785,6 +806,7 @@ unter `env`, darüber die vor dem Befehl des Stop-Hooks. Je Zeile meldet er:
 | `Rechnen` | mit `SPRECHEN_ENTFERNT`: ob ssh antwortet, Stand des Klons dort und Zustand des Dienstes; sonst der Dienst hier. `aus` ist kein Fehler, der erste Auftrag startet ihn |
 | `Player` | im Fernbetrieb der Player hier |
 | `Gerät` | je Gerät aus `SPRECHEN_GERAETE`: Leerlaufzeit und Player, oder dass ssh nicht antwortet. Ein schlafendes Gerät ist nur ein Hinweis, solange ein anderes antwortet |
+| `Stumm` | als Hinweis jedes stumme Gerät, seit wann und bis wann, und eine abgelaufene Frist, deren Datei noch liegt; als Fehler ein `SPRECHEN_STUMM_DAUER` in der Datei, das keine Dauer ist, als Hinweis eines in `settings.json`, wo es nicht gilt |
 
 Verglichen wird je Variable zwischen den Hooks, die sie nutzen: `SPRECHEN_ENTFERNT` und
 `SPRECHEN_ENTFERNT_REPO` zwischen Stop, StopFailure, UserPromptSubmit und den Ansagen beim Warten
@@ -806,9 +828,11 @@ Grenze: Hooks in den Einstellungen eines Projekts (`.claude/settings.json`) und 
 Einstellungsdatei (siehe „Einstellungen“), lässt Kommentare und andere Zeilen stehen und meldet,
 wenn `env` oder ein Präfix in `settings.json` den Wert überstimmt; `NAME=` ohne Wert entfernt die
 Zeile. Ist die Datei ein Symlink, schreibt der Befehl ihr Ziel. Eine Stimme, die es nicht gibt,
-und ein Tempo außerhalb von 0.5 bis 2.0 lehnt er mit Exit 1 ab. Mit `--json` nennt `gilt` den Wert,
-mit dem der Stop-Hook danach läuft (Datei, darüber `env`, darüber das Präfix vor dem Stop-Hook;
-`null`, wenn keines ihn setzt); danach setzt die Mac-App ihr Häkchen.
+ein Tempo außerhalb von 0.5 bis 2.0 und ein `SPRECHEN_STUMM_DAUER`, das keine Dauer von einer
+Minute bis 24 Stunden ist, lehnt er mit Exit 1 ab. Mit `--json` nennt `gilt` den Wert, mit dem
+der Stop-Hook danach läuft (Datei, darüber `env`, darüber das Präfix vor dem Stop-Hook; `null`,
+wenn keines ihn setzt); danach setzt die Mac-App ihr Häkchen. Für `SPRECHEN_STUMM_DAUER` gilt
+nur die Datei.
 
 ## Fehlerbilder
 

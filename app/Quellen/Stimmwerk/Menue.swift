@@ -140,6 +140,7 @@ final class Menue: NSObject, NSMenuDelegate {
         guard menu === item.menu else { return }
         zustand.lesen()
         stummEintrag.state = zustand.stumm ? .on : .off
+        stummEintrag.title = zustand.stummBis.map(Texte.stummBis) ?? Texte.stumm
         anmeldeEintrag.state = SMAppService.mainApp.status == .enabled ? .on : .off
         let wahltaste = NSEvent.modifierFlags.contains(.option)
         dienstBeendenEintrag.isHidden = !wahltaste
