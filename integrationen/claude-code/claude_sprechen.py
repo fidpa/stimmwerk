@@ -301,7 +301,9 @@ VERLAUF_ALTER = 7 * 24 * 3600  # Sekunden; rund 250 Antworten am Tag sind rund 1
 VERLAUF_MAX = 5000  # Sicherung, falls an einem Tag ungewöhnlich viel gesprochen wird
 VERLAUF_KENNUNG = re.compile(r"\d+-\d+\Z")
 VERLAUF_ANFANG = 60  # Zeichen des Textanfangs in Menü und Liste
-VERLAUF_QUELLE = "verlauf"  # Quelle beim Neuvertonen, für Stoppwort und taste-stopp
+# Quelle beim Neuvertonen, für Stoppwort und taste-stopp. sprechdienst.py hält denselben Wert und
+# schreibt Aufträge damit auch über ssh nicht in den Verlauf
+VERLAUF_QUELLE = "verlauf"
 # Aufträge, die über ssh von einem anderen Gerät kommen, schreibt sprechdienst.py auf dem Mac, der
 # rechnet, in dessen Verlauf. Ist der Aufrufer selbst ein Hook dieses Skripts, steht der Eintrag
 # schon hier; die Variable sagt das dem Kind, auch wenn Claude Code in einer ssh-Sitzung läuft.

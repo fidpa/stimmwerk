@@ -38,6 +38,7 @@ mitlesen.
 | `signieren.sh` | jede Mach-O-Datei signieren, dann das Bundle; DMG; Notarisierung mit Frist |
 | `bundle_pruefen.py` | Mach-O-Dateien finden; prüfen, dass nichts mehr als das Mindest-macOS verlangt und jede `.py` Bytecode hat |
 | `pakete.txt` | Namen der Pakete; die Versionen stehen in `../requirements.txt` |
+| `icon.svg`, `icon.sh`, `icon.icns` | App-Icon: Orgelpfeifen wie in der Menüleiste; `icon.sh` erzeugt die eingecheckte `icon.icns` aus dem SVG (braucht `rsvg-convert`) |
 | `pakete.lock` | alle Pakete samt Abhängigkeiten und Prüfsummen, erzeugt von `bauen.sh --lock` |
 | `Info.plist` | Vorlage, `bauen.sh` setzt Name, Version und Mindest-macOS ein |
 | `Quellen/Stimmwerk/` | Hülle in Swift |

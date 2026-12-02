@@ -554,8 +554,9 @@ Gerät in Benutzung war oder wenn die Antwort auf einem anderen Gerät der Gerä
 Einträge tragen den Vermerk „nicht gespielt“. Rechnet der Mac im Fernbetrieb für ein anderes Gerät
 (`SPRECHEN_ENTFERNT` dort), schreibt er dessen Antworten zusätzlich in seinen eigenen Verlauf, mit
 dem Projekt aus der Ansage „Aus …“. Das andere Gerät braucht dafür kein Update, ohne Ansage
-(`SPRECHEN_ANSAGE=0` dort) fehlt nur das Projekt. Antworten, die dort still blieben, rechnet der
-Mac nicht und kennt sie deshalb nicht. Feste Sätze wie „Claude wartet auf deine Freigabe.“
+(`SPRECHEN_ANSAGE=0` dort) fehlt nur das Projekt. Vertont das andere Gerät einen Eintrag seines
+Verlaufs neu (`nochmal N`), legt der Mac dafür keinen neuen an. Antworten, die dort still
+blieben, rechnet der Mac nicht und kennt sie deshalb nicht. Feste Sätze wie „Claude wartet auf deine Freigabe.“
 und der Ersatzsatz ohne Marke kommen nicht hinein.
 
 | Befehl | Wirkung |

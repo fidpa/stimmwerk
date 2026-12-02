@@ -6,6 +6,22 @@ dokumentiert.
 Das Format orientiert sich an [Keep a Changelog](https://keepachangelog.com/de/1.1.0/),
 und dieses Projekt folgt [Semantic Versioning](https://semver.org/lang/de/).
 
+## [0.31.0] - 2026-12-02: App-Icon mit Orgelpfeifen
+
+### Hinzugefügt
+
+- **App-Icon für die Mac-App.** Vier Orgelpfeifen aus Zinn auf Nachtblau, in der Form des
+  Symbols der Menüleiste. Bisher zeigten Über-Fenster, Finder und DMG den Platzhalter von macOS.
+  Die Quelle ist `app/icon.svg`; `app/icon.sh` erzeugt daraus die eingecheckte `app/icon.icns`,
+  der Bau braucht dafür nichts Zusätzliches.
+
+### Behoben
+
+- **`nochmal N` im Fernbetrieb legte auf dem rechnenden Mac einen neuen Eintrag im Verlauf an.**
+  Die Wiederholung kam über ssh mit der Quelle `verlauf` an, und der Mac schrieb sie wie eine
+  neue Antwort in seinen Verlauf, ohne Projekt. Aufträge mit dieser Quelle kommen dort jetzt
+  nicht mehr in den Verlauf; das Gerät, das spielt, braucht dafür kein Update.
+
 ## [0.30.0] - 2026-12-01: Verlauf der gesprochenen Antworten
 
 ### Hinzugefügt
@@ -968,6 +984,7 @@ es die Referenz bei jedem Satz neu kodiert.
 - **Test der Hörfassung** mit einem selbst erzeugten Test-PDF und erwarteter Ausgabe von
   `hoerfassung.py` und `pruefen.py`, als eigener Job in der CI
 
+[0.31.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.31.0
 [0.30.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.30.0
 [0.29.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.29.0
 [0.28.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.28.0

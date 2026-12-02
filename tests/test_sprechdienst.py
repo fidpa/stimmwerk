@@ -803,6 +803,22 @@ class FremderVerlauf(unittest.TestCase):
         self.s.fremden_auftrag_merken("Lokal.", "kollege", "abc", "Aus X.")
         self.assertEqual(self._eintraege(), [])
 
+    def test_wiederholung_aus_dem_verlauf_kein_neuer_eintrag(self):
+        # nochmal N auf dem anderen Gerät: --liefern über ssh mit der Quelle, die das Hook-Skript
+        # beim Neuvertonen setzt. Der Wert kommt aus dem Hook-Skript selbst, damit der Test
+        # auseinanderlaufende Konstanten bemerkt
+        spec = importlib.util.spec_from_file_location("claude_sprechen", self.s.VERLAUF_SKRIPT)
+        hook = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = hook
+        spec.loader.exec_module(hook)
+        argv = ["sprechdienst.py", "--liefern", "--quelle", hook.VERLAUF_QUELLE, "Hallo."]
+        with unittest.mock.patch.object(sys, "argv", argv), \
+                unittest.mock.patch.object(self.s, "dienst_starten", return_value=True), \
+                unittest.mock.patch.object(self.s, "empfangen", return_value=0) as empfangen:
+            self.assertEqual(self.s.main(), 0)
+        empfangen.assert_called_once()
+        self.assertEqual(self._eintraege(), [])
+
     def test_fehlendes_hook_skript_kostet_nur_den_eintrag(self):
         with unittest.mock.patch.object(self.s, "VERLAUF_SKRIPT", self.tmp / "fehlt.py"), \
                 self.assertLogs("sprechdienst", "WARNING"):

@@ -150,6 +150,8 @@ sed -e "s/@NAME@/${NAME}/g" -e "s/@KENNUNG@/${KENNUNG}/g" -e "s/@VERSION@/${KURZ
     -e "s/@BUILD@/${BUILD}/g" -e "s/@MACOS_MIN@/${MACOS_MIN}/g" \
     "${APP_ORDNER}/Info.plist" > "${BUNDLE}/Contents/Info.plist" || fehler "Info.plist scheiterte"
 plutil -lint -s "${BUNDLE}/Contents/Info.plist" || fehler "Info.plist ungültig"
+# Erzeugt von app/icon.sh aus icon.svg, eingecheckt, damit der Bau ohne librsvg auskommt
+cp "${APP_ORDNER}/icon.icns" "${RES}/icon.icns" || fehler "icon.icns fehlt: app/icon.sh"
 
 schritt "Prüfen"
 "${PY}" -I -c "import mlx.core, mlx_audio, sounddevice, soundfile, numpy, scipy.signal, transformers" \

@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  icon.svg - App-Icon von Stimmwerk: vier Orgelpfeifen aus Zinn auf Nachtblau
+
+  Die Pfeifen haben die Form des Symbols der Menüleiste (Quellen/Stimmwerk/Symbol.swift), in
+  dessen Raster von 18 Einheiten, hier 30 Pixel je Einheit. Dazu kommt der Pfeifenstock unter
+  den Füßen; ohne ihn sahen die Pfeifen aus wie Stifte. Der Körper ist 824 px groß und hat 100 px
+  Rand: Bis macOS 15 steht das Icon so im Dock so groß wie die Nachbarn, ab macOS 26 erkennt das
+  System die Form und steckt es nicht in einen grauen Rahmen. Nach einer Änderung app/icon.sh.
+-->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <linearGradient id="grund" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#22314F"/>
+      <stop offset="1" stop-color="#121B2E"/>
+    </linearGradient>
+    <!-- Je Pfeife quer, damit sie rund wirkt -->
+    <linearGradient id="zinn" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#7E8794"/>
+      <stop offset="0.35" stop-color="#F2F4F7"/>
+      <stop offset="0.6" stop-color="#C9CED6"/>
+      <stop offset="1" stop-color="#6B7380"/>
+    </linearGradient>
+  </defs>
+  <rect x="100" y="100" width="824" height="824" rx="185" ry="185" fill="url(#grund)"/>
+  <g transform="translate(242 242) scale(30)">
+    <g fill="url(#zinn)">
+      <path d="M1.5,12.4 V6.4 A0.4,0.4 0 0 1 1.9,6 H4.1 A0.4,0.4 0 0 1 4.5,6.4 V12.4 L3.5,16.5 H2.5 Z"/>
+      <path d="M5.5,12.4 V1.9 A0.4,0.4 0 0 1 5.9,1.5 H8.1 A0.4,0.4 0 0 1 8.5,1.9 V12.4 L7.5,16.5 H6.5 Z"/>
+      <path d="M9.5,12.4 V3.9 A0.4,0.4 0 0 1 9.9,3.5 H12.1 A0.4,0.4 0 0 1 12.5,3.9 V12.4 L11.5,16.5 H10.5 Z"/>
+      <path d="M13.5,12.4 V7.9 A0.4,0.4 0 0 1 13.9,7.5 H16.1 A0.4,0.4 0 0 1 16.5,7.9 V12.4 L15.5,16.5 H14.5 Z"/>
+      <!-- Pfeifenstock -->
+      <rect x="1" y="16.3" width="16" height="0.9" rx="0.2"/>
+    </g>
+    <!-- Labium: der Mund jeder Pfeife, oben gewölbt -->
+    <g fill="#151D2E">
+      <path d="M2.1,11.4 V10.57 Q3,10.03 3.9,10.57 V11.4 Z"/>
+      <path d="M6.1,11.4 V10.57 Q7,10.03 7.9,10.57 V11.4 Z"/>
+      <path d="M10.1,11.4 V10.57 Q11,10.03 11.9,10.57 V11.4 Z"/>
+      <path d="M14.1,11.4 V10.57 Q15,10.03 15.9,10.57 V11.4 Z"/>
+    </g>
+  </g>
+</svg>

@@ -47,7 +47,8 @@ Aufbau:
       NVIDIA-Karte für ein anderes Gerät, das den Ton selbst abspielt; Warteschlange und Stopp
       je Quelle gelten weiter. Kommt ein solcher Aufruf über ssh und mit --quelle, schreibt er
       den Text in den Verlauf dieses Rechners (fremden_auftrag_merken), damit die Antworten der
-      anderen Geräte auch hier im Menü der App stehen.
+      anderen Geräte auch hier im Menü der App stehen; eine Wiederholung aus dem Verlauf
+      (Quelle VERLAUF_QUELLE) nicht.
       Mit --datei legt der Aufruf den Ton als MP3 (über soundfile, sonst als WAV) in
       DATEI_ORDNER ab und gibt den Pfad aus, für Oberflächen, die eine Audiodatei in der
       Antwort abspielen (etwa T3 Code am Handy). Was der Dienst selbst abspielt, legt er als
@@ -173,6 +174,9 @@ LETZTE_PCM = Path.home() / ".cache" / "stimmwerk" / "letzte.pcm"
 # Format und Ort nur dort stehen. Im Bundle liegt es an derselben Stelle (app/bauen.sh)
 VERLAUF_SKRIPT = SCRIPT.parents[1] / "integrationen" / "claude-code" / "claude_sprechen.py"
 VERLAUF_GEMERKT = "SPRECHEN_VERLAUF_GEMERKT"  # wie im Hook-Skript
+# Quelle, mit der das Hook-Skript einen Eintrag des Verlaufs neu vertont (VERLAUF_QUELLE dort).
+# Eigene Konstante, weil das Hook-Skript erst geladen wird, wenn ein Eintrag fällig ist
+VERLAUF_QUELLE = "verlauf"
 # Ansage der Hooks (ansage im Hook-Skript): „Aus <Projekt>.“
 ANSAGE_PROJEKT = re.compile(r"Aus (.+?)\.?")
 # Stummschalter des Hook-Skripts (/sprechen stumm), im selben Ordner wie LETZTE_PCM: Solange
@@ -1132,10 +1136,12 @@ def fremden_auftrag_merken(text: str, stimme: str, quelle: str, ansage: str) -> 
     verlauf_merken): Die Sitzung läuft dort, ihr Hook schreibt den Verlauf dort, und im Menü der
     App hier fehlte sie sonst. Nur über ssh (SSH_CONNECTION), nur mit Quelle (eine Antwort, keine
     Probe) und nicht, wenn ein Hook dieses Rechners aufruft (VERLAUF_GEMERKT): Der hat den
-    Eintrag schon. Das Projekt kommt aus der Ansage („Aus Notizen.“), die die Hooks auch vor
-    diesem Stand mitschicken; so braucht das andere Gerät kein Update. Ein Fehler kostet nur den
-    Eintrag."""
-    if not quelle or not os.environ.get("SSH_CONNECTION") or os.environ.get(VERLAUF_GEMERKT):
+    Eintrag schon. Ebenso nicht mit VERLAUF_QUELLE: nochmal N auf dem anderen Gerät vertont einen
+    Eintrag neu, der schon im Verlauf steht. Das Projekt kommt aus der Ansage („Aus Notizen.“),
+    die die Hooks auch vor diesem Stand mitschicken; so braucht das andere Gerät kein Update.
+    Ein Fehler kostet nur den Eintrag."""
+    if (not quelle or quelle == VERLAUF_QUELLE or not os.environ.get("SSH_CONNECTION")
+            or os.environ.get(VERLAUF_GEMERKT)):
         return
     projekt = ANSAGE_PROJEKT.fullmatch(ansage.strip())
     try:

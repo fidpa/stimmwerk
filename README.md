@@ -243,7 +243,7 @@ werkzeuge/hoerfassung.py    PDF oder Text -> vorlesbarer Text
 werkzeuge/pdf_zu_text.py    Fließtext aus PDF (PyMuPDF, für Scans Tesseract)
 werkzeuge/pruefen.py        Problemstellen finden, Länge und Rechenzeit schätzen
 integrationen/claude-code/  Gesprächsmodus für Claude Code: Hook-Skript, /sprechen, Anleitung
-app/                        Mac-App für die Menüleiste: Bau, Signatur, Hülle in Swift
+app/                        Mac-App für die Menüleiste: Bau, Signatur, Hülle in Swift, App-Icon
 tests/                      Test-PDF und erwartete Hörfassung; Sprechdienst, Hook-Skript, modelle.py und Atemerkennung ohne Modell
 ```
 
