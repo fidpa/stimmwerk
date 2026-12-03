@@ -36,6 +36,9 @@ Usage (als Hook, Eingabe ist das Hook-JSON auf stdin; Einrichtung: README.md dan
         DAUER keine Dauer ist
     python3 integrationen/claude-code/claude_sprechen.py lautstaerke [PROZENT] [--json]
         Lautstärke dieses Geräts lesen oder setzen, 0 bis 100
+    python3 integrationen/claude-code/claude_sprechen.py mikrofon [an|aus] [--json]
+        Pause, solange ein anderes Programm das Mikrofon benutzt, nur macOS; Exit 1, wenn das
+        hier nicht geht
     python3 integrationen/claude-code/claude_sprechen.py datei TEXT   Datei ohne .venv, Ton über ssh
 
 Was die Hooks tun, wann sie stumm bleiben und wie Fernbetrieb und Gerätewahl zusammenspielen,
@@ -104,6 +107,10 @@ steht in README.md daneben; hier nur das Nötigste zum Lesen des Codes:
   Gerät an. Leiser machen sie der Dienst, der selbst spielt (sprechdienst.py), und der Halter
   der Sperre (SPERRE_PY), beide beim Abspielen; was mitgeschrieben oder geliefert wird, bleibt
   unverändert.
+- mikrofon an (Menü der App) legt die Datei MIKROFON neben player.lock nur auf diesem Gerät an.
+  Solange sie liegt, hält der Dienst hier an, wenn ein anderes Programm das Mikrofon benutzt
+  (sprechdienst.py, _mikrofon_wache, über mikrofon.py), und hält dabei auch player.lock, damit
+  kein anderer Rechner hier spielt. Ein Gerät ohne eigenen Dienst pausiert nicht.
 - Unter Windows (WINDOWS) ohne SPERRE_PY: Gespielt wird immer im Hintergrundprozess mit ffplay,
   ob der Ton aus dem Fernbetrieb kommt oder vom Dienst hier (nach einrichten.sh, Vulkan-Karte;
   er liefert nur, kern_befehl). Der Hintergrundprozess sperrt mit msvcrt, nennt sich in
@@ -148,6 +155,9 @@ der Datei (konfig_anwenden):
                        den Menüeintrag „Stumm“ (30m, 2h, 1h30; Standard: keine). Gilt nur aus
                        der Einstellungsdatei: Die App ruft taste-stumm ohne die Umgebung von
                        Claude Code auf
+    SPRECHEN_MIKROFON_IGNORIEREN  Bundle-IDs oder Programmnamen, die bei mikrofon an nicht
+                       zählen, durch Leerzeichen getrennt (com.rogueamoeba.arkaudiod zählt nie).
+                       Liest der Dienst selbst und nur aus der Einstellungsdatei
 
 Hooks laufen außerhalb einer Bash-Sandbox; nur dort stehen Metal und Audio zur Verfügung.
 Fehler gehen nach stderr und brechen die Sitzung nie ab (Exit 0). Nur Standardbibliothek.
@@ -159,6 +169,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import importlib.util
 import itertools
 import json
 import logging
@@ -231,6 +242,9 @@ STUMM_HINWEIS_MAX = 40  # Zeichen einer unverständlichen Dauer, die die Meldung
 # Tastenkürzel. Gilt nur aus der Einstellungsdatei: Die App ruft taste-stumm ohne die Umgebung von
 # Claude Code auf
 STUMM_DAUER = "SPRECHEN_STUMM_DAUER"
+# Ausnahmen der Pause bei belegtem Mikrofon; liest der Dienst selbst und nur aus der Datei, wie
+# MIKROFON_IGNORIEREN in sprechdienst.py
+MIKROFON_IGNORIEREN = "SPRECHEN_MIKROFON_IGNORIEREN"
 # Sekunden; ältere Dateien unter modus/ und gesprochen/ räumt das nächste Schreiben dort weg
 MODUS_HALTEN = 30 * 24 * 3600
 # Notification: ein fester Satz je Typ. idle_prompt fehlt mit Absicht: Er kommt rund 60 s nach
@@ -472,7 +486,9 @@ SPIELER_WAHL = (
 # Reißt die Verbindung ohne Abbau ab (Gerät schlief ein), wartet der Player ohne Ende auf
 # Ton, und sshd merkt es erst nach Stunden; ein Halter älter als SPERRE_ALTER gilt deshalb als
 # hängend und wird beendet. Ohne Sperrdatei spielt der Player ohne Sperre.
-# Der Sprechdienst nimmt dieselbe Sperre, solange er selbst abspielt (sprechdienst.py, SPERRE).
+# Der Sprechdienst nimmt dieselbe Sperre, solange er selbst abspielt (sprechdienst.py, SPERRE),
+# und während der Pause bei belegtem Mikrofon auch ohne eigene Wiedergabe; einen Player, der sie
+# zu Beginn der Pause hält, beendet er dann.
 # Statt einer PID steht dann ein Wort in der Datei: int() scheitert daran, und weder das Warten
 # hier noch STOPP_PY beenden den Dienst. Was er spielt, stoppt der Hook über dessen Socket.
 # Mit Sperre ist der Player ein Kind, und der Halter schreibt den Ton neben der Sperrdatei mit
@@ -496,6 +512,7 @@ SPERRE_DATEI = "$HOME/.cache/stimmwerk/player.lock"
 LETZTE_PCM = "letzte.pcm"
 STUMM = "stumm"
 LAUTSTAERKE = "lautstaerke"
+MIKROFON = "mikrofon"  # Schalter der Pause bei belegtem Mikrofon (mikrofon_befehl)
 STUMM_RC = 75  # kein Fehler des Players, abspielen meldet es als stumm
 SPERRE_ALTER = 600  # Sekunden; eine gesprochene Antwort dauert selten eine Minute
 SPERRE_PY = (
@@ -686,7 +703,10 @@ KONFIG_NAMEN = ("SPRECHEN_STIMME", "SPRECHEN_STIMMEN", "SPRECHEN_ANSAGE", "SPREC
                 "SPRECHEN_LAUTER", "SPRECHEN_UNTERBRECHEN",
                 "SPRECHEN_ENTFERNT", "SPRECHEN_ENTFERNT_REPO", "SPRECHEN_PLAYER",
                 "SPRECHEN_GERAETE", "SPRECHEN_LEERLAUF", "SPRECHDIENST_LEERLAUF",
-                "SPRECHEN_AUSGABE", STUMM_DAUER)
+                "SPRECHEN_AUSGABE", STUMM_DAUER, MIKROFON_IGNORIEREN)
+# Gelten nur aus der Einstellungsdatei: Sie liest die App oder der Dienst, die ohne die Umgebung
+# von Claude Code laufen; env und Präfix überstimmen sie nicht
+NUR_DATEI = (STUMM_DAUER, MIKROFON_IGNORIEREN)
 # Gilt für den Sprechdienst, nicht für die Hooks: Er liest die Datei selbst (sprechdienst.py,
 # leerlauf_vorgabe), hier steht der Name nur, damit konfig_lesen die Zeile annimmt
 LEERLAUF_DIENST = "SPRECHDIENST_LEERLAUF"
@@ -2129,6 +2149,63 @@ def lautstaerke_befehl(argumente: list[str]) -> int:
     return 0
 
 
+def mikrofon_an() -> bool:
+    return player_sperre().with_name(MIKROFON).exists()
+
+
+def mikrofon_skript() -> Path:
+    """werkzeuge/mikrofon.py neben sprechen.sh, im Klon wie im Bundle der App."""
+    return sprechen_sh().parent / "werkzeuge" / "mikrofon.py"
+
+
+def mikrofon_moeglich() -> bool:
+    """Kann der Dienst hier fragen, wer das Mikrofon benutzt? Nur macOS ab 14.2 kennt die
+    Prozessliste von Core Audio; gefragt wird mikrofon.py selbst, unabhängig davon, ob gerade
+    ein Gerät läuft. Geladen erst hier, damit kein Hook Core Audio berührt."""
+    if sys.platform != "darwin" or not mikrofon_skript().is_file():
+        return False
+    try:
+        spec = importlib.util.spec_from_file_location("mikrofon", mikrofon_skript())
+        modul = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(modul)
+        return bool(modul.verfuegbar())
+    # Breit: ein kaputtes oder fremdes mikrofon.py soll nur ablehnen, nicht abbrechen
+    except Exception as e:
+        log.error("mikrofon.py nicht ladbar: %s", e)
+        return False
+
+
+def mikrofon_befehl(argumente: list[str]) -> int:
+    """mikrofon [an|aus] [--json]: Pause, solange ein anderes Programm das Mikrofon benutzt
+    (Telefonat, Meeting, Diktat), auf diesem Gerät ein- oder ausschalten oder den Stand lesen.
+    Wirkt im Dienst hier (sprechdienst.py liest die Datei MIKROFON neben player.lock), nicht auf
+    einem Gerät, das nur abspielt. an lehnt mit Exit 1 ab, wo die Abfrage nicht geht (Linux,
+    Windows, macOS vor 14.2). Gibt den Stand aus, mit --json als {"mikrofon": true|false};
+    Exit 2 bei falschem Aufruf."""
+    parser = argparse.ArgumentParser(prog="claude_sprechen.py mikrofon",
+                                     description="Pause bei belegtem Mikrofon")
+    parser.add_argument("schalter", nargs="?", choices=("an", "aus"),
+                        help="ohne Angabe nur lesen")
+    parser.add_argument("--json", action="store_true", help="Ergebnis als JSON")
+    args = parser.parse_args(argumente)
+    datei = player_sperre().with_name(MIKROFON)
+    try:
+        if args.schalter == "an":
+            if not mikrofon_moeglich():
+                log.error("Pause bei belegtem Mikrofon geht nur unter macOS ab 14.2")
+                return 1
+            _ersetzen(datei, b"")
+        elif args.schalter == "aus":
+            datei.unlink(missing_ok=True)
+    except OSError as e:
+        log.error("Schalter des Mikrofons nicht schreibbar: %s", e)
+        return 1
+    an = mikrofon_an()
+    print(json.dumps({"mikrofon": an}) if args.json
+          else f"Pause bei belegtem Mikrofon {'an' if an else 'aus'}")
+    return 0
+
+
 def sprechen_lassen(eingabe: dict, text: str, marke: str = "", vorrang: bool = False) -> None:
     """Text mit Stimme, Sitzung und Ansage an den Dienst. marke ist der Teil des Textes, der aus
     einer Sprechmarke stammt; nur er kommt in den Verlauf, feste Sätze nicht."""
@@ -3008,6 +3085,55 @@ def _dienst(rc: int, aus: str, fehler: str) -> tuple[str, bool]:
     return text, False
 
 
+MIKROFON_AUSNEHMEN = (f"ein Programm, das es dauerhaft hält, nimmt einstellen "
+                      f"{MIKROFON_IGNORIEREN}=… mit seiner Bundle-ID aus")
+
+
+def _mikrofon_pruefen(ziel: str, status: dict | None) -> tuple[str, bool, bool]:
+    """Zeile Mikrofon in pruefen, wenn der Schalter liegt: (Text, Problem, Hinweis). Läuft der
+    Dienst hier, gilt sein Status; sonst fragt mikrofon.py mit dem Python des Kerns."""
+    if sys.platform != "darwin":
+        return "Pause bei belegtem Mikrofon geht nur unter macOS; mikrofon aus räumt auf", \
+            False, True
+    python = kern_python()
+    if ziel or python is None:
+        return ("Pause an, wirkt hier aber nicht: Auf diesem Gerät spielt kein eigener Dienst",
+                False, True)
+    if isinstance(status, dict) and status.get("zustand") not in (None, "aus"):
+        mikrofon = status.get("mikrofon")
+        if not isinstance(mikrofon, dict):
+            return ("Pause an, der laufende Dienst kennt sie noch nicht; sprechen.sh --beenden "
+                    "startet ihn neu", False, True)
+        if mikrofon.get("abfrage") == "fehlt":
+            return "Pause an, aber mikrofon.py fehlt im Kern (siehe Protokoll)", True, False
+        if mikrofon.get("abfrage") == "unbekannt":
+            return ("Pause an, die Abfrage geht hier nicht (macOS ab 14.2), der Dienst spricht "
+                    "ohne Pause", False, True)
+        belegt = mikrofon.get("belegt") or []
+        if belegt:
+            seit = mikrofon.get("seit_s")
+            dauer = f" seit {seit} s" if isinstance(seit, int) else ""
+            return (f"Pause an, angehalten{dauer}: belegt von {', '.join(map(str, belegt))}; "
+                    f"{MIKROFON_AUSNEHMEN}", False, True)
+        return "Pause an, Mikrofon frei", False, False
+    ignorieren = konfig_lesen(konfig_pfad())[0].get(MIKROFON_IGNORIEREN, "")
+    rc, aus, fehler = _lauf([str(python), "-I", "-B", str(mikrofon_skript()), "--json",
+                             f"--ignorieren={ignorieren}"], STOPP_TIMEOUT)
+    try:
+        ergebnis = json.loads(aus)
+    except ValueError:
+        return f"Pause an, mikrofon.py scheiterte ({rc}): {fehler or 'keine Ausgabe'}", True, False
+    if not isinstance(ergebnis, dict) or not ergebnis.get("verfuegbar"):
+        return ("Pause an, die Abfrage geht hier nicht (macOS ab 14.2), der Dienst spräche ohne "
+                "Pause", False, True)
+    belegt = ergebnis.get("belegt") or []
+    if belegt:
+        namen = ", ".join(f"{p.get('anzeige')} ({p.get('bundle') or p.get('name')})"
+                          for p in belegt if isinstance(p, dict))
+        return f"Pause an, belegt von {namen}; {MIKROFON_AUSNEHMEN}", False, True
+    return "Pause an, Mikrofon frei (Dienst aus)", False, False
+
+
 def pruefen(als_json: bool = False) -> int:
     """Einrichtung dieses Geräts prüfen und Zeile für Zeile melden; Exit 1, wenn etwas fehlt.
     Liest kein stdin und gehört in kein Hook-Ereignis. Mit als_json eine JSON-Zeile am Ende
@@ -3110,11 +3236,13 @@ def pruefen(als_json: bool = False) -> int:
     if dauer and dauer_sekunden(dauer) is None:
         melden("Stumm", f"{STUMM_DAUER}={dauer!r} ist keine Dauer von einer Minute bis 24 "
                "Stunden, stumm gilt ohne Frist", True)
-    woanders = (["env in settings.json"] if STUMM_DAUER in umgebung else []) + \
-        [f"das Präfix vor dem {e}-Hook" for e, p in praefixe.items() if STUMM_DAUER in p]
-    if woanders:
-        melden("Stumm", f"{STUMM_DAUER} in {', '.join(woanders)} gilt nicht, auch nicht für "
-               "Menü und taste-stumm; sie gehört in die Einstellungsdatei", hinweis=True)
+    for name, bereich, fuer in ((STUMM_DAUER, "Stumm", "auch nicht für Menü und taste-stumm"),
+                                (MIKROFON_IGNORIEREN, "Mikrofon", "der Dienst liest nur sie")):
+        woanders = (["env in settings.json"] if name in umgebung else []) + \
+            [f"das Präfix vor dem {e}-Hook" for e, p in praefixe.items() if name in p]
+        if woanders:
+            melden(bereich, f"{name} in {', '.join(woanders)} gilt nicht, {fuer}; sie gehört "
+                   "in die Einstellungsdatei", hinweis=True)
     paare, falsch = stimmen_paare(os.environ.get("SPRECHEN_STIMMEN", ""))
     vorhanden = vorhandene_stimmen()
     for teil in falsch:
@@ -3129,6 +3257,7 @@ def pruefen(als_json: bool = False) -> int:
     hier = _version_hier()
     melden("Version", f"{hier} ({'diese App' if im_bundle(REPO) else 'dieser Klon'})")
     ziel = os.environ.get("SPRECHEN_ENTFERNT", "")
+    status_hier = None  # Status des Dienstes auf diesem Gerät, für die Zeile Mikrofon
     if ziel:
         rc, aus, fehler = _lauf(entfernter_befehl(ziel, ["--status"]), STOPP_TIMEOUT)
         if rc == 255 or rc == 124:
@@ -3150,6 +3279,10 @@ def pruefen(als_json: bool = False) -> int:
         rc, aus, fehler = _lauf(kern_befehl(["--status"]), STOPP_TIMEOUT)
         text, problem = _dienst(rc, aus, fehler)
         melden("Rechnen", f"{HIER}: {text}", problem)
+        try:
+            status_hier = json.loads(aus)
+        except ValueError:
+            pass
         if WINDOWS:
             text, hinweis_tempo = _probe_windows()
             melden("Tempo", text, hinweis=hinweis_tempo)
@@ -3227,6 +3360,9 @@ def pruefen(als_json: bool = False) -> int:
         melden("Lautstärke", f"die Stimme spielt hier mit {lautstaerke} %"
                + (", also still" if lautstaerke == 0 else "")
                + "; lautstaerke 100 oder der Regler der App hebt das auf", hinweis=True)
+    if mikrofon_an():
+        text, problem, hinweis = _mikrofon_pruefen(ziel, status_hier)
+        melden("Mikrofon", text, problem, hinweis)
 
     if als_json:
         # hooks_kern: die Hook-Skripte, die settings.json aufruft. Die App ruft für Probe,
@@ -3846,8 +3982,8 @@ def einstellen(argumente: list[str]) -> int:
     und Kommentare bleiben. Meldet, wenn settings.json den Wert überstimmt, und unter gilt den
     Wert, mit dem der Stop-Hook danach läuft (None: nicht gesetzt); danach setzt die Mac-App ihr
     Häkchen. Eine Stimme, die es nicht gibt, ein ungültiges Tempo und eine Stumm-Dauer, die
-    dauer_sekunden nicht versteht, lehnt es ab. STUMM_DAUER gilt nur aus der Datei, für sie
-    meldet gilt den Wert dort. Exit 0 geschrieben, 1 Fehler, 2 falscher Aufruf."""
+    dauer_sekunden nicht versteht, lehnt es ab. Was in NUR_DATEI steht, gilt nur aus der Datei,
+    dafür meldet gilt den Wert dort. Exit 0 geschrieben, 1 Fehler, 2 falscher Aufruf."""
     parser = argparse.ArgumentParser(prog="claude_sprechen.py einstellen")
     parser.add_argument("zuweisung", metavar="NAME=WERT")
     parser.add_argument("--json", action="store_true", help="Ergebnis als JSON")
@@ -3906,8 +4042,8 @@ def einstellen(argumente: list[str]) -> int:
     except (OSError, UnicodeDecodeError, ValueError):
         daten = {}
     umgebung, _, praefixe = hooks_lesen(daten)
-    if name == STUMM_DAUER:
-        # Gilt nur aus der Datei (stumm_standard); env und Präfix überstimmen nichts
+    if name in NUR_DATEI:
+        # Gilt nur aus der Datei (stumm_standard, der Dienst); env und Präfix überstimmen nichts
         ergebnis["ueberstimmt"] = []
         ergebnis["gilt"] = konfig_lesen(pfad)[0].get(name)
         return ende(0)
@@ -3993,6 +4129,9 @@ def main() -> int:
     if sys.argv[1:2] == ["lautstaerke"]:
         logging.basicConfig(stream=sys.stderr, level=logging.INFO, format="%(message)s")
         return lautstaerke_befehl(sys.argv[2:])
+    if sys.argv[1:2] == ["mikrofon"]:
+        logging.basicConfig(stream=sys.stderr, level=logging.INFO, format="%(message)s")
+        return mikrofon_befehl(sys.argv[2:])
     # Verlauf und Nochmal: Die Einstellungsdatei gilt, weil Gerätewahl und Player daraus kommen
     if sys.argv[1:2] in (["verlauf"], ["nochmal"]):
         logging.basicConfig(stream=sys.stderr, level=logging.INFO, format="%(message)s")

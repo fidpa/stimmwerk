@@ -6,6 +6,46 @@ dokumentiert.
 Das Format orientiert sich an [Keep a Changelog](https://keepachangelog.com/de/1.1.0/),
 und dieses Projekt folgt [Semantic Versioning](https://semver.org/lang/de/).
 
+## [0.37.0] - 2026-12-03: Pause, solange das Mikrofon belegt ist
+
+### Hinzugefügt
+
+- **Pause bei belegtem Mikrofon** (nur macOS ab 14.2, standardmäßig aus). Benutzt ein anderes
+  Programm das Mikrofon, etwa für ein Telefonat, ein Meeting oder ein Diktat, blendet der
+  Sprechdienst binnen rund einer Sekunde aus, auch wenn die Antwort noch gerechnet wird. Drei
+  Sekunden nach dem Ende spricht er mit dem angefangenen Satz von vorn weiter. Kommt eine Antwort,
+  während das Mikrofon schon belegt ist, klingt kein Satz an. In der Pause hält der Dienst die
+  Sperre des Players: Antworten anderer Rechner, die hier spielen sollen, warten, und eine, die
+  gerade spielt, bricht ab; ihr Text steht im Verlauf. Antworten, die länger als 5 Minuten
+  warten, verfallen, Rückfragen nach 30 Minuten.
+- **Mac-App: Eintrag „Pause bei Mikrofon“** mit Häkchen unter „Stumm für“. In der Pause heißt
+  die Statuszeile etwa „Angehalten, Mikrofon belegt von zoom.us“.
+- **`claude_sprechen.py mikrofon [an|aus] [--json]`** schaltet die Pause auf diesem Gerät über
+  die Datei `~/.cache/stimmwerk/mikrofon`; wo die Abfrage nicht geht, lehnt `an` mit Exit 1 ab.
+  Programme, die das Mikrofon dauerhaft halten, nimmt `SPRECHEN_MIKROFON_IGNORIEREN` in der
+  Einstellungsdatei aus; `com.rogueamoeba.arkaudiod` zählt nie. `pruefen` meldet mit Schalter
+  eine Zeile „Mikrofon“.
+- **`werkzeuge/mikrofon.py`** fragt Core Audio in zwei Stufen: ob ein Gerät mit Eingang läuft,
+  und nur dann, welche Programme aufnehmen. Mit `--json` für die Fehlersuche, nur
+  Standardbibliothek, ab Python 3.9.
+
+### Behoben
+
+- **Stopp ohne Quelle meldete eine angehaltene Antwort als fertig.** Wer mit `--warten` auf eine
+  Antwort wartete, die für eine Rückfrage angehalten war, bekam nach einem Stopp aller Aufträge
+  `"abgebrochen": false`.
+
+### Gemessen
+
+- **Erkennung** am 03.12.2026 auf einem Mac mini M4 Pro mit macOS 27.2: Diktat von macOS
+  (`corespeechd`), `/voice` in Claude Code, Diktat in T3 Code, Sprachmemos, Meetings in Edge und
+  DuckDuckGo sowie Sprachmemos mit AirPods, jeweils binnen einer Sekunde erkannt. Musik über
+  Lautsprecher und AirPods ließ kein Eingabegerät laufen. Ein Anruf über das iPhone am Mac ist
+  nicht gemessen.
+- **Kosten:** alle Geräte 1,5 bis 4 ms, alle Programme 60 bis 600 ms je nach Zahl der Programme
+  mit Ton, unter Last bis 1,9 s. Die Programme fragt der Dienst deshalb nur, wenn ein Gerät läuft,
+  und dann höchstens alle 2 s; mit dieser Abfrage im Takt lag coreaudiod bei 5 bis 15 % CPU.
+
 ## [0.36.0] - 2026-12-03: Lautstärke der Stimme in der Menüleiste
 
 ### Hinzugefügt
@@ -1171,6 +1211,7 @@ es die Referenz bei jedem Satz neu kodiert.
 - **Test der Hörfassung** mit einem selbst erzeugten Test-PDF und erwarteter Ausgabe von
   `hoerfassung.py` und `pruefen.py`, als eigener Job in der CI
 
+[0.37.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.37.0
 [0.36.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.36.0
 [0.35.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.35.0
 [0.34.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.34.0

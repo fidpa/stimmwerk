@@ -83,7 +83,7 @@ Claude prüft deinen Mac, richtet alles ein, fragt nach deinen Texten und macht 
 
 ### Mac-App für den Gesprächsmodus
 
-Wer nur will, dass Claude Code seine Antworten vorliest, braucht den Klon nicht. Die App für die Menüleiste bringt ein eigenes Python mit, braucht weder Homebrew noch ffmpeg, lädt die Modelle beim ersten Start und trägt die Hooks in Claude Code nach einer Rückfrage ein. Im Menü stehen ein Regler für die Lautstärke der Stimme (nicht des Macs), Stumm (auch für eine gewählte Dauer), Stopp, Nochmal, Verlauf, Stimme, Tempo und Probe; der Verlauf vertont frühere Antworten neu, auch solche, die still blieben. Hörbücher macht weiter der Klon.
+Wer nur will, dass Claude Code seine Antworten vorliest, braucht den Klon nicht. Die App für die Menüleiste bringt ein eigenes Python mit, braucht weder Homebrew noch ffmpeg, lädt die Modelle beim ersten Start und trägt die Hooks in Claude Code nach einer Rückfrage ein. Im Menü stehen ein Regler für die Lautstärke der Stimme (nicht des Macs), Stumm (auch für eine gewählte Dauer), eine Pause, solange ein anderes Programm das Mikrofon benutzt, Stopp, Nochmal, Verlauf, Stimme, Tempo und Probe; der Verlauf vertont frühere Antworten neu, auch solche, die still blieben. Hörbücher macht weiter der Klon.
 
 ```bash
 brew tap fidpa/stimmwerk

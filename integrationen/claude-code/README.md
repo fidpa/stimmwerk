@@ -437,6 +437,7 @@ Player in `SPRECHEN_PLAYER` mit vollem Pfad angeben, `~/bin/player` fände der H
 | `SPRECHEN_GERAETE`, `SPRECHEN_LEERLAUF` | leer, `1800` | Gerätewahl, siehe unten |
 | `SPRECHDIENST_LEERLAUF` | `1200` | Sekunden ohne Auftrag, nach denen der Sprechdienst endet, mindestens 60 |
 | `SPRECHEN_STUMM_DAUER` | leer | Frist für ein `stumm` ohne Dauer, etwa `2h`, auch für den Menüeintrag „Stumm“ und `taste-stumm` ohne Dauer; gilt nur in dieser Datei, siehe „Stumm mit Frist“ oben |
+| `SPRECHEN_MIKROFON_IGNORIEREN` | leer | Bundle-IDs oder Programmnamen, die bei der Pause bei belegtem Mikrofon nicht zählen, durch Leerzeichen getrennt; gilt nur in dieser Datei, siehe „Pause bei belegtem Mikrofon“ unten |
 
 **Eigene Stimme je Projekt:** `SPRECHEN_STIMMEN='stimmwerk=dozent notizen=erzaehler'` lässt
 jedes genannte Projekt mit seiner Stimme sprechen, alle anderen mit `SPRECHEN_STIMME`. Projekt ist
@@ -719,6 +720,54 @@ abweichen.
 
 **Linux mit GNOME:** Einstellungen, Tastatur, „Eigene Tastenkürzel“, mit demselben Befehl.
 
+## Pause bei belegtem Mikrofon
+
+Nur unter macOS ab 14.2, standardmäßig aus. Eingeschaltet mit
+`python3 <REPO>/integrationen/claude-code/claude_sprechen.py mikrofon an` oder im Menü der Mac-App
+(„Pause bei Mikrofon“); `mikrofon aus` schaltet ab, ohne Argument liest es den Stand, mit
+`--json` als `{"mikrofon": true}`. Der Schalter ist die Datei `~/.cache/stimmwerk/mikrofon` und
+gilt nur für das Gerät, auf dem er liegt. Wo die Abfrage nicht geht, lehnt `mikrofon an` mit
+Exit 1 ab.
+
+Solange er liegt, hält der Sprechdienst an, wenn ein anderes Programm das Mikrofon benutzt:
+Telefonat, Meeting, Diktat. Die Stimme blendet binnen rund einer Sekunde aus, auch wenn die
+Antwort noch gerechnet wird, und in ein Gespräch, das schon läuft, kommt kein Satz. Drei Sekunden
+nach dem Ende spricht der Dienst mit dem angefangenen Satz von vorn weiter. Während der Pause hält
+er die Sperre des Players: Auch Antworten anderer Rechner, die hier spielen sollen, warten, und
+eine, die gerade spielt, bricht ab; ihr Text steht im Verlauf.
+
+**Woran der Dienst es merkt:** Alle 0,25 s fragt er Core Audio, ob ein Gerät mit Eingang läuft
+(rund 2 ms). Läuft eines, fragt er höchstens alle 2 s, welche Programme aufnehmen (60 bis 600 ms,
+je nach Zahl der Programme mit Ton); zwei Treffer im Abstand von einer halben Sekunde halten an.
+Ein Kopfhörer mit Mikrofon, auf dem nur abgespielt wird, hält nicht an. Gefragt wird nur, solange
+der Dienst etwas zu tun hat oder vor weniger als einer Minute hatte. Gesehen am 03.12.2026 mit
+dem Diktat von macOS (`corespeechd`), `/voice` in Claude Code, dem Diktat in T3 Code, Sprachmemos,
+Meetings im Browser (Edge, DuckDuckGo als `com.apple.WebKit.GPU`) und AirPods.
+
+**Ausnahmen:** Programme, die das Mikrofon dauerhaft halten, ohne dass jemand spricht, kommen mit
+`einstellen SPRECHEN_MIKROFON_IGNORIEREN='<Bundle-ID> <Bundle-ID>'` auf die Liste; die Bundle-ID
+nennt `pruefen` oder `python3 <REPO>/werkzeuge/mikrofon.py`. Der Wert gilt nur aus der
+Einstellungsdatei, und der Dienst liest ihn bei jeder Abfrage neu. `com.rogueamoeba.arkaudiod`
+(Audio Hijack, Loopback, SoundSource) zählt nie.
+
+**Grenzen:**
+- Ein Gerät, das nur abspielt (Gerätewahl oder Fernbetrieb ohne eigenen Dienst), hält nicht an;
+  dort fragt niemand. Ebenso ein Player, der hier spielt, dessen Ton aber ein anderer Rechner
+  gerechnet hat, solange die Pause nicht schon läuft.
+- Während der Pause wartet die ganze Warteschlange, auch Antworten, die hier nie klingen
+  (`/sprechen datei`, Antworten für ein anderes Gerät), und „Nochmal“ wartet auf die Sperre.
+  Antworten, die länger als 5 Minuten warten, verfallen, Rückfragen nach 30 Minuten; ihr Text
+  bleibt im Verlauf.
+- Ein anderer Rechner, dessen Player auf die Sperre wartet, gibt nach seiner eigenen Frist auf,
+  rund zwei bis drei Minuten. Endet die Pause knapp davor, bricht die Antwort mitten im Satz ab.
+- Wird ein Auftrag für ein anderes Gerät beim Beginn der Pause gerade gerechnet, rechnet er
+  weiter; reichen die Puffer von ssh nicht, bricht er nach 120 s ab.
+- Ein Anruf über das iPhone am Mac ist noch nicht gemessen. Meldet ein Gerät seinen Lauf nicht,
+  merkt der Dienst nichts; ohne laufendes Gerät fragt er die Programme nicht, weil `corespeechd`
+  bei „Hey Siri“ den Eingang dauerhaft hält.
+- Hängt Core Audio (gesehen nach dem Trennen von AirPods), endet die Pause nach 5 s ohne Antwort,
+  und der Dienst spricht ohne Abfrage weiter.
+
 ## Verlauf: frühere Antworten noch einmal
 
 Der Stop-Hook und die Ansagen beim Warten schreiben den Text jeder Sprechmarke in einen Verlauf,
@@ -818,6 +867,7 @@ unter `env`, darüber die vor dem Befehl des Stop-Hooks. Je Zeile meldet er:
 | `Gerät` | je Gerät aus `SPRECHEN_GERAETE`: Leerlaufzeit und Player, oder dass ssh nicht antwortet. Ein schlafendes Gerät ist nur ein Hinweis, solange ein anderes antwortet |
 | `Stumm` | als Hinweis jedes stumme Gerät, seit wann und bis wann, und eine abgelaufene Frist, deren Datei noch liegt; als Fehler ein `SPRECHEN_STUMM_DAUER` in der Datei, das keine Dauer ist, als Hinweis eines in `settings.json`, wo es nicht gilt |
 | `Lautstärke` | als Hinweis eine Lautstärke dieses Geräts unter 100 %, bei 0 % mit „also still“ |
+| `Mikrofon` | nur mit `mikrofon an`: ob der Dienst hier gerade angehalten hat und von wem, sonst was `mikrofon.py` meldet; als Hinweis, wo die Pause nicht wirkt (kein eigener Dienst, kein macOS ab 14.2) oder ein laufender Dienst sie noch nicht kennt; als Fehler ein Kern ohne `mikrofon.py` |
 
 Verglichen wird je Variable zwischen den Hooks, die sie nutzen: `SPRECHEN_ENTFERNT` und
 `SPRECHEN_ENTFERNT_REPO` zwischen Stop, StopFailure, UserPromptSubmit und den Ansagen beim Warten

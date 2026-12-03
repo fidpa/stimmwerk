@@ -867,6 +867,10 @@ class PufferPlayer:
         self.stream = None
         self.playing = False
         self.startet_sofort = startet_sofort  # langsames Gerät: spielt, sobald etwas da ist
+        # Wie die Unterklasse aus mit_lautstaerke und der Stream von sounddevice, für die Pause
+        # bei belegtem Mikrofon (_puffer_zuruecknehmen)
+        self.blende = 1.0
+        self.buffer_size = 2048
 
     def queue_audio(self, audio):
         with self.buffer_lock:
@@ -890,7 +894,8 @@ class PufferPlayer:
             return sum(map(len, self.audio_buffer))
 
     def start_stream(self):
-        self.stream = object()
+        import types
+        self.stream = types.SimpleNamespace(latency=0.0)
         self.playing = True
         self.drain_event.clear()
 
@@ -1171,6 +1176,501 @@ class Vorrang(unittest.TestCase):
             ([(f"Aus A. {self.S3}", True)], False)])
 
 
+class Abfrage:
+    """Ersatz für mikrofon.py in der Wache: Gerät und Prozesse stellt der Test. Mit einmal
+    liefert die Prozessabfrage ihren Treffer nur beim ersten Mal (ein kurzer Zugriff)."""
+
+    def __init__(self, anzeigename):
+        self.anzeigename = anzeigename
+        self.geraet = False
+        self.liste: list | None = []
+        self.einmal = False
+        self.geraet_fragen = 0
+        self.prozess_fragen = 0
+        self.ignoriert: set | None = None
+
+    def geraet_laeuft(self):
+        self.geraet_fragen += 1
+        return self.geraet
+
+    def prozesse(self, ignorieren, ohne_pid):
+        self.prozess_fragen += 1
+        self.ignoriert = ignorieren
+        if self.liste is None:
+            return None
+        gefunden = [p for p in self.liste if p.bundle not in ignorieren and p.pid != ohne_pid]
+        if self.einmal:
+            self.liste = []
+        return gefunden
+
+
+@unittest.skipUnless(ABHAENGIG, "numpy und soundfile fehlen")
+class MikrofonPause(unittest.TestCase):
+    """Pause, solange ein anderes Programm das Mikrofon benutzt. Die Abfrage ersetzt Abfrage,
+    die Plattform ist darwin gesetzt; so laufen die Tests ohne Mikrofon auch unter Linux. Die
+    Zeiten sind verkürzt."""
+
+    S1, S2, S3 = Vorrang.S1, Vorrang.S2, Vorrang.S3
+
+    def setUp(self):
+        import numpy as np
+        import sprechdienst
+        from mikrofon import Prozess, anzeigename
+        self.np = np
+        self.s = sprechdienst
+        self.memos = Prozess(27998, "com.apple.VoiceMemos", "VoiceMemos")
+        self.ordner = Path(tempfile.mkdtemp(prefix="mikrofon"))
+        self.addCleanup(shutil.rmtree, self.ordner, ignore_errors=True)
+        werte = {"LETZTE_PCM": self.ordner / "letzte.pcm", "MIKROFON_RUNDE": 0.02,
+                 "MIKROFON_PROZESSE": 0.05, "MIKROFON_ENTPRELLEN": 0.05,
+                 "MIKROFON_NACHLAUF": 0.1, "MIKROFON_BLENDE_HOECHSTENS": 0.01}
+        for name, wert in werte.items():
+            patch = unittest.mock.patch.object(sprechdienst, name, wert)
+            patch.start()
+            self.addCleanup(patch.stop)
+        umgebung = unittest.mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": str(self.ordner)})
+        umgebung.start()
+        self.addCleanup(umgebung.stop)
+        self.dienst = sprechdienst.Dienst(Path(tempfile.gettempdir()) / "unbenutzt.sock", 60)
+        self.dienst.pfad = self.ordner / "dienst.sock"  # für die Zustandsdatei
+        self.dienst.plattform = "darwin"
+        self.abfrage = self.dienst.mikrofon_abfrage = Abfrage(anzeigename)
+        self.schalter = self.ordner / sprechdienst.MIKROFON
+        self.schalter.write_text("", encoding="utf-8")
+        self.faeden: list[threading.Thread] = []
+        self.addCleanup(self._aufraeumen)
+
+    def _aufraeumen(self):
+        # Erst die Wache beenden: Sie liest LETZTE_PCM bei jedem Zugriff, und ein Faden, der in
+        # den nächsten Test hineinläuft, nähme dort dessen Sperre
+        self.dienst.ende.set()
+        for faden in self.faeden:
+            faden.join(timeout=5)
+        for halter in list(self.dienst.geraetesperre.halter):
+            self.dienst.geraetesperre.freigeben(halter)
+
+    def _wache(self) -> threading.Thread:
+        faden = threading.Thread(target=self.dienst._mikrofon_wache, daemon=True)
+        faden.start()
+        self.faeden.append(faden)
+        return faden
+
+    def _belegen(self):
+        self.abfrage.geraet = True
+        self.abfrage.liste = [self.memos]
+
+    def _freigeben(self):
+        self.abfrage.geraet = False
+        self.abfrage.liste = []
+
+    def _auftrag(self, quelle: str = "a", text: str = "", **weitere):
+        return self.s.Auftrag(text=text or f"{self.S1}\n\n{self.S2} {self.S3}", stimme="erzaehler",
+                              tempo=1.0, mit_atem=True, runde=self.dienst.runde, quelle=quelle,
+                              **weitere)
+
+    def _reihe(self) -> list:
+        with self.dienst.auftraege.mutex:
+            return list(self.dienst.auftraege.queue)
+
+    def _ausgeben(self, auftrag, player, beim_rechnen=None) -> threading.Thread:
+        self.dienst.player = player
+        self.dienst.auftraege.put(auftrag)
+        self.assertIs(self.dienst.auftraege.get_nowait(), auftrag)
+        aufrufe = []
+
+        def rechnen(*_, **__):
+            aufrufe.append(1)
+            if beim_rechnen:
+                beim_rechnen(len(aufrufe))
+            return self.np.ones(2400, self.np.float32)
+
+        patch = unittest.mock.patch.object(self.s.qwen, "synthesize_chunk", side_effect=rechnen)
+        patch.start()
+        self.addCleanup(patch.stop)
+        faden = threading.Thread(target=self.dienst._ausgeben,
+                                 args=(None, auftrag, None, "", None), daemon=True)
+        faden.start()
+        return faden
+
+    def _belegt_fuer_andere(self) -> bool:
+        """Ob ein fremder Player die Sperre bekäme; eine eigene Öffnung zählt wie ein fremder
+        Prozess, weil flock je offener Datei gilt."""
+        import fcntl
+        with open(self.ordner / self.s.SPERRE, "a") as f:
+            try:
+                fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return False
+            except BlockingIOError:
+                return True
+
+    def _halter(self, inhalt: str | None = None) -> subprocess.Popen:
+        """Ein Player eines anderen Rechners hält die Sperre; inhalt sonst mit seiner PID."""
+        code = ("import fcntl, os, sys, time\n"
+                "f = open(sys.argv[1], 'a+')\n"
+                "fcntl.flock(f, fcntl.LOCK_EX)\n"
+                "f.seek(0); f.truncate()\n"
+                "eigen = '%d %d' % (os.getpid(), time.time())\n"
+                "f.write(sys.argv[2] if len(sys.argv) > 2 else eigen)\n"
+                "f.flush(); print('bereit', flush=True); time.sleep(30)\n")
+        argumente = [sys.executable, "-c", code, str(self.ordner / self.s.SPERRE)]
+        halter = subprocess.Popen(argumente + ([inhalt] if inhalt else []),
+                                  stdout=subprocess.PIPE, text=True)
+        self.addCleanup(halter.stdout.close)
+        self.addCleanup(halter.wait)
+        self.addCleanup(halter.kill)
+        self.assertEqual(halter.stdout.readline().strip(), "bereit")
+        return halter
+
+    # Wache
+
+    def test_schalter_aus_fragt_nie(self):
+        self.schalter.unlink()
+        self._belegen()
+        self._wache()
+        time.sleep(0.2)
+        self.assertEqual((self.abfrage.geraet_fragen, self.abfrage.prozess_fragen), (0, 0))
+        self.assertFalse(self.dienst.pause)
+
+    def test_ohne_geraet_keine_prozessabfrage(self):
+        # Ohne laufendes Gerät zählt kein Prozess, etwa corespeechd bei „Hey Siri“
+        self.abfrage.liste = [self.memos]
+        self._wache()
+        self.assertTrue(_warten_bis(lambda: self.abfrage.geraet_fragen > 5))
+        self.assertEqual(self.abfrage.prozess_fragen, 0)
+        self.assertFalse(self.dienst.pause)
+
+    def test_kurzer_treffer_haelt_nicht_an(self):
+        self._belegen()
+        self.abfrage.einmal = True
+        with self.assertLogs("sprechdienst", "INFO") as protokoll:
+            self._wache()
+            self.assertTrue(_warten_bis(lambda: self.abfrage.prozess_fragen >= 3))
+        self.assertFalse(self.dienst.pause)
+        self.assertIn("nur kurz belegt", "\n".join(protokoll.output))
+
+    def test_pause_beginnt_und_endet(self):
+        self._belegen()
+        self._wache()
+        self.assertTrue(_warten_bis(lambda: self.dienst.pause))
+        self.assertEqual(self.dienst.mikrofon_belegt, ["VoiceMemos"])
+        self.assertTrue(self._belegt_fuer_andere())
+        status = self.dienst._bearbeiten({"cmd": "status"})["mikrofon"]
+        self.assertEqual((status["an"], status["abfrage"], status["belegt"]),
+                         (True, "ok", ["VoiceMemos"]))
+        self._freigeben()
+        self.assertTrue(_warten_bis(lambda: not self.dienst.pause))
+        self.assertFalse(self._belegt_fuer_andere())
+        self.assertEqual(self.dienst._mikrofon_status()["seit_s"], None)
+
+    def test_dieselben_namen_wie_das_hook_skript(self):
+        sys.path.insert(0, str(REPO / "integrationen" / "claude-code"))
+        import claude_sprechen
+        self.assertEqual(self.s.MIKROFON, claude_sprechen.MIKROFON)
+        self.assertEqual(self.s.MIKROFON_IGNORIEREN, claude_sprechen.MIKROFON_IGNORIEREN)
+        # Derselbe Ordner: Der Dienst liest den Schalter neben LETZTE_PCM (hier verlegt), das
+        # Hook-Skript neben player.lock
+        self.assertEqual(claude_sprechen.player_sperre().parent, Path.home() / ".cache"
+                         / "stimmwerk")
+
+    def test_ignorieren_aus_der_einstellungsdatei(self):
+        (self.ordner / "stimmwerk").mkdir()
+        (self.ordner / "stimmwerk" / "sprechen.conf").write_text(
+            'SPRECHEN_MIKROFON_IGNORIEREN="com.apple.VoiceMemos zoom.us"\n', encoding="utf-8")
+        self._belegen()
+        self._wache()
+        self.assertTrue(_warten_bis(lambda: self.abfrage.prozess_fragen >= 3))
+        self.assertEqual(self.abfrage.ignoriert, {"com.apple.VoiceMemos", "zoom.us"})
+        self.assertFalse(self.dienst.pause)
+
+    def test_unbekannt_gilt_als_frei(self):
+        self.abfrage.geraet = None
+        self._wache()
+        self.assertTrue(_warten_bis(lambda: self.dienst.mikrofon_stand == "unbekannt"))
+        self.abfrage.geraet = True
+        self.abfrage.liste = None
+        time.sleep(0.2)
+        self.assertFalse(self.dienst.pause)
+        self.assertEqual(self.dienst.mikrofon_stand, "unbekannt")
+
+    def test_schalter_aus_in_der_pause(self):
+        self.dienst.player = PufferPlayer()
+        self._belegen()
+        self._wache()
+        self.assertTrue(_warten_bis(lambda: self.dienst.pause))
+        self.schalter.unlink()
+        self.assertTrue(_warten_bis(lambda: not self.dienst.pause))
+        self.assertFalse(self._belegt_fuer_andere())
+        self.assertEqual(self.dienst.player.blende, 1.0)
+
+    def test_fehler_in_der_abfrage_beendet_die_pause(self):
+        self._belegen()
+        self._wache()
+        self.assertTrue(_warten_bis(lambda: self.dienst.pause))
+        with self.assertLogs("sprechdienst", "ERROR"):
+            self.abfrage.geraet_laeuft = unittest.mock.Mock(side_effect=OSError("kaputt"))
+            self.assertTrue(_warten_bis(lambda: not self.dienst.pause))
+        self.assertFalse(self._belegt_fuer_andere())
+
+    def test_tote_wache(self):
+        # Hängt Core Audio, meldet sich die Wache nicht mehr; der Sprecher spricht weiter
+        player = self.dienst.player = PufferPlayer()
+        self.dienst._pause_beginnen(["zoom.us"])
+        player.blende = 0.0
+        self.dienst.mikrofon_bestaetigt = time.monotonic() - self.s.MIKROFON_VERALTET - 1
+        with self.assertLogs("sprechdienst", "WARNING"):
+            self.assertFalse(self.dienst._mikrofon_haelt_an())
+        self.assertFalse(self.dienst.pause)
+        self.assertEqual(player.blende, 1.0)
+        self.assertFalse(self._belegt_fuer_andere())
+
+    # Vor dem Auftrag
+
+    def test_belegt_vor_dem_auftrag_klingt_nichts(self):
+        self._belegen()
+        self._wache()
+        a = self._auftrag()
+        self.assertTrue(self.dienst._zurueckstellen(a))
+        self.assertEqual(self._reihe(), [a])
+        self.assertTrue(self.dienst._mikrofon_haelt_an())
+        self.assertTrue(_warten_bis(lambda: self.dienst.pause))
+
+    def test_frei_vor_dem_auftrag(self):
+        self._wache()
+        a = self._auftrag()
+        self.assertFalse(self.dienst._zurueckstellen(a))
+        self.assertEqual(self._reihe(), [])
+        self.assertFalse(self.dienst._mikrofon_haelt_an())
+
+    def test_treffer_vor_dem_auftrag_beendet_keinen_fremden_player(self):
+        # Nur ein Treffer, kein zweiter: keine Pause und kein Signal an den Player dort
+        halter = self._halter()
+        self._belegen()
+        self.abfrage.einmal = True
+        self._wache()
+        with self.assertLogs("sprechdienst", "INFO"):
+            self.assertTrue(self.dienst._zurueckstellen(self._auftrag()))
+            self.assertTrue(_warten_bis(lambda: not self.dienst._mikrofon_treffer))
+        self.assertFalse(self.dienst.pause)
+        self.assertIsNone(halter.poll())
+
+    def test_ohne_mikrofon_py_spielt_der_dienst(self):
+        self.dienst.mikrofon_abfrage = None
+        with unittest.mock.patch.dict(sys.modules, {"mikrofon": None}), \
+                self.assertLogs("sprechdienst", "WARNING"):
+            self.assertIsNone(self.dienst._mikrofon_laden())
+        self.assertEqual(self.dienst.mikrofon_stand, "fehlt")
+        self.assertFalse(self.dienst._zurueckstellen(self._auftrag()))
+
+    # Mitten im Auftrag
+
+    def _pause_beim_rechnen(self, n_pause: int):
+        """Langsames Gerät: Der Player spielt, sobald etwas da ist; beim Rechnen des Satzes
+        n_pause wird das Mikrofon belegt, und das Rechnen wartet, bis die Pause gilt."""
+        a, player = self._auftrag(), PufferPlayer(startet_sofort=True)
+        self._wache()
+
+        def beim_rechnen(n):
+            if n == n_pause:
+                self._belegen()
+                self.assertTrue(_warten_bis(lambda: self.dienst.pause))
+
+        faden = self._ausgeben(a, player, beim_rechnen)
+        faden.join(timeout=5)
+        self.assertFalse(faden.is_alive())
+        return a, player
+
+    def test_belegt_waehrend_gerechnet_wird(self):
+        a, player = self._pause_beim_rechnen(2)
+        self.assertEqual(len(player.audio_buffer), 0)
+        self.assertEqual(player.blende, 0.0)
+        (rest,) = self._reihe()
+        # Der angespielte erste Satz kommt von vorn, der zweite mit fertigem Ton, kein Satz doppelt
+        self.assertEqual([e[:2] for e in rest.plan],
+                         [(self.S1, True), (self.S2, False), (self.S3, True)])
+        self.assertEqual([len(e) for e in rest.plan], [3, 3, 2])
+        self.assertTrue(a.angehalten)
+        self.assertIs(self.dienst._pausiert, rest)
+        self.assertEqual(rest.stufe, self.s.FORTSETZUNG)
+        # Was nicht klang, steht nicht in „Nochmal“, und audio_s zählt es nicht
+        self.assertFalse((self.ordner / "letzte.pcm").exists())
+        self.assertEqual(a.ergebnis["audio_s"], 0.0)
+
+    def _pause_im_ablaufen(self, a):
+        player = PufferPlayer()
+        self._wache()
+        faden = self._ausgeben(a, player)
+        self.assertTrue(_warten_bis(lambda: player.stream is not None))
+        player.anspielen()
+        self._belegen()
+        faden.join(timeout=5)
+        self.assertFalse(faden.is_alive())
+        self.assertEqual(len(player.audio_buffer), 0)
+        return player
+
+    def test_alles_gerechnet_pause_im_ablaufen(self):
+        a = self._auftrag()
+        self._pause_im_ablaufen(a)
+        (rest,) = self._reihe()
+        self.assertEqual([e[:2] for e in rest.plan],
+                         [(self.S1, True), (self.S2, False), (self.S3, True)])
+        self.assertTrue(all(len(e) == 3 for e in rest.plan))
+        self.assertTrue(a.angehalten)
+        self.assertFalse(a.ergebnis["abgebrochen"])
+
+    def test_rueckfrage_pausiert_und_behaelt_vorrang(self):
+        a = self._auftrag(vorrang=True, text=f"{self.S1} {self.S2}")
+        self._pause_im_ablaufen(a)
+        (rest,) = self._reihe()
+        self.assertTrue(rest.vorrang)
+        self.assertEqual(rest.stufe, self.s.VORRANG)
+        # Eine neue Antwort einer anderen Quelle kommt danach
+        b = self._auftrag("b")
+        self.dienst.auftraege.put(b)
+        self.assertEqual(self._reihe(), [rest, b])
+
+    def test_vorrang_vor_der_pause_kein_satz_doppelt(self):
+        # Erst hält eine Rückfrage die Antwort an, dann das Mikrofon den Satz, der noch klang
+        a, player = self._auftrag(), PufferPlayer()
+        self._wache()
+        faden = self._ausgeben(a, player)
+        self.assertTrue(_warten_bis(lambda: player.stream is not None))
+        player.anspielen()
+        b = self._auftrag("b", "Claude fragt.", vorrang=True)
+        self.dienst.auftraege.put(b)
+        self.assertTrue(_warten_bis(lambda: a.angehalten))
+        self._belegen()
+        faden.join(timeout=5)
+        self.assertFalse(faden.is_alive())
+        b_, rest = self._reihe()
+        self.assertIs(b_, b)
+        self.assertEqual([e[:2] for e in rest.plan],
+                         [(self.S1, True), (self.S2, False), (self.S3, True)])
+        self.assertIs(self.dienst._pausiert, rest)
+
+    # In der Pause
+
+    def _in_der_pause(self) -> tuple:
+        """Pause mit einer angehaltenen Antwort von a in der Warteschlange."""
+        a = self._auftrag()
+        self.dienst.auftraege.put(a)
+        self.dienst.auftraege.get_nowait()
+        self.dienst.pause = True
+        self.dienst.mikrofon_bestaetigt = time.monotonic() + 60
+        self.assertTrue(self.dienst._anhalten(a, [(self.S2, False), (self.S3, True)], [],
+                                              self.s.MIKROFON))
+        return a, a.rest
+
+    def test_stoppwort_einer_anderen_sitzung_trifft_die_angehaltene_antwort(self):
+        a, rest = self._in_der_pause()
+        self.assertEqual(self.dienst._stoppen("b", sonst_aktuell=True), "aktuell")
+        self.assertTrue(rest.vorbei(self.dienst.runde))
+        self.assertTrue(self.dienst._mikrofon_haelt_an())
+        self.assertEqual(self._reihe(), [])
+        # --warten kehrt zurück, mit abgebrochen
+        self.assertTrue(a.fertig.is_set())
+        self.assertTrue(a.ergebnis["abgebrochen"])
+
+    def test_stopp_der_eigenen_quelle_in_der_pause(self):
+        a, _ = self._in_der_pause()
+        self.assertEqual(self.dienst._stoppen("a"), "eigene")
+        self.dienst._mikrofon_haelt_an()
+        self.assertTrue(a.fertig.is_set())
+        self.assertTrue(a.ergebnis["abgebrochen"])
+
+    def test_stopp_ohne_quelle_meldet_abgebrochen(self):
+        a, _ = self._in_der_pause()
+        self.assertEqual(self.dienst._stoppen(), "alle")
+        self.assertTrue(a.fertig.is_set())
+        self.assertTrue(a.ergebnis["abgebrochen"])
+
+    def test_verfallen_nach_wartezeit_rueckfrage_bleibt_laenger(self):
+        self.dienst.pause = True
+        self.dienst.mikrofon_bestaetigt = time.monotonic() + 60
+        alt = time.monotonic() - self.s.MIKROFON_HOECHSTENS - 1
+        antwort = self._auftrag("a", wartet_seit=alt)
+        frage_alt = self._auftrag("b", "Erste Frage.", vorrang=True, wartet_seit=alt)
+        frage_neu = self._auftrag("b", "Zweite Frage.", vorrang=True, wartet_seit=alt)
+        frisch = self._auftrag("c")
+        for x in (antwort, frage_alt, frage_neu, frisch):
+            self.dienst.auftraege.put(x)
+        with self.assertLogs("sprechdienst", "INFO") as protokoll:
+            self.dienst._pause_aufraeumen()
+        self.assertEqual(self._reihe(), [frage_neu, frisch])
+        self.assertTrue(antwort.fertig.is_set() and frage_alt.fertig.is_set())
+        self.assertEqual(sum("verfallen" in z for z in protokoll.output), 2)
+        frage_neu.wartet_seit = time.monotonic() - self.s.MIKROFON_HOECHSTENS_VORRANG - 1
+        with self.assertLogs("sprechdienst", "INFO"):
+            self.dienst._pause_aufraeumen()
+        self.assertEqual(self._reihe(), [frisch])
+
+    def test_zustandsdatei_traegt_belegt_nur_in_der_pause(self):
+        def lesen():
+            return json.loads(self.dienst.zustand_datei().read_text(encoding="utf-8"))
+
+        self.dienst._zustand_melden()
+        self.assertNotIn("mikrofon_belegt", lesen())
+        self.dienst._pause_beginnen(["zoom.us"])
+        self.assertEqual(lesen()["mikrofon_belegt"], ["zoom.us"])
+        self.dienst._pause_beenden("frei")
+        self.assertNotIn("mikrofon_belegt", lesen())
+
+    # Sperre des Players
+
+    def test_sperre_bleibt_vom_auftrag_zur_pause(self):
+        sperre = self.dienst.geraetesperre
+        self.assertTrue(sperre.nehmen("auftrag")[0])
+        self.dienst._pause_beginnen(["zoom.us"])
+        sperre.freigeben("auftrag")
+        self.assertTrue(self._belegt_fuer_andere())
+        self.dienst._pause_beenden("frei")
+        self.assertFalse(self._belegt_fuer_andere())
+
+    def test_fremder_player_bekommt_sigterm(self):
+        halter = self._halter()
+        with self.assertLogs("sprechdienst", "INFO") as protokoll:
+            self.dienst._pause_beginnen(["zoom.us"])
+        self.assertEqual(halter.wait(timeout=5), -15)
+        self.assertIn("pause", self.dienst.geraetesperre.halter)
+        self.assertTrue(self._belegt_fuer_andere())
+        self.assertIn("für die Pause beendet", "\n".join(protokoll.output))
+
+    def test_kein_signal_an_null_eigene_pid_und_dienst(self):
+        for inhalt in ("0 1700000000", f"{os.getpid()} 1700000000",
+                       f"{self.s.SPERRE_HALTER} 1700000000"):
+            with self.subTest(inhalt=inhalt):
+                halter = self._halter(inhalt)
+                with unittest.mock.patch.object(self.s, "MIKROFON_SPERRE_FRIST", 0.1), \
+                        unittest.mock.patch.object(self.s.os, "kill") as kill, \
+                        self.assertLogs("sprechdienst", "INFO"):
+                    self.dienst._pause_beginnen(["zoom.us"])
+                kill.assert_not_called()
+                self.assertNotIn("pause", self.dienst.geraetesperre.halter)
+                self.dienst._pause_beenden("frei")
+                halter.kill()
+                halter.wait()
+
+    def test_blende_im_callback(self):
+        class Basis:
+            def __init__(self, sample_rate=24000):
+                pass
+
+            def callback(self, outdata, frames, time_info, status):
+                outdata.fill(1.0)
+
+        player = self.s.mit_lautstaerke(Basis)()
+        block = self.np.zeros((8, 1), self.np.float32)
+        player.faktor = 0.25
+        player.blende = 0.0
+        player.callback(block, 8, None, None)
+        self.assertAlmostEqual(float(block[0, 0]), 1.0)
+        self.assertAlmostEqual(float(block[-1, 0]), 0.0)
+        player.callback(block, 8, None, None)
+        self.assertTrue(self.np.all(block == 0.0))
+        player.blende = 1.0
+        player.callback(block, 8, None, None)
+        self.assertAlmostEqual(float(block[-1, 0]), 0.25)
+
+
 @unittest.skipUnless(MLX_AUDIO, "mlx-audio fehlt (nur in der .venv auf dem Mac)")
 class VorrangMitEchtemPlayer(unittest.TestCase):
     """_anhalten gegen den AudioPlayer von mlx-audio selbst: Der callback ersetzt einen
@@ -1208,12 +1708,42 @@ class VorrangMitEchtemPlayer(unittest.TestCase):
             rest = list(dienst.auftraege.queue)[1]
         return len(player.audio_buffer), [e[:2] for e in rest.plan]
 
+    def _pause(self, gespielt: int) -> tuple:
+        """Wie _fall, aber die Pause bei belegtem Mikrofon: Sie nimmt auch den angespielten Satz
+        zurück, erkannt am Ausschnitt (base) seines Tons im Puffer."""
+        import numpy as np
+        import sprechdienst
+        from mlx_audio.tts.audio_player import AudioPlayer
+
+        class OhneGeraet(AudioPlayer):
+            def start_stream(self):
+                self.playing = True
+
+            def stop_stream(self, *, abort=False):
+                self.playing = False
+
+        dienst = sprechdienst.Dienst(Path(tempfile.gettempdir()) / "unbenutzt.sock", 60)
+        player = dienst.player = OhneGeraet(sample_rate=sprechdienst.qwen.SAMPLE_RATE)
+        dienst._eingereiht = []
+        for satz in ("eins", "zwei", "drei"):
+            ton = np.ones(1000, np.float32)
+            player.queue_audio(ton)
+            dienst._eingereiht.append([ton, satz, False, False, False])
+        player.callback(np.zeros((gespielt, 1), np.float32), gespielt, None, None)
+        with dienst._player_sperre:
+            dienst._puffer_zuruecknehmen()
+        return len(player.audio_buffer), [e[1] for e in dienst._eingereiht if e[4]]
+
     def test_angespielter_satz_bleibt_ein_unberuehrter_geht_zurueck(self):
         # Ein Test, nicht zwei: Ohne mlx-audio (CI) überspringt er sich, und lint.yml zählt das
         with self.subTest("angespielt"):
             self.assertEqual(self._fall(300), (1, [("zwei", False), ("drei", True)]))
         with self.subTest("ganz gespielt, der nächste unberührt"):
             self.assertEqual(self._fall(1000), (0, [("zwei", False), ("drei", True)]))
+        with self.subTest("Pause: der angespielte Satz kommt mit zurück"):
+            self.assertEqual(self._pause(300), (0, ["eins", "zwei", "drei"]))
+        with self.subTest("Pause: ein ganz gespielter nicht"):
+            self.assertEqual(self._pause(1000), (0, ["zwei", "drei"]))
 
 
 @unittest.skipUnless(ABHAENGIG, "numpy und soundfile fehlen")

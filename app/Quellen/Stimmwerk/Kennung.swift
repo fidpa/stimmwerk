@@ -43,6 +43,7 @@ enum Kennung {
     static let symbolLaut = "speaker.wave.3.fill"
     static let symbolStumm = "speaker.slash"
     static let symbolStummFuer = "timer"
+    static let symbolMikrofon = "mic.slash"
     static let symbolStopp = "stop"
     static let symbolNochmal = "arrow.counterclockwise"
     static let symbolVerlauf = "clock.arrow.circlepath"
@@ -70,6 +71,9 @@ enum Kennung {
     static let stummDatei = "stumm"
     /// Lautstärke dieses Geräts in Prozent, im selben Ordner (LAUTSTAERKE in claude_sprechen.py)
     static let lautstaerkeDatei = "lautstaerke"
+    /// Schalter der Pause bei belegtem Mikrofon, im selben Ordner (MIKROFON in
+    /// claude_sprechen.py und sprechdienst.py)
+    static let mikrofonDatei = "mikrofon"
     static let protokoll = home.appendingPathComponent("Library/Logs/stimmwerk/sprechdienst.log")
     static let claudeOrdner = home.appendingPathComponent(".claude")
     /// Wo der Befehl claude üblicherweise liegt

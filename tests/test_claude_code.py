@@ -3894,5 +3894,108 @@ class Lautstaerke(unittest.TestCase):
         self.assertEqual(werte.get("lautstaerkeDatei"), self.c.LAUTSTAERKE)
 
 
+class Mikrofon(unittest.TestCase):
+    """mikrofon [an|aus] [--json]: der Schalter der Pause bei belegtem Mikrofon neben
+    player.lock, die Ausnahmeliste nur aus der Einstellungsdatei und die Zeile in pruefen."""
+
+    def setUp(self):
+        import claude_sprechen
+        self.c = claude_sprechen
+        self.tmp = Path(tempfile.mkdtemp(prefix="mikrofon"))
+        self.addCleanup(shutil.rmtree, self.tmp)
+        self.datei = self.tmp / "stimmwerk" / "mikrofon"
+        for name, wert in (("player_sperre", self.tmp / "stimmwerk" / "player.lock"),
+                           ("konfig_pfad", self.tmp / "sprechen.conf")):
+            patch = mock.patch.object(claude_sprechen, name, return_value=wert)
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def _aufruf(self, *argumente: str) -> tuple[int, str]:
+        aus = io.StringIO()
+        with mock.patch("sys.stdout", aus), mock.patch("sys.stderr", io.StringIO()):
+            try:
+                rc = self.c.mikrofon_befehl(list(argumente))
+            except SystemExit as e:
+                rc = e.code
+        return rc, aus.getvalue()
+
+    def test_an_aus_und_lesen(self):
+        with mock.patch.object(self.c, "mikrofon_moeglich", return_value=True):
+            self.assertEqual(self._aufruf("--json"), (0, '{"mikrofon": false}\n'))
+            self.assertEqual(self._aufruf("an", "--json"), (0, '{"mikrofon": true}\n'))
+            self.assertTrue(self.datei.exists())
+            self.assertEqual(self._aufruf(), (0, "Pause bei belegtem Mikrofon an\n"))
+            self.assertEqual(self._aufruf("aus"), (0, "Pause bei belegtem Mikrofon aus\n"))
+        self.assertFalse(self.datei.exists())
+
+    def test_an_lehnt_ab_wo_die_abfrage_nicht_geht(self):
+        with mock.patch.object(self.c.sys, "platform", "linux"), \
+                self.assertLogs("claude_sprechen", "ERROR"):
+            self.assertEqual(self._aufruf("an", "--json"), (1, ""))
+        self.assertFalse(self.datei.exists())
+        self.assertEqual(self._aufruf("laut"), (2, ""))
+
+    def test_moeglich_nur_unter_macos(self):
+        # Unter macOS fragt das mikrofon.py wirklich (macOS ab 14.2), sonst False; kein Skip
+        self.assertEqual(self.c.mikrofon_moeglich(), sys.platform == "darwin")
+
+    def test_ausnahmen_gelten_nur_aus_der_datei(self):
+        settings = {"env": {self.c.MIKROFON_IGNORIEREN: "zoom.us"}}
+        with mock.patch.object(self.c, "settings_lesen", return_value=(settings, b"")), \
+                mock.patch("sys.stdout", io.StringIO()) as aus:
+            rc = self.c.einstellen([f"{self.c.MIKROFON_IGNORIEREN}=com.apple.VoiceMemos rec",
+                                    "--json"])
+        self.assertEqual(rc, 0)
+        ergebnis = json.loads(aus.getvalue())
+        self.assertEqual((ergebnis["ueberstimmt"], ergebnis["gilt"]),
+                         ([], "com.apple.VoiceMemos rec"))
+
+    def _zeile(self, ziel: str = "", status: dict | None = None, lauf=None):
+        with mock.patch.object(self.c.sys, "platform", "darwin"), \
+                mock.patch.object(self.c, "kern_python", return_value=Path("/kern/python3")), \
+                mock.patch.object(self.c, "_lauf", side_effect=lauf or AssertionError):
+            return self.c._mikrofon_pruefen(ziel, status)
+
+    def test_pruefen_mit_laufendem_dienst(self):
+        bereit = {"ok": True, "zustand": "bereit"}
+        frei = {"an": True, "abfrage": "ok", "belegt": [], "seit_s": None}
+        self.assertEqual(self._zeile(status={**bereit, "mikrofon": frei}),
+                         ("Pause an, Mikrofon frei", False, False))
+        text, problem, hinweis = self._zeile(status={**bereit, "mikrofon": {
+            **frei, "belegt": ["zoom.us"], "seit_s": 42}})
+        self.assertIn("angehalten seit 42 s: belegt von zoom.us", text)
+        self.assertIn(self.c.MIKROFON_IGNORIEREN, text)
+        self.assertEqual((problem, hinweis), (False, True))
+        self.assertEqual(self._zeile(status={**bereit, "mikrofon": {**frei, "abfrage": "fehlt"}})
+                         [1:], (True, False))
+        self.assertIn("kennt sie noch nicht", self._zeile(status=bereit)[0])
+
+    def test_pruefen_ohne_dienst_fragt_mikrofon_py(self):
+        aufrufe = []
+
+        def lauf(befehl, frist):
+            aufrufe.append(befehl)
+            return 0, json.dumps({"verfuegbar": True, "belegt": [
+                {"pid": 1, "bundle": "us.zoom.xos", "name": "zoom.us", "anzeige": "zoom.us"}]}), ""
+
+        text, _, hinweis = self._zeile(status={"ok": True, "zustand": "aus"}, lauf=lauf)
+        self.assertEqual((aufrufe[0][:3], aufrufe[0][-1]),
+                         (["/kern/python3", "-I", "-B"], "--ignorieren="))
+        self.assertIn("belegt von zoom.us (us.zoom.xos)", text)
+        self.assertTrue(hinweis)
+
+    def test_app_nennt_dieselbe_datei(self):
+        import re
+        kennung = (SKRIPT.parent.parent.parent / "app" / "Quellen" / "Stimmwerk"
+                   / "Kennung.swift").read_text(encoding="utf-8")
+        werte = dict(re.findall(r'static let (\w+) = "([^"]*)"', kennung))
+        self.assertEqual(werte.get("mikrofonDatei"), self.c.MIKROFON)
+
+    def test_pruefen_wo_es_nicht_wirkt(self):
+        self.assertIn("wirkt hier aber nicht", self._zeile(ziel="macmini")[0])
+        with mock.patch.object(self.c.sys, "platform", "linux"):
+            self.assertIn("nur unter macOS", self.c._mikrofon_pruefen("", None)[0])
+
+
 if __name__ == "__main__":
     unittest.main()

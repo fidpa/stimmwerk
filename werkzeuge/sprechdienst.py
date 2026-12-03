@@ -73,6 +73,14 @@ Aufbau:
       Solange er selbst abspielt, hält er dort auch die Sperre SPERRE, die der Player des
       Hook-Skripts nimmt. Antworten anderer Rechner, die auf diesem Gerät spielen, laufen so
       vor oder nach seiner eigenen, nicht darüber.
+    - Pause bei belegtem Mikrofon, nur unter macOS und nur, solange die Datei MIKROFON neben
+      STUMM liegt (mikrofon an im Hook-Skript, Menü der App): Eine Wache (_mikrofon_wache) fragt
+      über mikrofon.py, ob ein anderes Programm aufnimmt (Telefonat, Meeting, Diktat). Dann
+      blendet der Dienst aus, nimmt die Sätze des laufenden Auftrags samt dem, der gerade
+      klingt, aus dem Puffer und reiht sie als Fortsetzung ein; danach spricht er mit dem
+      angefangenen Satz von vorn weiter. In der Pause hält er SPERRE, beendet einen Player, der
+      sie hält (die Antwort eines anderen Rechners), und beginnt keinen Auftrag, auch keinen
+      gelieferten. Wer länger als MIKROFON_HOECHSTENS wartet, verfällt (_pause_aufraeumen).
     - Metal steht in einer macOS-Sandbox nicht zur Verfügung. Wer den Dienst aus einer
       Sandbox heraus startet (etwa aus einem Agenten-Werkzeug), bekommt eine Fehlermeldung
       statt Sprache; Hooks oder ein Terminal starten ihn außerhalb. Unter Linux rechnet MLX
@@ -90,7 +98,9 @@ Protokoll: eine JSON-Zeile je Verbindung, eine JSON-Zeile als Antwort.
     {"cmd": "stopp", "quelle": "", "sonst_aktuell": false} | {"cmd": "status"} | {"cmd": "beenden"}
     Die Antwort auf status nennt zustand, fehler, ladezeit_s, spricht, warteschlange,
     letzter_auftrag, dazu version (VERSION im Bundle, im Klon leer), kern (Pfad dieser Datei)
-    und atem ("lädt", "an", "fehlt", "fehler"; "ungeprüft", wenn schon das Modell nicht lud).
+    und atem ("lädt", "an", "fehlt", "fehler"; "ungeprüft", wenn schon das Modell nicht lud),
+    dazu mikrofon mit an (Schalter), abfrage ("ok", "unbekannt", "fehlt"; "ungeprüft" vor der
+    ersten Abfrage), belegt (Programme, nur in der Pause) und seit_s (Dauer der Pause oder null).
     letzter_auftrag (wie das Ergebnis mit warten) nennt unter atemzuege die abgesenkten
     Atemzüge; null heißt, es wurde nicht abgesenkt (mit_atem, Absenkung aus oder gescheitert).
     Wurde ein Auftrag für einen Vorrang angehalten, trägt sein erster Teil "angehalten": true,
@@ -99,7 +109,8 @@ Protokoll: eine JSON-Zeile je Verbindung, eine JSON-Zeile als Antwort.
     Unter Windows trägt jede Anfrage zusätzlich "token" aus der Adressdatei.
     Neben dem Socket liegt, solange der Dienst läuft, sprechdienst.zustand mit einer JSON-Zeile
     {"zustand": "lädt" | "bereit" | "spricht" | "fehler", "pid": ..., "version": ..., "kern": ...},
-    ersetzt bei jedem Wechsel und beim Ende gelöscht. Die Mac-App beobachtet sie; nach einem
+    in der Pause bei belegtem Mikrofon zusätzlich "mikrofon_belegt": [Programme], ersetzt bei
+    jedem Wechsel und beim Ende gelöscht. Die Mac-App beobachtet sie; nach einem
     Absturz bleibt sie liegen, die pid zeigt dann auf keinen Prozess mehr.
     Ein stopp mit quelle bricht nur die Aufträge mit derselben quelle ab, ohne quelle alle.
     Mit sonst_aktuell trifft er, wenn die quelle nichts hat, den Auftrag einer anderen, den
@@ -249,15 +260,19 @@ def lautstaerke_faktor(prozent: int) -> float:
 
 
 def mit_lautstaerke(basis):
-    """Unterklasse des AudioPlayer von mlx-audio, die im callback mit dem Faktor faktor
-    multipliziert. Ein neuer Faktor gilt ab dem nächsten Block (buffer_size, bei 24 kHz rund
-    85 ms) und wird über diesen Block übergeblendet, sonst knackt der Sprung. Die Klasse entsteht
-    erst hier, weil mlx-audio erst im Sprecher-Thread geladen wird."""
+    """Unterklasse des AudioPlayer von mlx-audio, die im callback mit faktor (Lautstärke) mal
+    blende (Pause bei belegtem Mikrofon) multipliziert. Ein neuer Wert gilt ab dem nächsten Block
+    (buffer_size, bei 24 kHz rund 85 ms) und wird über diesen Block übergeblendet, sonst knackt
+    der Sprung. Die Klasse entsteht erst hier, weil mlx-audio erst im Sprecher-Thread geladen
+    wird."""
 
     class Player(basis):
         def __init__(self, *args, **kwargs):
             super().__init__(*args, **kwargs)
             self.faktor = 1.0  # gewünscht, gesetzt von _lautstaerke_setzen
+            # Ausblenden für die Pause bei belegtem Mikrofon, 0 oder 1. Getrennt von faktor, weil
+            # _lautstaerke_wache faktor alle LAUTSTAERKE_RUNDE neu schreibt
+            self.blende = 1.0
             self._angewendet = 1.0
 
         def callback(self, outdata, frames, time_info, status):
@@ -266,7 +281,7 @@ def mit_lautstaerke(basis):
             try:
                 super().callback(outdata, frames, time_info, status)
             finally:
-                ziel = self.faktor
+                ziel = self.faktor * self.blende
                 if ziel != self._angewendet:
                     outdata *= np.linspace(self._angewendet, ziel, len(outdata),
                                            dtype=np.float32)[:, None]
@@ -278,9 +293,11 @@ def mit_lautstaerke(basis):
 # Sperre des Geräts, das spielt, wie im Hook-Skript (SPERRE_PY). Ein anderer Rechner spielt seine
 # Antworten über ssh mit dieser Sperre auf diesem Mac ab. Der Dienst nimmt sie, solange er selbst
 # spielt, sonst klängen beide übereinander: Einen gelieferten Auftrag hakt er ab, sobald der Ton
-# versendet ist, und das geht schneller, als der Player dort spricht. Statt einer PID steht
-# SPERRE_HALTER in der Datei: Das Stoppwort schickt SIGTERM an die PID dort und beendete sonst den
-# ganzen Dienst. Was der Dienst spielt, stoppt der Hook über den Socket (--sonst-aktuell)
+# versendet ist, und das geht schneller, als der Player dort spricht. Ebenso hält er sie während
+# der Pause bei belegtem Mikrofon, auch ohne eigene Wiedergabe (Geraetesperre), damit dann auch
+# kein anderer Rechner hier spielt. Statt einer PID steht SPERRE_HALTER in der Datei: Das
+# Stoppwort schickt SIGTERM an die PID dort und beendete sonst den ganzen Dienst. Was der Dienst
+# spielt, stoppt der Hook über den Socket (--sonst-aktuell)
 SPERRE = "player.lock"
 SPERRE_HALTER = "dienst"
 SPERRE_ALTER = 600  # Sekunden; ein älterer Halter mit PID gilt als hängend, wie in SPERRE_PY
@@ -289,6 +306,30 @@ SPERRE_RUNDE = 0.2  # Sekunden zwischen zwei Versuchen
 # ihrer Quelle, dann Fortsetzungen angehaltener Antworten, dann der Rest, je Stufe nach Eingang
 VORRANG, FORTSETZUNG, NORMAL = 0, 1, 2
 ABLAUF_RUNDE = 0.2  # Sekunden, in denen das Ablaufen einer Antwort auf Vorrang prüft
+# Pause, solange ein anderes Programm das Mikrofon benutzt (Telefonat, Meeting, Diktat), nur unter
+# macOS (mikrofon.py). Eingeschaltet, solange die Datei MIKROFON neben STUMM liegt (mikrofon an
+# im Hook-Skript, Menü der App). Die Zeiten sind gesetzt, nicht gemessen; geprüft am 03.12.2026
+# mit Diktat, /voice, Sprachmemos, Meetings im Browser und AirPods
+MIKROFON = "mikrofon"
+# Bundle-IDs oder Programmnamen, die nicht zählen, durch Leerzeichen getrennt; nur aus der
+# Einstellungsdatei, weil die App den Dienst ohne die Umgebung von Claude Code startet
+MIKROFON_IGNORIEREN = "SPRECHEN_MIKROFON_IGNORIEREN"
+MIKROFON_RUNDE = 0.25  # Sekunden zwischen zwei Abfragen der Geräte (rund 2 ms)
+MIKROFON_PROZESSE = 2.0  # höchstens so oft die Prozesse (60 bis 600 ms), solange ein Gerät läuft
+MIKROFON_ENTPRELLEN = 0.5  # zweiter Treffer frühestens danach; erst zwei hintereinander halten an
+MIKROFON_NACHLAUF = 3.0  # so lange ohne Treffer, bevor der Dienst weiterspricht
+MIKROFON_HOECHSTENS = 300.0  # so lange wartet ein Auftrag in der Pause, dann verfällt er
+MIKROFON_HOECHSTENS_VORRANG = 1800.0  # ebenso für Rückfragen, je Quelle die jüngste
+# So lange nach dem letzten Auftrag fragt die Wache noch: Gelieferter Ton läuft bis zu rund 40 s
+# aus den Puffern von ssh nach
+MIKROFON_WACH = 60.0
+MIKROFON_VERALTET = 5.0  # meldet sich die Wache so lange nicht, gilt sie als tot (Core Audio)
+# So lange wartet der Sprecher vor einem Auftrag auf die Antwort der Wache; die Prozesse brauchten
+# unter Last bis 1,9 s
+MIKROFON_VORAB = 2.5
+MIKROFON_SPERRE_FRIST = 2.0  # so lange versucht die Pause in einem Zug, SPERRE zu nehmen
+MIKROFON_SPERRE_RUNDE = 0.02  # Sekunden zwischen zwei Versuchen, damit kein Wartender dazwischen
+MIKROFON_BLENDE_HOECHSTENS = 0.5  # Sekunden, die das Ausblenden höchstens wartet
 
 log = logging.getLogger("sprechdienst")
 
@@ -663,7 +704,11 @@ class Auftrag:
     fortsetzung: bool = False
     plan: list | None = None
     angehalten: bool = False  # hat seinen Rest an eine Fortsetzung abgegeben
+    rest: "Auftrag | None" = None  # diese Fortsetzung, solange sie wartet
     beginn: float = 0.0  # Übernahme durch den Sprecher, für erster_ton_s einer Fortsetzung
+    # Seit wann der Auftrag wartet, für das Verfallen in der Pause bei belegtem Mikrofon; bei einer
+    # Fortsetzung ihre Entstehung, nicht der Eingang des Originals
+    wartet_seit: float = field(default_factory=time.monotonic)
     stufe: int = NORMAL  # setzt die Warteschlange
     nummer: int = 0  # Eingangsnummer, setzt die Warteschlange; eine Fortsetzung erbt sie
 
@@ -725,6 +770,26 @@ class Dienst:
         self.modell = None  # gesetzt vom Sprecher-Thread nach dem Laden
         # Windows: jede Anfrage muss es tragen (Adressdatei); sonst ungenutzt
         self.token = secrets.token_hex(16)
+        self.geraetesperre = Geraetesperre()
+        # Zustandsdatei: Sprecher und Wache des Mikrofons schreiben sie
+        self._zustand_sperre = threading.Lock()
+        # Pause bei belegtem Mikrofon (_mikrofon_wache). Plattform und Abfrage sind für die Tests
+        # austauschbar; mikrofon_abfrage ist mikrofon.py oder ein Ersatz mit geraet_laeuft und
+        # prozesse, None, solange nicht geladen
+        self.plattform = sys.platform
+        self.mikrofon_abfrage = None
+        self.mikrofon_stand = "ungeprüft"  # "ok", "unbekannt", "fehlt"
+        self.mikrofon_bestaetigt = 0.0  # letzte Runde der Wache (monotonic)
+        self.pause = False
+        self.pause_seit = 0.0
+        self.mikrofon_belegt: list[str] = []  # Anzeigenamen der Programme, die es belegen
+        self._mikrofon_treffer = 0.0  # erster Treffer, der noch nicht bestätigt ist; 0: keiner
+        self._pausiert: Auftrag | None = None  # die Fortsetzung, die auf das Ende der Pause wartet
+        self._eingereiht: list | None = None  # eingereiht des laufenden _ausgeben
+        self._pause_wechsel = threading.Lock()  # Beginn und Ende der Pause
+        self._geweckt = threading.Event()  # weckt den Sprecher am Ende der Pause
+        self._abfrage_bitte = threading.Event()  # der Sprecher bittet die Wache um eine Runde
+        self._abfrage_fertig = threading.Event()
 
     # Netz
     def laufen(self) -> int:
@@ -825,17 +890,21 @@ class Dienst:
     def _zustand_melden(self) -> None:
         """Zustand in die Datei schreiben, atomar über eine Zwischendatei; ohne Folgen, wenn
         das scheitert (der Status über den Socket bleibt die Quelle)."""
-        zustand = "spricht" if self.spricht and self.zustand == "bereit" else self.zustand
-        ziel = self.zustand_datei()
-        neu = ziel.with_name(f".{ziel.name}.{os.getpid()}")
-        try:
-            neu.write_text(json.dumps({"zustand": zustand, "pid": os.getpid(),
-                                       "version": self.version, "kern": str(SCRIPT)},
-                                      ensure_ascii=False) + "\n", encoding="utf-8")
-            os.replace(neu, ziel)
-        except OSError as e:
-            log.warning("Zustandsdatei nicht geschrieben: %s", e)
-            neu.unlink(missing_ok=True)
+        # Unter einer Sperre: Sprecher und Wache des Mikrofons schreiben dieselbe Zwischendatei
+        with self._zustand_sperre:
+            zustand = "spricht" if self.spricht and self.zustand == "bereit" else self.zustand
+            inhalt = {"zustand": zustand, "pid": os.getpid(), "version": self.version,
+                      "kern": str(SCRIPT)}
+            if self.pause:
+                inhalt["mikrofon_belegt"] = list(self.mikrofon_belegt)
+            ziel = self.zustand_datei()
+            neu = ziel.with_name(f".{ziel.name}.{os.getpid()}")
+            try:
+                neu.write_text(json.dumps(inhalt, ensure_ascii=False) + "\n", encoding="utf-8")
+                os.replace(neu, ziel)
+            except OSError as e:
+                log.warning("Zustandsdatei nicht geschrieben: %s", e)
+                neu.unlink(missing_ok=True)
 
     def _leerlauf_vorbei(self) -> bool:
         return (not self.spricht and self.auftraege.empty()
@@ -886,7 +955,8 @@ class Dienst:
             return {"ok": True, "zustand": self.zustand, "fehler": self.fehler,
                     "ladezeit_s": round(self.ladezeit, 1), "spricht": self.spricht,
                     "warteschlange": self.auftraege.qsize(), "letzter_auftrag": self.letzter,
-                    "version": self.version, "kern": str(SCRIPT), "atem": self.atem}
+                    "version": self.version, "kern": str(SCRIPT), "atem": self.atem,
+                    "mikrofon": self._mikrofon_status()}
         if cmd == "stopp":
             try:
                 quelle = _feld(anfrage, "quelle", str, "")
@@ -992,6 +1062,7 @@ class Dienst:
                             wartend.abbruch.set()
                             wartende = True
                 aktuell = self.aktuell
+                pausiert = self._pausiert
                 if aktuell is not None and aktuell.quelle == quelle:
                     getroffen = "eigene"
                 elif (aktuell is not None and aktuell.ziel is None and not aktuell.wartet
@@ -1001,6 +1072,12 @@ class Dienst:
                     # wartet; was dort klingt, stoppt der Aufrufer an der Sperre. Dasselbe gilt
                     # fuer einen eigenen Auftrag, der hier auf die Sperre wartet
                     getroffen = "aktuell"
+                elif (self.pause and sonst_aktuell and not wartende and pausiert is not None
+                      and not pausiert.vorbei(self.runde)):
+                    # In der Pause bei belegtem Mikrofon klingt nichts; gemeint ist die Antwort,
+                    # die sie angehalten hat. Der Sprecher räumt sie in der Pause ab
+                    aktuell = pausiert
+                    getroffen = "aktuell"
                 else:
                     return "eigene" if wartende else "nichts"
                 aktuell.abbruch.set()
@@ -1008,9 +1085,14 @@ class Dienst:
                 self.runde += 1
                 while True:
                     try:
-                        self.auftraege.get_nowait().fertig.set()
+                        wartend = self.auftraege.get_nowait()
                     except queue.Empty:
                         break
+                    if wartend.fortsetzung:
+                        # Das Ergebnis teilt sie mit dem Original, dort stand noch nicht
+                        # abgebrochen; --warten meldete sonst eine fertige Antwort
+                        wartend.ergebnis["abgebrochen"] = True
+                    wartend.fertig.set()
                 aktuell = self.aktuell
                 if aktuell is not None:
                     # Unter Windows bricht das die Erzeugung schon mitten im Satz ab
@@ -1069,17 +1151,25 @@ class Dienst:
             ausgabe_waehlen()
             self.player = mit_lautstaerke(AudioPlayer)(sample_rate=qwen.SAMPLE_RATE)
             threading.Thread(target=self._lautstaerke_wache, daemon=True).start()
+            if self.plattform == "darwin":
+                # Lädt mikrofon.py im eigenen Thread; der Sprecher fragt Core Audio nie selbst
+                if self._mikrofon_laden() is not None:
+                    threading.Thread(target=self._mikrofon_wache, daemon=True).start()
+            else:
+                self.mikrofon_stand = "unbekannt"
         self.zustand = "bereit"
         self._zustand_melden()
         log.info("Modell geladen in %.1f s", self.ladezeit)
 
         refs: dict[str, tuple] = {}
         while not self.ende.is_set():
+            if self._mikrofon_haelt_an():
+                continue
             try:
                 auftrag = self.auftraege.get(timeout=1.0)
             except queue.Empty:
                 continue
-            if not self._uebernehmen(auftrag):
+            if self._zurueckstellen(auftrag) or not self._uebernehmen(auftrag):
                 continue
             self.spricht = True
             self._zustand_melden()
@@ -1112,6 +1202,7 @@ class Dienst:
                         log.exception("Player nicht zurückgesetzt")
             finally:
                 self.aktuell = None
+                self._eingereiht = None
                 self.spricht = False
                 self.aktiv = time.monotonic()
                 if not auftrag.angehalten:
@@ -1161,50 +1252,38 @@ class Dienst:
     def _sprechen(self, model, auftrag: Auftrag, ref_audio, ref_text: str, attenuate) -> None:
         # Gesperrt wird vor dem ersten Stück: Wartet der Auftrag, kostet das Rechnen danach
         # nur die Zeit bis zum ersten Ton, und der Stummschalter greift noch vor ihm
-        sperre = self._sperre_nehmen(auftrag) if auftrag.ziel is None else None
+        gesperrt = self._sperre_nehmen(auftrag) if auftrag.ziel is None else False
         try:
             self._ausgeben(model, auftrag, ref_audio, ref_text, attenuate)
         finally:
-            if sperre is not None:
-                sperre.close()
+            if gesperrt:
+                self.geraetesperre.freigeben("auftrag")
 
-    def _sperre_nehmen(self, auftrag: Auftrag):
+    def _sperre_nehmen(self, auftrag: Auftrag) -> bool:
         """SPERRE neben LETZTE_PCM für einen Auftrag, den der Dienst selbst abspielt. Wartet in
-        Runden, bis sie frei oder der Auftrag vorbei ist; dann None. Ohne nutzbare Sperrdatei
-        ebenfalls None, und der Dienst spielt ohne Sperre, wie der Player in SPERRE_PY."""
-        pfad = LETZTE_PCM.with_name(SPERRE)
-        try:
-            pfad.parent.mkdir(parents=True, exist_ok=True)
-            datei = open(pfad, "a+")
-        except OSError as e:
-            log.warning("Sperre des Players nicht nutzbar, spiele ohne: %s", e)
-            return None
+        Runden, bis sie frei oder der Auftrag vorbei ist; dann False. Ohne nutzbare Sperrdatei
+        ebenfalls False, und der Dienst spielt ohne Sperre, wie der Player in SPERRE_PY."""
         beginn = time.monotonic()
         try:
             while True:
-                if sperre.versuchen(datei):
+                gehalten, inhalt = self.geraetesperre.nehmen("auftrag")
+                if gehalten:
                     break
+                if gehalten is None:
+                    log.warning("Sperre des Players nicht nutzbar, spiele ohne: %s", inhalt)
+                    return False
                 if self.ende.is_set():
                     auftrag.abbruch.set()
                 if auftrag.vorbei(self.runde):
-                    datei.close()
-                    return None
+                    return False
                 auftrag.wartet = True
-                _haengenden_beenden(datei)
+                _haengenden_beenden(inhalt)
                 time.sleep(SPERRE_RUNDE)
-            datei.seek(0)
-            datei.truncate()
-            datei.write(f"{SPERRE_HALTER} {int(time.time())}")
-            datei.flush()
-        except OSError as e:
-            log.warning("Sperre des Players nicht nutzbar, spiele ohne: %s", e)
-            datei.close()
-            return None
         finally:
             auftrag.wartet = False
         if (gewartet := time.monotonic() - beginn) >= SPERRE_RUNDE:
             log.info("%.1f s auf die Sperre des Players gewartet", gewartet)
-        return datei
+        return True
 
     def _vorrang_wartet(self, auftrag: Auftrag) -> bool:
         """Ob ein Auftrag mit Vorrang einer anderen Quelle wartet, der noch gilt (nicht
@@ -1218,57 +1297,90 @@ class Dienst:
                     return True
         return False
 
-    def _anhalten(self, auftrag: Auftrag, rest: list, eingereiht: list) -> bool:
-        """Den Rest von auftrag als Fortsetzung hinter den wartenden Vorrang stellen: die Sätze,
-        die noch nicht gerechnet sind (rest), und die, die im Puffer des Players liegen, aber
-        noch nicht begonnen haben. Ein begonnener Satz ist im Puffer ein neues Stück (der
-        Player schneidet ab, was er abgespielt hat) und bleibt; zurück geht, was unverändert
-        dort liegt (Identität). eingereiht: je Satz [Ton, Satz, Absatzende, zurück]. True, wenn
-        eine Fortsetzung eingereiht ist."""
-        player = self.player
-        zuruecknehmen = all(hasattr(player, n) for n in ("audio_buffer", "buffer_lock"))
-        with self._player_sperre:
-            # Noch einmal unter der Sperre: Ein Stopp markiert unter ihr
-            if auftrag.vorbei(self.runde) or not self._vorrang_wartet(auftrag):
+    def _anhalten(self, auftrag: Auftrag, rest: list, eingereiht: list,
+                  grund: str = "vorrang") -> bool:
+        """Den Rest von auftrag als Fortsetzung einreihen: die Sätze, die noch nicht gerechnet
+        sind (rest), und die, die im Puffer des Players liegen, aber noch nicht begonnen haben.
+        eingereiht: je Satz [Ton, Satz, Absatzende, zurück, für die Pause vorgemerkt]. True, wenn
+        eine Fortsetzung eingereiht oder ergänzt ist.
+        grund "vorrang": hinter einen wartenden Vorrang. Ein begonnener Satz ist im Puffer ein
+        neues Stück (der Player schneidet ab, was er abgespielt hat) und bleibt; zurück geht, was
+        unverändert dort liegt (Identität).
+        grund MIKROFON: für die Pause bei belegtem Mikrofon. Die Wache hat den Puffer schon
+        geleert und vorgemerkt, was zurückgeht, samt dem Satz, der gerade klang; er kommt danach
+        von vorn. Gilt auch für Aufträge mit Vorrang, die Fortsetzung behält ihn. Ist auftrag
+        schon für einen Vorrang angehalten, kommt das Vorgemerkte vorn in dessen Fortsetzung."""
+        if grund == MIKROFON:
+            with self._player_sperre:
+                if auftrag.vorbei(self.runde):
+                    return False
+                zurueck = [e for e in eingereiht if len(e) > 4 and e[4] and not e[3]]
+                plan = [(e[1], e[2], e[0]) for e in zurueck] + list(rest)
+                if not plan:
+                    return False
+                for e in zurueck:
+                    e[3] = True
+                if auftrag.angehalten and auftrag.rest is not None:
+                    with self.auftraege.mutex:
+                        vorhanden = auftrag.rest
+                        vorhanden.plan[0:0] = plan
+                        vorhanden.text = " ".join(e[0] for e in vorhanden.plan)
+                    self._pausiert = vorhanden
+                    log.info("Mikrofon belegt, %d Stück(e) vor die wartende Fortsetzung",
+                             len(plan))
+                    return True
+        else:
+            player = self.player
+            zuruecknehmen = all(hasattr(player, n) for n in ("audio_buffer", "buffer_lock"))
+            with self._player_sperre:
+                # Noch einmal unter der Sperre: Ein Stopp markiert unter ihr
+                if auftrag.vorbei(self.runde) or not self._vorrang_wartet(auftrag):
+                    return False
+                if zuruecknehmen and eingereiht:
+                    with player.buffer_lock:
+                        behalten = []
+                        for stueck in player.audio_buffer:
+                            eigen = next((e for e in eingereiht if e[0] is stueck), None)
+                            if eigen is None:
+                                behalten.append(stueck)
+                            else:
+                                eigen[3] = True
+                        player.audio_buffer.clear()
+                        player.audio_buffer.extend(behalten)
+            # Zurückgenommene Sätze behalten ihren Ton: Auf einem langsamen Gerät (M1: 8 s für
+            # einen Satz) kostete Neurechnen sonst so viel wie die Ansage selbst
+            plan = [(e[1], e[2], e[0]) for e in eingereiht if e[3]] + list(rest)
+            if not plan:
                 return False
-            if zuruecknehmen and eingereiht:
-                with player.buffer_lock:
-                    behalten = []
-                    for stueck in player.audio_buffer:
-                        eigen = next((e for e in eingereiht if e[0] is stueck), None)
-                        if eigen is None:
-                            behalten.append(stueck)
-                        else:
-                            eigen[3] = True
-                    player.audio_buffer.clear()
-                    player.audio_buffer.extend(behalten)
-        # Zurückgenommene Sätze behalten ihren Ton: Auf einem langsamen Gerät (M1: 8 s für einen
-        # Satz) kostete Neurechnen sonst so viel wie die Ansage selbst
-        plan = [(e[1], e[2], e[0]) for e in eingereiht if e[3]] + list(rest)
-        if not plan:
-            return False
         fortsetzung = Auftrag(
             text=" ".join(e[0] for e in plan), stimme=auftrag.stimme, tempo=auftrag.tempo,
             mit_atem=auftrag.mit_atem, runde=auftrag.runde, lauter=auftrag.lauter,
             quelle=auftrag.quelle, ansage=auftrag.ansage, eingang=auftrag.eingang,
             fertig=auftrag.fertig, abbruch=auftrag.abbruch, ergebnis=auftrag.ergebnis,
-            fortsetzung=True, plan=plan, nummer=auftrag.nummer)
+            fortsetzung=True, plan=plan, nummer=auftrag.nummer, vorrang=auftrag.vorrang)
         # Erst einreihen, dann als angehalten markieren: Sonst setzte niemand fertig, wenn
         # dazwischen etwas schiefginge
         self.auftraege.put(fortsetzung)
+        auftrag.rest = fortsetzung
         auftrag.angehalten = True
-        log.info("Für eine Ansage angehalten, %d Stück(e) folgen danach", len(plan))
+        if grund == MIKROFON:
+            self._pausiert = fortsetzung
+            log.info("Mikrofon belegt, angehalten, %d Stück(e) folgen danach", len(plan))
+        else:
+            log.info("Für eine Ansage angehalten, %d Stück(e) folgen danach", len(plan))
         return True
 
     def _ablaufen(self, auftrag: Auftrag, eingereiht: list, anhalten: bool) -> None:
         """Wie wait_for_drain, aber in Runden: Kommt ein Auftrag mit Vorrang, während der Rest
-        abläuft (der Dienst rechnet schneller, als er spricht), hält auftrag auch hier an."""
+        abläuft (der Dienst rechnet schneller, als er spricht), hält auftrag auch hier an. Die
+        Pause bei belegtem Mikrofon leert den Puffer und beendet beides; den Rest holt danach
+        _ausgeben (_anhalten mit MIKROFON)."""
         ereignis = getattr(self.player, "drain_event", None)
         if ereignis is None or not anhalten:
             self.player.wait_for_drain()
             return
         while getattr(self.player, "stream", None) is not None and not ereignis.wait(ABLAUF_RUNDE):
-            if auftrag.vorbei(self.runde):
+            if auftrag.vorbei(self.runde) or self.pause:
                 return
             if not auftrag.angehalten and self._vorrang_wartet(auftrag):
                 self._anhalten(auftrag, [], eingereiht)
@@ -1284,13 +1396,292 @@ class Dienst:
             if getattr(self.player, "playing", False):
                 self._lautstaerke_setzen()
 
+    # Pause bei belegtem Mikrofon
+    def _mikrofon_an(self) -> bool:
+        return LETZTE_PCM.with_name(MIKROFON).exists()
+
+    def _mikrofon_status(self) -> dict:
+        return {"an": self._mikrofon_an(), "abfrage": self.mikrofon_stand,
+                "belegt": list(self.mikrofon_belegt) if self.pause else [],
+                "seit_s": round(time.monotonic() - self.pause_seit) if self.pause else None}
+
+    def _mikrofon_laden(self):
+        """mikrofon.py, oder None, wenn es fehlt; ein Ersatz aus den Tests bleibt."""
+        if self.mikrofon_abfrage is not None:
+            return self.mikrofon_abfrage
+        try:
+            import mikrofon
+        # Breit wie bei atem.py: Jeder Fehler beim Import soll nur die Pause kosten, nicht den
+        # Dienst; Status und pruefen im Hook-Skript nennen ihn
+        except Exception as e:
+            log.warning("Pause bei belegtem Mikrofon nicht verfügbar: %s", e)
+            self.mikrofon_stand = "fehlt"
+            return None
+        self.mikrofon_abfrage = mikrofon
+        return mikrofon
+
+    def _mikrofon_ignorieren(self) -> set[str]:
+        """Ausnahmen aus der Einstellungsdatei, bei jeder Abfrage neu gelesen; die Vorgabe von
+        mikrofon.py (IGNORIEREN_VORGABE) gilt dort immer."""
+        return set((_aus_konfig(MIKROFON_IGNORIEREN) or "").split())
+
+    def _wache_aktiv(self, jetzt: float) -> bool:
+        """Die Wache fragt nur, solange der Dienst etwas zu tun hat oder vor weniger als
+        MIKROFON_WACH hatte: Die Prozessabfrage belastet coreaudiod."""
+        return (self.spricht or not self.auftraege.empty()
+                or jetzt - self.aktiv < MIKROFON_WACH)
+
+    def _mikrofon_wache(self) -> None:
+        """Fragt alle MIKROFON_RUNDE, ob ein Gerät mit Eingang läuft, und dann höchstens alle
+        MIKROFON_PROZESSE, welche Prozesse aufnehmen (mikrofon.py). Zwei Treffer im Abstand von
+        MIKROFON_ENTPRELLEN beginnen die Pause, MIKROFON_NACHLAUF ohne Treffer beenden sie. Nur
+        diese Wache ruft Core Audio auf: Hängt coreaudiod (gesehen am 03.12.2026 nach dem
+        Trennen von AirPods), hängt nur sie, und der Sprecher erkennt das an
+        mikrofon_bestaetigt."""
+        abfrage = self._mikrofon_laden()
+        if abfrage is None:
+            return
+        geraet_lief = False
+        letzte_prozesse = 0.0
+        letzter_treffer = 0.0
+        frei = True  # Ergebnis der letzten Prozessabfrage, solange das Gerät läuft
+        prozesse_bekannt = True  # ob die letzte Prozessabfrage ein Ergebnis hatte
+        while not self.ende.is_set():
+            bitte = self._abfrage_bitte.wait(MIKROFON_RUNDE)
+            self._abfrage_bitte.clear()
+            self.mikrofon_bestaetigt = time.monotonic()
+            try:
+                if not self._mikrofon_an() or not self._wache_aktiv(time.monotonic()):
+                    self._mikrofon_treffer = 0.0
+                    geraet_lief = False
+                    frei = True
+                    if self.pause:
+                        self._pause_beenden("Schalter aus" if not self._mikrofon_an()
+                                            else "nichts mehr zu tun")
+                    continue
+                geraet = abfrage.geraet_laeuft()
+                jetzt = self.mikrofon_bestaetigt = time.monotonic()
+                if not geraet:
+                    frei = True
+                    prozesse_bekannt = True
+                elif (bitte or not geraet_lief or jetzt - letzte_prozesse >= MIKROFON_PROZESSE
+                      or (self._mikrofon_treffer
+                          and jetzt - self._mikrofon_treffer >= MIKROFON_ENTPRELLEN)):
+                    gefunden = abfrage.prozesse(self._mikrofon_ignorieren(), os.getpid())
+                    jetzt = letzte_prozesse = self.mikrofon_bestaetigt = time.monotonic()
+                    prozesse_bekannt = gefunden is not None
+                    frei = not gefunden
+                    if gefunden:
+                        letzter_treffer = jetzt
+                        self._mikrofon_getroffen([abfrage.anzeigename(p) for p in gefunden],
+                                                 jetzt)
+                geraet_lief = bool(geraet)
+                self.mikrofon_stand = ("ok" if geraet is not None and prozesse_bekannt
+                                       else "unbekannt")
+                if frei:
+                    if self.pause and jetzt - letzter_treffer >= MIKROFON_NACHLAUF:
+                        self._pause_beenden("Mikrofon frei")
+                    elif not self.pause and self._mikrofon_treffer:
+                        log.info("Mikrofon nur kurz belegt, keine Pause")
+                        self._mikrofon_treffer = 0.0
+                if self.pause and "pause" not in self.geraetesperre.halter:
+                    with self._pause_wechsel:
+                        if self.pause:
+                            self._pause_sperre_nehmen()
+            # Breit, weil ctypes und Core Audio auf vielerlei Art scheitern können; jeder Fehler
+            # soll die Pause beenden und die Stimme freigeben, nicht die Wache oder den Dienst
+            except Exception:
+                log.exception("Abfrage des Mikrofons gescheitert")
+                self.mikrofon_stand = "unbekannt"
+                self._mikrofon_treffer = 0.0
+                geraet_lief = False
+                frei = True
+                if self.pause:
+                    self._pause_beenden("Fehler in der Abfrage")
+                self.ende.wait(1.0)
+            finally:
+                if bitte:
+                    self._abfrage_fertig.set()
+
+    def _mikrofon_getroffen(self, namen: list[str], jetzt: float) -> None:
+        """Ein Treffer der Prozessabfrage: der erste merkt sich die Zeit, der zweite nach
+        MIKROFON_ENTPRELLEN beginnt die Pause; in der Pause nur die Namen erneuern."""
+        if self.pause:
+            if namen != self.mikrofon_belegt:
+                self.mikrofon_belegt = namen
+                self._zustand_melden()
+        elif not self._mikrofon_treffer:
+            self._mikrofon_treffer = jetzt
+        elif jetzt - self._mikrofon_treffer >= MIKROFON_ENTPRELLEN:
+            self._pause_beginnen(namen)
+
+    def _pause_beginnen(self, namen: list[str]) -> None:
+        """Ton weg, was im Puffer liegt, zurück an den Sprecher (_puffer_zuruecknehmen), dann
+        SPERRE für die Pause halten, damit auch kein anderer Rechner hier spielt."""
+        with self._pause_wechsel:
+            if self.pause:
+                return
+            with self._player_sperre:
+                self.pause = True
+                self.pause_seit = time.monotonic()
+                self.mikrofon_belegt = namen
+                self._mikrofon_treffer = 0.0
+                self._puffer_zuruecknehmen()
+            log.info("Mikrofon belegt von %s, Pause", ", ".join(namen))
+            self._pause_sperre_nehmen()
+        self._zustand_melden()
+
+    def _puffer_zuruecknehmen(self) -> None:
+        """Unter _player_sperre: ausblenden, die Sätze des laufenden Auftrags vormerken, die
+        noch im Puffer liegen, samt dem, der gerade klingt (e[4]; der Sprecher macht daraus die
+        Fortsetzung, _anhalten), dann den Puffer leeren. Ein angespielter Satz ist im Puffer ein
+        Ausschnitt seines Tons (base), er kommt nach der Pause von vorn."""
+        player = self.player
+        if player is None:
+            return
+        puffer = getattr(player, "audio_buffer", None)
+        sperre_puffer = getattr(player, "buffer_lock", None)
+        if puffer is not None and sperre_puffer is not None:
+            with sperre_puffer:
+                klingt = puffer[0] if puffer else None
+            if getattr(player, "playing", False) and hasattr(player, "blende"):
+                player.blende = 0.0
+                # Ein Block wird übergeblendet; bis er klingt, vergeht dazu die Latenz des Geräts
+                latenz = getattr(getattr(player, "stream", None), "latency", 0.0)
+                warten = (getattr(player, "buffer_size", 2048) / qwen.SAMPLE_RATE
+                          + (latenz if isinstance(latenz, float) else 0.0) + 0.02)
+                time.sleep(min(warten, MIKROFON_BLENDE_HOECHSTENS))
+            with sperre_puffer:
+                im_puffer = list(puffer)
+            if klingt is not None:
+                im_puffer.append(klingt)
+            for e in self._eingereiht or []:
+                if not e[3] and any(s is e[0] or getattr(s, "base", None) is e[0]
+                                    for s in im_puffer):
+                    e[4] = True
+        player.flush()
+
+    def _pause_sperre_nehmen(self) -> bool:
+        """SPERRE für die Pause, höchstens MIKROFON_SPERRE_FRIST lang versucht. Hält sie ein
+        Player mit PID (eine Antwort eines anderen Rechners), bekommt er SIGTERM: Sie ist dann
+        verworfen, ihr Text steht im Verlauf. Gelingt es nicht, versucht die Wache es in der
+        nächsten Runde wieder."""
+        ende = time.monotonic() + MIKROFON_SPERRE_FRIST
+        beendet = set()
+        while True:
+            gehalten, inhalt = self.geraetesperre.nehmen("pause")
+            if gehalten:
+                return True
+            if gehalten is None:
+                log.warning("Sperre des Players für die Pause nicht nutzbar: %s", inhalt)
+                return False
+            kopf = inhalt.split()[:1]
+            if kopf and kopf[0] not in beendet:
+                beendet.add(kopf[0])
+                if (pid := _fremden_player_beenden(inhalt)) is not None:
+                    log.info("Player %d hält die Sperre, für die Pause beendet", pid)
+            if time.monotonic() >= ende:
+                return False
+            time.sleep(MIKROFON_SPERRE_RUNDE)
+
+    def _pause_beenden(self, grund: str) -> None:
+        """Einziger Weg aus der Pause: von der Wache (frei, Schalter aus, nichts mehr zu tun,
+        Fehler) oder vom Sprecher (Wache meldet sich nicht)."""
+        with self._pause_wechsel:
+            if not self.pause:
+                return
+            # Die Sperre zuerst: Wer pause False sieht, findet sie schon frei
+            self.geraetesperre.freigeben("pause")
+            with self._player_sperre:
+                self.pause = False
+                if self.player is not None and hasattr(self.player, "blende"):
+                    self.player.blende = 1.0
+            dauer = time.monotonic() - self.pause_seit
+            self.mikrofon_belegt = []
+            self._pausiert = None
+        log.info("Pause nach %.0f s beendet: %s", dauer, grund)
+        self._geweckt.set()
+        self._zustand_melden()
+
+    def _mikrofon_haelt_an(self) -> bool:
+        """Im Sprecher vor dem nächsten Auftrag: True, solange die Pause gilt oder ein erster
+        Treffer auf seine Bestätigung wartet. Räumt dann die Warteschlange auf und wartet eine
+        Runde. Meldet sich die Wache nicht mehr, endet die Pause hier."""
+        if not self.pause and not self._mikrofon_treffer:
+            return False
+        if time.monotonic() - self.mikrofon_bestaetigt > MIKROFON_VERALTET:
+            log.warning("Wache des Mikrofons meldet sich nicht, spreche weiter")
+            self._mikrofon_treffer = 0.0
+            self._pause_beenden("Wache meldet sich nicht")
+            return False
+        if self.pause:
+            self._pause_aufraeumen()
+        self._geweckt.wait(MIKROFON_RUNDE)
+        self._geweckt.clear()
+        return True
+
+    def _pause_aufraeumen(self) -> None:
+        """In der Pause: gestoppte Aufträge beenden, damit --warten zurückkehrt, und solche
+        verfallen lassen, die länger als MIKROFON_HOECHSTENS warten. Rückfragen
+        (Stufe VORRANG) erst nach MIKROFON_HOECHSTENS_VORRANG, und nur die jüngste je Quelle:
+        So leert sich die Warteschlange auch, wenn das Mikrofon dauerhaft belegt ist."""
+        jetzt = time.monotonic()
+        weg, verfallen = [], []
+        with self.auftraege.mutex:
+            juengste: dict[str, Auftrag] = {}
+            for a in self.auftraege.queue:
+                if a.stufe == VORRANG and a.nummer > getattr(juengste.get(a.quelle), "nummer", 0):
+                    juengste[a.quelle] = a
+            for a in self.auftraege.queue:
+                if a.vorbei(self.runde) or (
+                        a.quelle and a.eingang <= self._gestoppt.get(a.quelle, -1.0)):
+                    weg.append(a)
+                    continue
+                grenze = (MIKROFON_HOECHSTENS_VORRANG if juengste.get(a.quelle) is a
+                          else MIKROFON_HOECHSTENS)
+                if jetzt - a.wartet_seit > grenze:
+                    a.abbruch.set()
+                    weg.append(a)
+                    verfallen.append(a)
+            for a in weg:
+                self.auftraege.queue.remove(a)
+        for a in verfallen:
+            log.info("Auftrag nach %.0f s Pause verfallen: %.60s", jetzt - a.wartet_seit, a.text)
+        for a in weg:
+            self._uebernehmen(a)
+
+    def _zurueckstellen(self, auftrag: Auftrag) -> bool:
+        """Vor jedem Auftrag: Ist das Mikrofon belegt, zurück in die Warteschlange. Der Sprecher
+        bittet die Wache um eine sofortige Runde und wartet höchstens MIKROFON_VORAB; sonst
+        klänge der erste Satz in ein Telefonat, das schon läuft. Ein Treffer stellt nur
+        zurück, die Pause beginnt erst nach der Entprellung der Wache."""
+        if (self.mikrofon_abfrage is None or auftrag.vorbei(self.runde)
+                or not self._mikrofon_an()
+                or (auftrag.quelle and auftrag.eingang <= self._gestoppt.get(auftrag.quelle,
+                                                                               -1.0))):
+            return False
+        if not self.pause and not self._mikrofon_treffer:
+            self._abfrage_fertig.clear()
+            self._abfrage_bitte.set()
+            if not self._abfrage_fertig.wait(MIKROFON_VORAB):
+                log.warning("Wache des Mikrofons antwortet nicht, spreche ohne Abfrage")
+                return False
+        if not self.pause and not self._mikrofon_treffer:
+            return False
+        self.auftraege.put(auftrag)
+        return True
+
     def _ausgeben(self, model, auftrag: Auftrag, ref_audio, ref_text: str, attenuate) -> None:
         if auftrag.ziel is None:
             self._lautstaerke_setzen()
         plan = auftrag.plan if auftrag.plan is not None else stuecke(auftrag.text)
-        # Je Satz im Puffer: [Ton, Satz, Absatzende, zurückgenommen], für _anhalten und
-        # LETZTE_PCM (was der Lautsprecher bekommt)
+        # Je Satz im Puffer: [Ton, Satz, Absatzende, zurückgenommen, für die Pause vorgemerkt],
+        # für _anhalten und LETZTE_PCM (was der Lautsprecher bekommt). Am Dienst, damit die
+        # Wache des Mikrofons zu Beginn der Pause vormerken kann (_puffer_zuruecknehmen)
         eingereiht: list[list] = []
+        if auftrag.ziel is None:
+            with self._player_sperre:
+                self._eingereiht = eingereiht
         # Anhalten für eine Ansage nur, was der Dienst selbst spielt und selbst keinen Vorrang
         # hat; je Teil höchstens einmal
         anhalten = auftrag.ziel is None and not auftrag.vorrang
@@ -1307,6 +1698,9 @@ class Dienst:
                 log.info("Stumm geschaltet, Auftrag ohne Ton beendet")
                 auftrag.abbruch.set()
             if auftrag.vorbei(self.runde):
+                break
+            if auftrag.ziel is None and self.pause:
+                self._anhalten(auftrag, plan[i:], eingereiht, MIKROFON)
                 break
             if (i and anhalten and self._vorrang_wartet(auftrag)
                     and self._anhalten(auftrag, plan[i:], eingereiht)):
@@ -1361,12 +1755,19 @@ class Dienst:
                     break
             else:
                 # Pruefen und Einreihen unter der Sperre, sonst landet nach einem Stopp noch
-                # ein Stueck im Puffer
+                # ein Stueck im Puffer, oder nach dem Beginn der Pause
                 with self._player_sperre:
                     if auftrag.vorbei(self.runde):
                         break
-                    self.player.queue_audio(audio)
-                eingereiht.append([audio, satz, absatzende, False])
+                    pausiert = self.pause
+                    if not pausiert:
+                        self.player.queue_audio(audio)
+                        eingereiht.append([audio, satz, absatzende, False, False])
+                if pausiert:
+                    # Den fertigen Ton dieses Satzes nimmt die Fortsetzung mit
+                    self._anhalten(auftrag, [(satz, absatzende, audio), *plan[i + 1:]],
+                                   eingereiht, MIKROFON)
+                    break
             audio_s += len(audio) / qwen.SAMPLE_RATE
             if erster_ton is None:
                 # Eine Fortsetzung ab ihrer Übernahme: Ab dem Eingang des Originals zählte
@@ -1378,13 +1779,25 @@ class Dienst:
             # erst wait_for_drain den Stream. Das geschieht hier unter der Sperre: Ohne sie
             # schloss ein gleichzeitiger Stopp den Stream mitten im Start (AttributeError)
             with self._player_sperre:
-                if (not auftrag.vorbei(self.runde) and not self.player.playing
-                        and self.player.buffered_samples() > 0):
+                if (not auftrag.vorbei(self.runde) and not self.pause
+                        and not self.player.playing and self.player.buffered_samples() > 0):
                     self.player.start_stream()
             if not auftrag.vorbei(self.runde):
                 self._ablaufen(auftrag, eingereiht, anhalten)
-            with self._player_sperre:
-                self.player.stop_stream()
+            while True:
+                if self.pause:
+                    # Die Pause begann, während der Rest ablief: Was die Wache vorgemerkt hat,
+                    # folgt danach. Lief die Schleife schon in die Pause, ist nichts mehr übrig
+                    self._anhalten(auftrag, [], eingereiht, MIKROFON)
+                with self._player_sperre:
+                    # Erst abschließen, wenn die Wache nichts mehr vorgemerkt hat, das keiner
+                    # übernahm; sonst ginge ein Satz verloren, der eben zu Ende klang
+                    if (self.pause and not auftrag.vorbei(self.runde)
+                            and any(e[4] and not e[3] for e in eingereiht)):
+                        continue
+                    self.player.stop_stream()
+                    self._eingereiht = None
+                    break
             letzte_schreiben(b"".join(pcm(e[0]) for e in eingereiht if not e[3]))
             audio_s -= sum(len(e[0]) for e in eingereiht if e[3]) / qwen.SAMPLE_RATE
         werte = {
@@ -1451,17 +1864,84 @@ def letzte_schreiben(daten: bytes) -> None:
         log.warning("Letzte Ausgabe nicht gespeichert: %s", e)
 
 
-def _haengenden_beenden(datei) -> None:
+def _haengenden_beenden(inhalt: str) -> None:
     """Wie SPERRE_PY im Hook-Skript: Hält ein Player mit PID die Sperre länger als SPERRE_ALTER,
-    hängt er (etwa eine abgerissene Verbindung), und er wird beendet. SPERRE_HALTER ist keine
-    PID, den Dienst beendet das nie."""
+    hängt er (etwa eine abgerissene Verbindung), und er wird beendet. inhalt ist der Inhalt der
+    Sperrdatei. SPERRE_HALTER ist keine PID, den Dienst beendet das nie."""
     try:
-        datei.seek(0)
-        pid, seit = datei.read().split()[:2]
+        pid, seit = inhalt.split()[:2]
         if int(pid) > 0 and time.time() - float(seit) > SPERRE_ALTER:
             os.kill(int(pid), signal.SIGTERM)
     except (OSError, ValueError):
         pass
+
+
+def _fremden_player_beenden(inhalt: str) -> int | None:
+    """Für die Pause bei belegtem Mikrofon: den Player beenden, der die Sperre hält, gleich wie
+    lange schon (wie STOPP_PY im Hook-Skript, aber nur eine PID über 0 und nicht die eigene;
+    os.kill mit 0 träfe die eigene Prozessgruppe). Gibt die PID zurück, wenn ein Signal ging."""
+    try:
+        pid = int(inhalt.split()[0])
+    except (IndexError, ValueError):
+        return None  # SPERRE_HALTER oder leer
+    if pid <= 0 or pid == os.getpid():
+        return None
+    try:
+        os.kill(pid, signal.SIGTERM)
+    except OSError:
+        return None
+    return pid
+
+
+class Geraetesperre:
+    """SPERRE neben LETZTE_PCM, wie der Dienst sie hält: eine offene Datei für alle Halter im
+    Dienst (der Auftrag, der gerade spielt, und die Pause bei belegtem Mikrofon). flock gilt je
+    offener Datei, eine zweite Öffnung im selben Prozess bekäme die Sperre nicht, solange die
+    erste sie hält. Mit zwei Dateien entstünde beim Übergang vom Auftrag zur Pause eine Lücke,
+    in der ein wartender Player sie nimmt. Geschlossen wird erst, wenn kein Halter übrig ist."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._datei = None
+        self.halter: set[str] = set()
+
+    def nehmen(self, halter: str) -> tuple[bool | None, str]:
+        """Ein Versuch ohne Warten. (True, ""): gehalten, auch wenn der Dienst sie schon hielt.
+        (False, inhalt): ein anderer Prozess hält sie; inhalt ist der Inhalt der Datei (PID und
+        Zeit). (None, fehler): Die Sperrdatei ist nicht nutzbar."""
+        with self._lock:
+            if self._datei is not None:
+                self.halter.add(halter)
+                return True, ""
+            pfad = LETZTE_PCM.with_name(SPERRE)
+            try:
+                pfad.parent.mkdir(parents=True, exist_ok=True)
+                datei = open(pfad, "a+", encoding="utf-8")
+            except OSError as e:
+                return None, str(e)
+            try:
+                if not sperre.versuchen(datei):
+                    datei.seek(0)
+                    inhalt = datei.read()
+                    datei.close()
+                    return False, inhalt
+                datei.seek(0)
+                datei.truncate()
+                datei.write(f"{SPERRE_HALTER} {int(time.time())}")
+                datei.flush()
+            except OSError as e:
+                datei.close()
+                return None, str(e)
+            self._datei = datei
+            self.halter.add(halter)
+            return True, ""
+
+    def freigeben(self, halter: str) -> None:
+        with self._lock:
+            self.halter.discard(halter)
+            if not self.halter and self._datei is not None:
+                self._datei.close()
+                self._datei = None
 
 
 def _pcm_senden(conn: socket.socket, audio: np.ndarray) -> bool:

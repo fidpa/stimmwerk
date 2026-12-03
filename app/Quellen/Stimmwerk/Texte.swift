@@ -12,6 +12,11 @@ enum Texte {
     static let dienstLaedt = "Dienst lädt das Modell"
     static let dienstBereit = "Dienst bereit"
     static let dienstSpricht = "Dienst spricht"
+    /// Statuszeile in der Pause bei belegtem Mikrofon: „Angehalten, Mikrofon belegt von zoom.us“
+    static func dienstAngehalten(_ programme: [String]) -> String {
+        programme.isEmpty ? "Angehalten, Mikrofon belegt"
+            : "Angehalten, Mikrofon belegt von \(programme.joined(separator: ", "))"
+    }
     static let dienstFehler = "Dienst meldet einen Fehler"
     static let ausDerApp = "aus der App"
     static let ausDemKlon = "aus dem Klon"
@@ -111,6 +116,9 @@ enum Texte {
     static let lautstaerke = "Lautstärke"
     static let lautstaerkeKernZuAlt = "Die eingetragene Installation kennt noch keine "
         + "Lautstärke. Aktualisiere sie oder stelle im Gesprächsmodus auf die App um."
+    static let mikrofon = "Pause bei Mikrofon"
+    static let mikrofonKernZuAlt = "Die eingetragene Installation kennt die Pause bei belegtem "
+        + "Mikrofon noch nicht. Aktualisiere sie oder stelle im Gesprächsmodus auf die App um."
     static let pruefenTitel = "Prüfung des Gesprächsmodus"
     static let pruefenAllesDa = "Alles da."
     static func pruefenProbleme(_ n: Int) -> String { "\(n) Problem(e) gefunden." }

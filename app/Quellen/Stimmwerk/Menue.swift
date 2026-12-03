@@ -37,6 +37,8 @@ final class Menue: NSObject, NSMenuDelegate {
                                             Kennung.symbolStumm)
     /// Feste Liste, einmal gebaut: menuWillOpen ändert sie nie
     private let stummFuerMenue = NSMenu()
+    private lazy var mikrofonEintrag = eintrag(Texte.mikrofon, #selector(mikrofonSchalten),
+                                               Kennung.symbolMikrofon)
     private let stimmenMenue = NSMenu()
     private let tempoMenue = NSMenu()
     /// Einträge, deren Titel den geltenden Wert zeigt („Stimme: kollegin“)
@@ -117,6 +119,7 @@ final class Menue: NSObject, NSMenuDelegate {
         }
         menue.addItem(untermenue(NSMenuItem(title: Texte.stummFuer, action: nil, keyEquivalent: ""),
                                  stummFuerMenue, Kennung.symbolStummFuer))
+        menue.addItem(mikrofonEintrag)
         menue.addItem(eintrag(Texte.stopp, #selector(stopp), Kennung.symbolStopp))
         menue.addItem(eintrag(Texte.nochmal, #selector(nochmal), Kennung.symbolNochmal))
         menue.addItem(untermenue(NSMenuItem(title: Texte.verlauf, action: nil, keyEquivalent: ""),
@@ -191,6 +194,7 @@ final class Menue: NSObject, NSMenuDelegate {
         }
         stummEintrag.state = zustand.stumm ? .on : .off
         stummEintrag.title = zustand.stummBis.map(Texte.stummBis) ?? Texte.stumm
+        mikrofonEintrag.state = Zustand.mikrofonAn() ? .on : .off
         anmeldeEintrag.state = SMAppService.mainApp.status == .enabled ? .on : .off
         let wahltaste = NSEvent.modifierFlags.contains(.option)
         dienstBeendenEintrag.isHidden = !wahltaste
@@ -379,12 +383,18 @@ final class Menue: NSObject, NSMenuDelegate {
             statuszeile.toolTip = nil
             return
         }
-        let lage: String
+        var lage: String
         switch (status["zustand"] as? String, status["spricht"] as? Bool) {
         case ("bereit", true): lage = Texte.dienstSpricht
         case ("bereit", _): lage = Texte.dienstBereit
         case ("lädt", _): lage = Texte.dienstLaedt
         default: lage = Texte.dienstFehler
+        }
+        // In der Pause bei belegtem Mikrofon nennt der Dienst die Programme; ein älterer Kern
+        // kennt das Feld nicht
+        if let mikrofon = status["mikrofon"] as? [String: Any],
+           let belegt = mikrofon["belegt"] as? [String], !belegt.isEmpty {
+            lage = Texte.dienstAngehalten(belegt)
         }
         let version = status["version"] as? String ?? ""
         let ausApp = (status["kern"] as? String ?? "").contains(".app/Contents/Resources/")
@@ -476,6 +486,16 @@ final class Menue: NSObject, NSMenuDelegate {
             }
         }
     }
+
+    /// Pause bei belegtem Mikrofon ein oder aus; das Häkchen liest menuWillOpen aus der Datei.
+    /// Ein Kern ohne den Befehl endet still mit 0 und ohne JSON, wie bei der Lautstärke
+    @objc private func mikrofonSchalten() {
+        hook(["mikrofon", Zustand.mikrofonAn() ? "aus" : "an", "--json"]) { lauf in
+            if lauf.json["mikrofon"] is Bool { return }
+            self.melden(Texte.fehlerTitel, lauf.rc != 0 ? lauf.meldung : Texte.mikrofonKernZuAlt)
+        }
+    }
+
     @objc private func lautstaerkeGewaehlt(_ sender: NSSlider) {
         lautstaerkeSchreiben(sender.integerValue)
     }

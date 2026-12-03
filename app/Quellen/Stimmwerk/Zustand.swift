@@ -99,6 +99,12 @@ final class Zustand {
         return min(Int(zeile) ?? 100, 100)
     }
 
+    /// Pause bei belegtem Mikrofon an: Die Datei liegt (mikrofon_an im Hook-Skript)
+    static func mikrofonAn() -> Bool {
+        FileManager.default.fileExists(
+            atPath: Kennung.stummOrdner.appendingPathComponent(Kennung.mikrofonDatei).path)
+    }
+
     /// Einmal zur Frist neu lesen, nicht selbst auf laut stellen: Ein Hook vor v0.34.0 kann die
     /// Datei inzwischen an Ort und Stelle überschrieben haben, und das meldet der Ordner nicht.
     /// Die Wanduhr läuft im Ruhezustand weiter; eine Sekunde Zugabe, damit die Frist sicher vorbei

@@ -58,12 +58,13 @@ Schritt der Einrichtung ruft einen Befehl des Kerns auf und liest dessen JSON:
 | Menü „Stumm“, „Stopp“, „Nochmal“ | `claude_sprechen.py taste-stumm`, `taste-stopp`, `nochmal` |
 | Menü „Stumm für“ | `claude_sprechen.py taste-stumm 5m` bis `taste-stumm 360m` |
 | Regler „Lautstärke“ | `claude_sprechen.py lautstaerke 0` bis `lautstaerke 100`, je mit `--json` |
+| Menü „Pause bei Mikrofon“ | `claude_sprechen.py mikrofon an --json`, `mikrofon aus --json` |
 | Menü „Verlauf“ | `claude_sprechen.py verlauf --json --anzahl 25`, ein Klick `nochmal --kennung …`, „Verlauf löschen …“ `verlauf --loeschen --json` |
 | Menü „Prüfen“; beim Start Wahl des Kerns, Stimme und Tempo | `claude_sprechen.py pruefen --json` |
 
 **Welcher Kern spricht:** Zeigen die Hooks auf einen Klon (`hooks_kern` aus `pruefen --json`),
-ruft die App für Probe, Stumm, Stopp, Nochmal, Verlauf, Stimme, Tempo und Lautstärke diesen auf,
-sonst den Kern im Bundle. Einrichten und Entfernen betreffen immer die Einträge der App. Den Kern startet sie mit
+ruft die App für Probe, Stumm, Stopp, Nochmal, Verlauf, Stimme, Tempo, Lautstärke und die Pause
+bei Mikrofon diesen auf, sonst den Kern im Bundle. Einrichten und Entfernen betreffen immer die Einträge der App. Den Kern startet sie mit
 einem `PATH` ohne Homebrew (`/usr/bin:/bin:/usr/sbin:/sbin`) und nur den Variablen, die er braucht.
 
 **Stimme und Tempo:** Die App liest beide beim Start aus den Zeilen von `pruefen --json`
@@ -112,6 +113,14 @@ für Antworten anderer Rechner, die hier unter der Sperre spielen, sofern deren 
 schon kennt. Nicht betroffen sind Audiodateien (`--datei`) und die Anhebung `SPRECHEN_LAUTER`, die
 der Regler nur absenkt. Zeigen die Hooks auf einen Klon ohne den Befehl, meldet die App das und
 stellt den Regler zurück.
+
+**Pause bei Mikrofon:** Der Eintrag unter „Stumm für“ schaltet über `mikrofon an` oder `aus` die
+Datei `~/.cache/stimmwerk/mikrofon`; das Häkchen liest die App beim Öffnen des Menüs aus ihr.
+Standard ist aus. Solange sie liegt, hält der Dienst auf diesem Mac an, wenn ein anderes Programm
+das Mikrofon benutzt (Telefonat, Meeting, Diktat), und spricht danach mit dem angefangenen Satz
+von vorn weiter. Die Statuszeile heißt dann etwa „Angehalten, Mikrofon belegt von zoom.us“. Wie
+die Pause wirkt und wo sie nicht greift, steht im [README des Gesprächsmodus](../integrationen/claude-code/README.md#pause-bei-belegtem-mikrofon).
+Zeigen die Hooks auf einen Klon ohne den Befehl, meldet die App das.
 
 Aus dem DMG oder einem Übergangsordner von macOS (App Translocation) richtet die App nichts ein:
 Der Pfad verschwindet nach dem Auswerfen, und die Hooks endeten dann still. `eintragen` lehnt
