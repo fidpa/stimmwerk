@@ -6,6 +6,34 @@ dokumentiert.
 Das Format orientiert sich an [Keep a Changelog](https://keepachangelog.com/de/1.1.0/),
 und dieses Projekt folgt [Semantic Versioning](https://semver.org/lang/de/).
 
+## [0.36.0] - 2026-12-03: Lautstärke der Stimme in der Menüleiste
+
+### Hinzugefügt
+
+- **Mac-App: Regler für die Lautstärke**, oben im Menü zwischen einem leisen und einem lauten
+  Lautsprecher. Er regelt nur die Stimme von Stimmwerk, nicht den Mac, von 0 bis 100 % und nur
+  für dieses Gerät. Eine laufende Antwort wird beim Ziehen sofort leiser, auch wenn sie schon
+  ganz gerechnet im Puffer liegt. Die Kurve ist quadratisch, in der Mitte ist die Stimme rund
+  12 dB leiser. Zeigen die Hooks auf einen Klon, der den Befehl noch nicht kennt, meldet die App
+  das und stellt den Regler zurück.
+- **`claude_sprechen.py lautstaerke [PROZENT] [--json]`** liest oder setzt die Lautstärke dieses
+  Geräts in `~/.cache/stimmwerk/lautstaerke`; 100 löscht die Datei. Eingerechnet wird beim
+  Abspielen: im Sprechdienst, der selbst spielt, und im Player unter der Sperre, auch für
+  Antworten anderer Rechner, deren Hook-Skript den Befehl kennt. Der Mitschnitt für „Nochmal“,
+  gelieferter Ton und Audiodateien bleiben unverändert. Ohne `python3` auf dem Gerät und unter
+  Windows wirkt sie nicht.
+- **`pruefen` meldet eine Lautstärke unter 100 %** als Hinweis, bei 0 % mit „also still“: Anders
+  als Stumm zeigt das kein Symbol in der Menüleiste.
+
+### Gemessen
+
+- **Lauter als 100 % gibt es nicht**, weil die Stimme dort schon an der Obergrenze des Limiters
+  liegt (Spitzen −1,5 dBFS). An `stimmen/kollege.wav` ergab die Anhebung von 8 auf 15 dB nur
+  1,7 dB mehr mittleren Pegel (RMS −16,6 auf −14,9 dBFS), der Rest klingt gepresst. Mehr
+  Lautstärke kommt über den Mac.
+- **Player unter der Sperre** mit dem System-Python 3.9 von macOS auf einem Mac mini M4 Pro:
+  30 s Ton bei 50 % in 0,1 s umgerechnet, jedes Sample gleich der Erwartung.
+
 ## [0.35.0] - 2026-12-02: Stumm für eine gewählte Dauer
 
 ### Hinzugefügt
@@ -1143,6 +1171,7 @@ es die Referenz bei jedem Satz neu kodiert.
 - **Test der Hörfassung** mit einem selbst erzeugten Test-PDF und erwarteter Ausgabe von
   `hoerfassung.py` und `pruefen.py`, als eigener Job in der CI
 
+[0.36.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.36.0
 [0.35.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.35.0
 [0.34.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.34.0
 [0.33.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.33.0

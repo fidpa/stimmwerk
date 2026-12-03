@@ -108,6 +108,9 @@ enum Texte {
     }
     static let stummKernZuAlt = "Die eingetragene Installation kennt noch keine Dauer für Stumm. "
         + "Aktualisiere sie oder stelle im Gesprächsmodus auf die App um."
+    static let lautstaerke = "Lautstärke"
+    static let lautstaerkeKernZuAlt = "Die eingetragene Installation kennt noch keine "
+        + "Lautstärke. Aktualisiere sie oder stelle im Gesprächsmodus auf die App um."
     static let pruefenTitel = "Prüfung des Gesprächsmodus"
     static let pruefenAllesDa = "Alles da."
     static func pruefenProbleme(_ n: Int) -> String { "\(n) Problem(e) gefunden." }

@@ -27,6 +27,12 @@ final class Menue: NSObject, NSMenuDelegate {
     private var kernStand = ""
 
     private let statuszeile = NSMenuItem(title: Texte.dienstAus, action: nil, keyEquivalent: "")
+    private let lautstaerkeRegler = NSSlider(value: 100, minValue: 0, maxValue: 100,
+                                             target: nil, action: nil)
+    /// Höchstens ein Aufruf von lautstaerke läuft; was beim Ziehen inzwischen kommt, wartet als
+    /// letzter Wert. So schreibt der Kern die Werte in der Reihenfolge des Reglers
+    private var lautstaerkeLaeuft = false
+    private var lautstaerkeOffen: Int?
     private lazy var stummEintrag = eintrag(Texte.stumm, #selector(stummSchalten),
                                             Kennung.symbolStumm)
     /// Feste Liste, einmal gebaut: menuWillOpen ändert sie nie
@@ -101,6 +107,7 @@ final class Menue: NSObject, NSMenuDelegate {
         Menue.symbol(statuszeile, Kennung.symbolStatus)
         menue.addItem(statuszeile)
         menue.addItem(.separator())
+        menue.addItem(lautstaerkeEintrag())
         menue.addItem(stummEintrag)
         // Ein Eintrag mit Untermenü ist kein verlässlicher Schalter, deshalb neben „Stumm“
         for minuten in Kennung.stummMinuten {
@@ -140,6 +147,36 @@ final class Menue: NSObject, NSMenuDelegate {
         return menue
     }
 
+    /// Eintrag mit eigener Ansicht wie im Menü Ton von macOS: Lautsprecher leise, Regler,
+    /// Lautsprecher laut. Die Symbole sind Schmuck, VoiceOver liest nur den Regler
+    private func lautstaerkeEintrag() -> NSMenuItem {
+        lautstaerkeRegler.target = self
+        lautstaerkeRegler.action = #selector(lautstaerkeGewaehlt(_:))
+        lautstaerkeRegler.isContinuous = true
+        lautstaerkeRegler.setAccessibilityLabel(Texte.lautstaerke)
+        lautstaerkeRegler.toolTip = Texte.lautstaerke
+        lautstaerkeRegler.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        lautstaerkeRegler.widthAnchor.constraint(greaterThanOrEqualToConstant: 140).isActive = true
+        func bild(_ name: String) -> NSImageView {
+            let ansicht = NSImageView()
+            ansicht.image = NSImage(systemSymbolName: name, accessibilityDescription: nil)
+            ansicht.contentTintColor = .secondaryLabelColor
+            ansicht.setAccessibilityElement(false)
+            ansicht.setContentHuggingPriority(.required, for: .horizontal)
+            return ansicht
+        }
+        let zeile = NSStackView(views: [bild(Kennung.symbolLeise), lautstaerkeRegler,
+                                        bild(Kennung.symbolLaut)])
+        zeile.orientation = .horizontal
+        zeile.spacing = 6
+        zeile.edgeInsets = NSEdgeInsets(top: 2, left: 14, bottom: 2, right: 14)
+        zeile.frame = NSRect(x: 0, y: 0, width: 240, height: 26)
+        zeile.autoresizingMask = [.width]
+        let e = NSMenuItem()
+        e.view = zeile
+        return e
+    }
+
     private func symbolSetzen() {
         item.button?.image = Symbol.orgelpfeifen(zustand.lage, stumm: zustand.stumm)
     }
@@ -149,6 +186,9 @@ final class Menue: NSObject, NSMenuDelegate {
     func menuWillOpen(_ menu: NSMenu) {
         guard menu === item.menu else { return }
         zustand.lesen()
+        if !lautstaerkeLaeuft {
+            lautstaerkeRegler.integerValue = Zustand.lautstaerkeLesen()
+        }
         stummEintrag.state = zustand.stumm ? .on : .off
         stummEintrag.title = zustand.stummBis.map(Texte.stummBis) ?? Texte.stumm
         anmeldeEintrag.state = SMAppService.mainApp.status == .enabled ? .on : .off
@@ -436,6 +476,34 @@ final class Menue: NSObject, NSMenuDelegate {
             }
         }
     }
+    @objc private func lautstaerkeGewaehlt(_ sender: NSSlider) {
+        lautstaerkeSchreiben(sender.integerValue)
+    }
+
+    /// Schreibt die Lautstärke über den Kern; der Dienst übernimmt sie beim Abspielen binnen
+    /// rund 0,3 s. Ein Kern ohne den Befehl endet still mit 0 und ohne JSON (argparse in main
+    /// des Hook-Skripts); dann meldet die App das und stellt den Regler auf den gelesenen Wert
+    private func lautstaerkeSchreiben(_ wert: Int) {
+        guard !lautstaerkeLaeuft else {
+            lautstaerkeOffen = wert
+            return
+        }
+        lautstaerkeLaeuft = true
+        hook(["lautstaerke", String(wert), "--json"]) { lauf in
+            self.lautstaerkeLaeuft = false
+            if let offen = self.lautstaerkeOffen {
+                self.lautstaerkeOffen = nil
+                return self.lautstaerkeSchreiben(offen)
+            }
+            if lauf.json["lautstaerke"] is Int { return }
+            self.lautstaerkeRegler.integerValue = Zustand.lautstaerkeLesen()
+            // Das Menü bleibt beim Regler offen; der Hinweis kommt erst, wenn es zu ist
+            self.item.menu?.cancelTracking()
+            let text = lauf.rc != 0 ? lauf.meldung : Texte.lautstaerkeKernZuAlt
+            DispatchQueue.main.async { self.melden(Texte.fehlerTitel, text) }
+        }
+    }
+
     @objc private func stopp() { hook(["taste-stopp"]) }
     @objc private func nochmal() { hook(["nochmal"]) }
 

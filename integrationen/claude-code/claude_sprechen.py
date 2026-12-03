@@ -34,6 +34,8 @@ Usage (als Hook, Eingabe ist das Hook-JSON auf stdin; Einrichtung: README.md dan
     python3 integrationen/claude-code/claude_sprechen.py taste-stumm DAUER   alle Geräte stumm
         mit dieser Frist (30m, 2h, bis 17:30), auch wenn sie schon stumm sind; Exit 2, wenn
         DAUER keine Dauer ist
+    python3 integrationen/claude-code/claude_sprechen.py lautstaerke [PROZENT] [--json]
+        Lautstärke dieses Geräts lesen oder setzen, 0 bis 100
     python3 integrationen/claude-code/claude_sprechen.py datei TEXT   Datei ohne .venv, Ton über ssh
 
 Was die Hooks tun, wann sie stumm bleiben und wie Fernbetrieb und Gerätewahl zusammenspielen,
@@ -98,6 +100,10 @@ steht in README.md daneben; hier nur das Nötigste zum Lesen des Codes:
   mehr, und wer sie liest und spielen will, räumt sie weg (stumm_seit, SPERRE_PY). Einen
   Prozess, der zur Frist löscht, gibt es nicht: Ein älterer Stand auf einem Gerät bleibt stumm,
   bis ein neuer Leser dort spielt oder /sprechen laut ihn erreicht.
+- lautstaerke (Regler der Mac-App) legt die Datei LAUTSTAERKE neben player.lock nur auf diesem
+  Gerät an. Leiser machen sie der Dienst, der selbst spielt (sprechdienst.py), und der Halter
+  der Sperre (SPERRE_PY), beide beim Abspielen; was mitgeschrieben oder geliefert wird, bleibt
+  unverändert.
 - Unter Windows (WINDOWS) ohne SPERRE_PY: Gespielt wird immer im Hintergrundprozess mit ffplay,
   ob der Ton aus dem Fernbetrieb kommt oder vom Dienst hier (nach einrichten.sh, Vulkan-Karte;
   er liefert nur, kern_befehl). Der Hintergrundprozess sperrt mit msvcrt, nennt sich in
@@ -481,9 +487,15 @@ SPIELER_WAHL = (
 # Frist, die vorbei ist, spielt er und räumt die Datei weg, wie stumm_seit: erst unter eigenem
 # Namen, damit ein /sprechen stumm, das gerade dazwischenkommt, nicht verloren geht. Eine
 # unlesbare Datei oder eine Zeile, die keine Zahl ist, gilt als stumm
+# Liegt LAUTSTAERKE neben der Sperrdatei (lautstaerke_befehl), macht der Halter den Ton leiser,
+# den er an den Player gibt, mit derselben Kurve wie der Dienst (lautstaerke_faktor dort). Er
+# liest sie je Block neu und blendet einen neuen Wert über den Block über; mitgeschrieben wird
+# der Ton, wie er ankommt. Der Ton ist s16le wie von --liefern, ein Rest mit ungerader Länge
+# wartet auf den nächsten Block
 SPERRE_DATEI = "$HOME/.cache/stimmwerk/player.lock"
 LETZTE_PCM = "letzte.pcm"
 STUMM = "stumm"
+LAUTSTAERKE = "lautstaerke"
 STUMM_RC = 75  # kein Fehler des Players, abspielen meldet es als stumm
 SPERRE_ALTER = 600  # Sekunden; eine gesprochene Antwort dauert selten eine Minute
 SPERRE_PY = (
@@ -543,7 +555,39 @@ SPERRE_PY = (
     "threading.Thread(target=wache, daemon=True).start()\n"
     f"ton = os.path.join(os.path.dirname(sys.argv[1]), {LETZTE_PCM!r})\n"
     "neu = '%s.%d' % (ton, os.getpid())\n"
+    f"laut = os.path.join(os.path.dirname(sys.argv[1]), {LAUTSTAERKE!r})\n"
+    "def faktor():\n"
+    "    try:\n"
+    "        z = (open(laut, errors='replace').read().splitlines()[:1] or [''])[0].strip()\n"
+    "    except OSError:\n"
+    "        return 1.0\n"
+    "    if not z or z.strip('0123456789'):\n"
+    "        return 1.0\n"
+    "    return (min(int(z), 100) / 100.0) ** 2\n"
+    "import array\n"
+    "alt = faktor()\n"
+    "def leiser(b):\n"
+    "    global alt\n"
+    "    n = len(b) // 2 * 2\n"
+    "    b, r = b[:n], b[n:]\n"
+    "    f1 = faktor()\n"
+    "    if f1 == 1.0 and alt == 1.0:\n"
+    "        return b, r\n"
+    "    a = array.array('h', b)\n"
+    "    if sys.byteorder == 'big':\n"
+    "        a.byteswap()\n"
+    "    if f1 == alt:\n"
+    "        a = array.array('h', [int(x * f1) for x in a])\n"
+    "    else:\n"
+    "        m = len(a) or 1\n"
+    "        a = array.array('h', [int(x * (alt + (f1 - alt) * i / m))\n"
+    "                              for i, x in enumerate(a)])\n"
+    "    alt = f1\n"
+    "    if sys.byteorder == 'big':\n"
+    "        a.byteswap()\n"
+    "    return a.tobytes(), r\n"
     "aus = kind = None\n"
+    "rest = b''\n"
     "rc = 0\n"
     "try:\n"
     "    if not stat.S_ISREG(os.fstat(0).st_mode):\n"
@@ -559,8 +603,10 @@ SPERRE_PY = (
     "                break\n"
     "            if aus is not None:\n"
     "                aus.write(block)\n"
+    "            block, rest = leiser(rest + block)\n"
     "            kind.stdin.write(block)\n"
     "            kind.stdin.flush()\n"
+    "        kind.stdin.write(rest)\n"
     "        kind.stdin.close()\n"
     "    except BrokenPipeError:\n"
     "        pass\n"
@@ -2032,6 +2078,57 @@ def taste_stumm(dauer: str | None = None) -> int:
     return 0
 
 
+def lautstaerke_lesen() -> int:
+    """Lautstärke dieses Geräts in Prozent aus LAUTSTAERKE neben player.lock, nach denselben
+    Regeln wie SPERRE_PY und lautstaerke_lesen in sprechdienst.py: ohne Datei, unlesbar oder
+    ohne Zahl in der ersten Zeile 100, über 100 gilt 100."""
+    try:
+        inhalt = player_sperre().with_name(LAUTSTAERKE).read_text(encoding="utf-8",
+                                                                  errors="replace")
+    except OSError:
+        return 100
+    zeile = (inhalt.splitlines()[:1] or [""])[0].strip()
+    if not zeile or zeile.strip("0123456789"):
+        return 100
+    return min(int(zeile), 100)
+
+
+def lautstaerke_befehl(argumente: list[str]) -> int:
+    """lautstaerke [PROZENT] [--json]: Lautstärke dieses Geräts lesen oder setzen, 0 bis 100.
+    Sie gilt für alles, was hier klingt: den Dienst, der selbst spielt, und den Player unter
+    player.lock (SPERRE_PY), auch für Antworten anderer Rechner, deren Hook-Skript sie kennt.
+    Nicht für Dateien (--datei) und nicht unter Windows, dort spielt ffplay ohne SPERRE_PY.
+    Anders als stumm nur dieses Gerät: Jedes Gerät hat seine eigenen Lautsprecher. 100 löscht
+    die Datei. Gibt den Wert danach aus, mit --json als {"lautstaerke": N}; Exit 2 bei falschem
+    Aufruf, 1, wenn die Datei nicht schreibbar ist."""
+    parser = argparse.ArgumentParser(prog="claude_sprechen.py lautstaerke",
+                                     description="Lautstärke dieses Geräts lesen oder setzen")
+    parser.add_argument("prozent", nargs="?", help="0 bis 100; ohne Angabe nur lesen")
+    parser.add_argument("--json", action="store_true", help="Ergebnis als JSON")
+    args = parser.parse_args(argumente)
+    if args.prozent is not None:
+        wert = args.prozent.strip()
+        wert = wert[:-1].strip() if wert.endswith("%") else wert
+        if not wert or wert.strip("0123456789") or int(wert) > 100:
+            parser.error(f"„{args.prozent}“ ist keine Zahl von 0 bis 100")
+        datei = player_sperre().with_name(LAUTSTAERKE)
+        try:
+            if int(wert) == 100:
+                datei.unlink(missing_ok=True)
+            else:
+                try:
+                    _ersetzen(datei, f"{int(wert)}\n".encode())
+                except PermissionError:
+                    # Unter Windows scheitert das Ersetzen, solange ein Leser die Datei offen hat
+                    datei.write_text(f"{int(wert)}\n", encoding="utf-8")
+        except OSError as e:
+            log.error("Lautstärke nicht schreibbar: %s", e)
+            return 1
+    wert = lautstaerke_lesen()
+    print(json.dumps({"lautstaerke": wert}) if args.json else f"Lautstärke {wert} %")
+    return 0
+
+
 def sprechen_lassen(eingabe: dict, text: str, marke: str = "", vorrang: bool = False) -> None:
     """Text mit Stimme, Sitzung und Ansage an den Dienst. marke ist der Teil des Textes, der aus
     einer Sprechmarke stammt; nur er kommt in den Verlauf, feste Sätze nicht."""
@@ -3124,6 +3221,12 @@ def pruefen(als_json: bool = False) -> int:
                     "die Datei liegt noch; ein älterer Stand dort bleibt stumm, /sprechen laut "
                     "räumt sie weg")
         melden("Stumm", text, hinweis=True)
+    # Bei 0 % klingt nichts, und anders als stumm zeigt das kein Symbol in der Menüleiste
+    lautstaerke = lautstaerke_lesen()
+    if lautstaerke < 100:
+        melden("Lautstärke", f"die Stimme spielt hier mit {lautstaerke} %"
+               + (", also still" if lautstaerke == 0 else "")
+               + "; lautstaerke 100 oder der Regler der App hebt das auf", hinweis=True)
 
     if als_json:
         # hooks_kern: die Hook-Skripte, die settings.json aufruft. Die App ruft für Probe,
@@ -3887,6 +3990,9 @@ def main() -> int:
     if sys.argv[1:2] == ["einstellen"]:
         logging.basicConfig(stream=sys.stderr, level=logging.INFO, format="%(message)s")
         return einstellen(sys.argv[2:])
+    if sys.argv[1:2] == ["lautstaerke"]:
+        logging.basicConfig(stream=sys.stderr, level=logging.INFO, format="%(message)s")
+        return lautstaerke_befehl(sys.argv[2:])
     # Verlauf und Nochmal: Die Einstellungsdatei gilt, weil Gerätewahl und Player daraus kommen
     if sys.argv[1:2] in (["verlauf"], ["nochmal"]):
         logging.basicConfig(stream=sys.stderr, level=logging.INFO, format="%(message)s")

@@ -67,6 +67,9 @@ Aufbau:
       Liegt daneben die Datei STUMM (/sprechen stumm des Hook-Skripts), spielt er nichts
       selbst ab und beendet solche Aufträge vor dem nächsten Satz; --liefern bleibt. Nennt
       ihre zweite Zeile eine Frist, die vorbei ist, gilt sie nicht mehr (_stumm).
+      Die Lautstärke dieses Geräts (Datei LAUTSTAERKE daneben, 0 bis 100 Prozent) wendet er
+      beim Abspielen an (mit_lautstaerke) und liest sie neu, solange er spielt; Ton für
+      --liefern, --datei und LETZTE_PCM bleibt unverändert.
       Solange er selbst abspielt, hält er dort auch die Sperre SPERRE, die der Player des
       Hook-Skripts nimmt. Antworten anderer Rechner, die auf diesem Gerät spielen, laufen so
       vor oder nach seiner eigenen, nicht darüber.
@@ -213,6 +216,65 @@ def _stumm() -> bool:
         return True
     frist = (inhalt.splitlines()[1:2] or [""])[0].strip()
     return not (frist and not frist.strip("0123456789") and int(frist) <= time.time())
+
+
+# Lautstärke dieses Geräts (claude_sprechen.py lautstaerke, Regler der Mac-App), im selben Ordner
+# wie STUMM: die erste Zeile eine ganze Zahl von 0 bis 100 in Prozent, ohne Datei 100. Der Dienst
+# wendet sie beim Abspielen an, nicht beim Rechnen: LETZTE_PCM und gelieferter Ton bleiben, wie
+# sie sind, und eine Änderung trifft auch den Ton, der schon im Puffer liegt
+LAUTSTAERKE = "lautstaerke"
+LAUTSTAERKE_RUNDE = 0.2  # Sekunden, in denen der Dienst beim Abspielen die Datei neu liest
+
+
+def lautstaerke_lesen() -> int:
+    """Lautstärke in Prozent aus der Datei LAUTSTAERKE, nach denselben Regeln wie
+    lautstaerke_lesen im Hook-Skript und SPERRE_PY dort: Ohne Datei, unlesbar oder ohne Zahl in
+    der ersten Zeile gilt 100, damit eine kaputte Datei die Stimme nicht verschluckt; über 100
+    gilt 100."""
+    try:
+        inhalt = LETZTE_PCM.with_name(LAUTSTAERKE).read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return 100
+    zeile = (inhalt.splitlines()[:1] or [""])[0].strip()
+    if not zeile or zeile.strip("0123456789"):
+        return 100
+    return min(int(zeile), 100)
+
+
+def lautstaerke_faktor(prozent: int) -> float:
+    """Faktor für die Amplitude, quadratisch wie bei vielen Reglern für Lautstärke: Die Mitte
+    ist rund 12 dB leiser und klingt etwa halb so laut, gleichmäßiger als ein linearer Regler,
+    der erst im letzten Viertel deutlich leiser wird."""
+    return (max(0, min(prozent, 100)) / 100.0) ** 2
+
+
+def mit_lautstaerke(basis):
+    """Unterklasse des AudioPlayer von mlx-audio, die im callback mit dem Faktor faktor
+    multipliziert. Ein neuer Faktor gilt ab dem nächsten Block (buffer_size, bei 24 kHz rund
+    85 ms) und wird über diesen Block übergeblendet, sonst knackt der Sprung. Die Klasse entsteht
+    erst hier, weil mlx-audio erst im Sprecher-Thread geladen wird."""
+
+    class Player(basis):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            self.faktor = 1.0  # gewünscht, gesetzt von _lautstaerke_setzen
+            self._angewendet = 1.0
+
+        def callback(self, outdata, frames, time_info, status):
+            # finally: Mit dem letzten Block endet der callback des AudioPlayer mit
+            # CallbackStop, auch dieser Block soll leiser klingen
+            try:
+                super().callback(outdata, frames, time_info, status)
+            finally:
+                ziel = self.faktor
+                if ziel != self._angewendet:
+                    outdata *= np.linspace(self._angewendet, ziel, len(outdata),
+                                           dtype=np.float32)[:, None]
+                    self._angewendet = ziel
+                elif ziel != 1.0:
+                    outdata *= ziel
+
+    return Player
 # Sperre des Geräts, das spielt, wie im Hook-Skript (SPERRE_PY). Ein anderer Rechner spielt seine
 # Antworten über ssh mit dieser Sperre auf diesem Mac ab. Der Dienst nimmt sie, solange er selbst
 # spielt, sonst klängen beide übereinander: Einen gelieferten Auftrag hakt er ab, sobald der Ton
@@ -1005,7 +1067,8 @@ class Dienst:
         self.ladezeit = time.monotonic() - start
         if not WINDOWS:
             ausgabe_waehlen()
-            self.player = AudioPlayer(sample_rate=qwen.SAMPLE_RATE)
+            self.player = mit_lautstaerke(AudioPlayer)(sample_rate=qwen.SAMPLE_RATE)
+            threading.Thread(target=self._lautstaerke_wache, daemon=True).start()
         self.zustand = "bereit"
         self._zustand_melden()
         log.info("Modell geladen in %.1f s", self.ladezeit)
@@ -1210,7 +1273,20 @@ class Dienst:
             if not auftrag.angehalten and self._vorrang_wartet(auftrag):
                 self._anhalten(auftrag, [], eingereiht)
 
+    def _lautstaerke_setzen(self) -> None:
+        self.player.faktor = lautstaerke_faktor(lautstaerke_lesen())
+
+    def _lautstaerke_wache(self) -> None:
+        """Liest die Lautstärke in Runden neu, solange der Player spielt, sonst nicht. So wirkt
+        der Regler auch auf eine Antwort, die schon ganz im Puffer liegt (der Dienst rechnet
+        schneller, als er spricht); vor jedem Auftrag liest _ausgeben sie ohnehin."""
+        while not self.ende.wait(LAUTSTAERKE_RUNDE):
+            if getattr(self.player, "playing", False):
+                self._lautstaerke_setzen()
+
     def _ausgeben(self, model, auftrag: Auftrag, ref_audio, ref_text: str, attenuate) -> None:
+        if auftrag.ziel is None:
+            self._lautstaerke_setzen()
         plan = auftrag.plan if auftrag.plan is not None else stuecke(auftrag.text)
         # Je Satz im Puffer: [Ton, Satz, Absatzende, zurückgenommen], für _anhalten und
         # LETZTE_PCM (was der Lautsprecher bekommt)

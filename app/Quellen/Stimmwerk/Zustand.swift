@@ -85,6 +85,20 @@ final class Zustand {
         return bis > jetzt ? (true, bis) : (false, nil)
     }
 
+    /// Lautstärke in Prozent wie lautstaerke_lesen im Hook-Skript: ohne Datei, unlesbar oder
+    /// ohne Zahl in der ersten Zeile 100, über 100 gilt 100. Gelesen, wenn das Menü aufgeht;
+    /// geschrieben wird sie nur über den Kern
+    static func lautstaerkeLesen() -> Int {
+        let pfad = Kennung.stummOrdner.appendingPathComponent(Kennung.lautstaerkeDatei).path
+        guard let daten = FileManager.default.contents(atPath: pfad),
+              let text = String(data: daten, encoding: .utf8) else { return 100 }
+        let zeile = text.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false)
+            .first.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) } ?? ""
+        guard !zeile.isEmpty, zeile.allSatisfy({ $0 >= "0" && $0 <= "9" }) else { return 100 }
+        // Zu groß für Int heißt nil, also ebenfalls 100
+        return min(Int(zeile) ?? 100, 100)
+    }
+
     /// Einmal zur Frist neu lesen, nicht selbst auf laut stellen: Ein Hook vor v0.34.0 kann die
     /// Datei inzwischen an Ort und Stelle überschrieben haben, und das meldet der Ordner nicht.
     /// Die Wanduhr läuft im Ruhezustand weiter; eine Sekunde Zugabe, damit die Frist sicher vorbei

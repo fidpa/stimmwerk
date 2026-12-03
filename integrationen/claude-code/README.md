@@ -691,6 +691,15 @@ Drei Befehle für Tastenkürzel auf dem Gerät, das spielt. Sie lesen kein stdin
 | `python3 <REPO>/integrationen/claude-code/claude_sprechen.py nochmal` | spielt die letzte Antwort, die dieses Gerät gespielt hat, noch einmal, unter derselben Sperre; kehrt sofort zurück. Bei stummem Gerät nicht. Ältere Antworten: Verlauf (unten) |
 | `python3 <REPO>/integrationen/claude-code/claude_sprechen.py taste-stumm` | legt den Stummschalter um wie `/sprechen stumm` und `/sprechen laut`, je nachdem, ob dieses Gerät gerade stumm ist (eine abgelaufene Frist gilt als laut), und gibt die Meldung aus. Stumm schaltet es mit `SPRECHEN_STUMM_DAUER` aus der Einstellungsdatei, sonst ohne Frist. Mit Dauer (`taste-stumm 30m`, `taste-stumm bis 17:30`, wie bei `/sprechen stumm`) schaltet es immer stumm, mit dieser Frist ab jetzt; was keine Dauer ist, schaltet nichts und endet mit Exit 2. Die Geräte liest es aus der Einstellungsdatei und aus `settings.json`; ssh muss ohne Rückfrage durchgehen |
 
+Die Lautstärke dieses Geräts stellt
+`python3 <REPO>/integrationen/claude-code/claude_sprechen.py lautstaerke 60` ein (0 bis 100, ohne
+Zahl nur lesen, mit `--json` als JSON; 100 ist der Standard und löscht die Datei
+`~/.cache/stimmwerk/lautstaerke`). Sie gilt nur für die Stimme, nicht für den Mac, und nur auf dem
+Gerät, auf dem der Befehl läuft. Angewendet wird sie beim Abspielen: vom Dienst, der selbst
+spielt, binnen rund 0,3 s auch mitten in einer Antwort, und vom Player unter der Sperre je Block.
+Mitschnitt für „Nochmal“, gelieferter Ton und Audiodateien bleiben unverändert. Ohne `python3`
+auf dem Gerät und unter Windows wirkt sie nicht. Die Mac-App hat dafür einen Regler im Menü.
+
 Für „Nochmal“ schreibt der Player unter der Sperre den Ton mit
 (`~/.cache/stimmwerk/letzte.pcm`, rund 50 KB je Sekunde), ebenso der Dienst, was er
 selbst abspielt. Eine abgebrochene Antwort liegt dort nur bis zur Stelle des Abbruchs; ein
@@ -808,6 +817,7 @@ unter `env`, darüber die vor dem Befehl des Stop-Hooks. Je Zeile meldet er:
 | `Player` | im Fernbetrieb der Player hier |
 | `Gerät` | je Gerät aus `SPRECHEN_GERAETE`: Leerlaufzeit und Player, oder dass ssh nicht antwortet. Ein schlafendes Gerät ist nur ein Hinweis, solange ein anderes antwortet |
 | `Stumm` | als Hinweis jedes stumme Gerät, seit wann und bis wann, und eine abgelaufene Frist, deren Datei noch liegt; als Fehler ein `SPRECHEN_STUMM_DAUER` in der Datei, das keine Dauer ist, als Hinweis eines in `settings.json`, wo es nicht gilt |
+| `Lautstärke` | als Hinweis eine Lautstärke dieses Geräts unter 100 %, bei 0 % mit „also still“ |
 
 Verglichen wird je Variable zwischen den Hooks, die sie nutzen: `SPRECHEN_ENTFERNT` und
 `SPRECHEN_ENTFERNT_REPO` zwischen Stop, StopFailure, UserPromptSubmit und den Ansagen beim Warten

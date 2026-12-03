@@ -515,6 +515,89 @@ class Stummschalter(unittest.TestCase):
 
 
 @unittest.skipUnless(ABHAENGIG, "numpy und soundfile fehlen")
+class Lautstaerke(unittest.TestCase):
+    """Die Datei lautstaerke neben LETZTE_PCM macht leiser, was der Dienst selbst abspielt, erst
+    im callback des Players: Auch Ton, der schon im Puffer liegt, wird leiser."""
+
+    def setUp(self):
+        import sprechdienst
+        self.s = sprechdienst
+        self.ordner = Path(tempfile.mkdtemp(prefix="lautstaerke"))
+        self.addCleanup(shutil.rmtree, self.ordner)
+        patch = unittest.mock.patch.object(sprechdienst, "LETZTE_PCM",
+                                           self.ordner / "letzte.pcm")
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def test_lesen_wie_das_hook_skript(self):
+        sys.path.insert(0, str(REPO / "integrationen" / "claude-code"))
+        import claude_sprechen
+        datei = self.ordner / self.s.LAUTSTAERKE
+        self.assertEqual(self.s.LAUTSTAERKE, claude_sprechen.LAUTSTAERKE)
+        with unittest.mock.patch.object(claude_sprechen, "player_sperre",
+                                        return_value=self.ordner / "player.lock"):
+            for inhalt in (None, "55\nRest", "", "laut", " 7 \n", "250", "-3", "0"):
+                with self.subTest(inhalt=inhalt):
+                    if inhalt is None:
+                        datei.unlink(missing_ok=True)
+                    else:
+                        datei.write_text(inhalt, encoding="utf-8")
+                    self.assertEqual(self.s.lautstaerke_lesen(),
+                                     claude_sprechen.lautstaerke_lesen())
+
+    def test_kurve(self):
+        self.assertEqual([self.s.lautstaerke_faktor(p) for p in (0, 50, 100, 150, -5)],
+                         [0.0, 0.25, 1.0, 1.0, 0.0])
+
+    def _player(self):
+        import numpy as np
+
+        class Ende(Exception):
+            pass
+
+        class Basis:
+            """Wie der callback des AudioPlayer: füllt den Block, beim letzten mit Ende."""
+
+            def __init__(self, sample_rate=24000):
+                self.letzter = False
+
+            def callback(self, outdata, frames, time_info, status):
+                outdata.fill(1.0)
+                if self.letzter:
+                    raise Ende()
+
+        player = self.s.mit_lautstaerke(Basis)(sample_rate=24000)
+        return player, Ende, np
+
+    def test_callback_macht_leiser_und_blendet_ueber(self):
+        player, ende, np = self._player()
+        block = np.zeros((8, 1), np.float32)
+        player.callback(block, 8, None, None)
+        self.assertTrue(np.all(block == 1.0))
+        player.faktor = 0.25
+        player.callback(block, 8, None, None)
+        # Übergang von 1 nach 0,25 innerhalb des Blocks, ohne Sprung am Anfang
+        self.assertAlmostEqual(float(block[0, 0]), 1.0)
+        self.assertAlmostEqual(float(block[-1, 0]), 0.25)
+        self.assertTrue(np.all(np.diff(block[:, 0]) < 0))
+        player.callback(block, 8, None, None)
+        self.assertTrue(np.allclose(block, 0.25))
+        # Auch der letzte Block, mit dem der callback endet
+        player.letzter = True
+        with self.assertRaises(ende):
+            player.callback(block, 8, None, None)
+        self.assertTrue(np.allclose(block, 0.25))
+
+    def test_vor_jedem_auftrag_gelesen(self):
+        player, _, _ = self._player()
+        dienst = self.s.Dienst(Path(tempfile.gettempdir()) / "unbenutzt.sock", 60)
+        dienst.player = player
+        (self.ordner / self.s.LAUTSTAERKE).write_text("50\n", encoding="utf-8")
+        dienst._lautstaerke_setzen()
+        self.assertEqual(player.faktor, 0.25)
+
+
+@unittest.skipUnless(ABHAENGIG, "numpy und soundfile fehlen")
 class SperreDesPlayers(unittest.TestCase):
     """Was der Dienst selbst abspielt, spielt er unter der Sperre neben LETZTE_PCM, die auch der
     Player des Hook-Skripts nimmt: Antworten anderer Rechner auf diesem Gerät klingen davor oder
@@ -1046,11 +1129,16 @@ class Vorrang(unittest.TestCase):
             m.__dict__.update(inhalt)
             return m
 
+        class Player(PufferPlayer):
+            # Eine Klasse, keine Fabrik: Der Dienst bildet davon eine Unterklasse (mit_lautstaerke)
+            def __init__(self, **_):
+                super().__init__()
+
         stille = self.np.zeros(10, self.np.float32)
         attrappen = {
             "mlx_audio": modul("mlx_audio"), "mlx_audio.tts": modul("mlx_audio.tts"),
             "mlx_audio.tts.audio_player": modul("mlx_audio.tts.audio_player",
-                                                AudioPlayer=lambda **_: PufferPlayer()),
+                                                AudioPlayer=Player),
             "mlx_audio.tts.utils": modul("mlx_audio.tts.utils", load_model=lambda _: object()),
             "mlx_audio.utils": modul("mlx_audio.utils", load_audio=lambda *_, **__: stille),
             "atem": modul("atem", attenuate=None, load=lambda: None)}

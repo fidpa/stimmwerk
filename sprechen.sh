@@ -60,6 +60,9 @@ if [[ ! -x "${PY}" || "${WINDOWS}" == 1 ]]; then
         if [[ "${WINDOWS}" == 1 ]] && command -v py >/dev/null 2>&1; then
             exec py -3 "${ORDNER}/integrationen/claude-code/claude_sprechen.py" datei "$@"
         fi
+        # Gewollt: exec beendet die Schleife beim ersten --datei. shellcheck 0.12 hält den Rest
+        # der Schleife für erreichbar (SC2093), ältere Fassungen wie in der CI nicht
+        # shellcheck disable=SC2093
         exec python3 "${ORDNER}/integrationen/claude-code/claude_sprechen.py" datei "$@"
     done
     if [[ ! -x "${PY}" ]]; then

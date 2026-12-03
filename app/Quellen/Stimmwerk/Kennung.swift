@@ -38,6 +38,9 @@ enum Kennung {
 
     /// SF Symbols der Menüeinträge, alle ab macOS 13 vorhanden (Mindest-macOS ist 15)
     static let symbolStatus = "waveform"
+    /// Links und rechts vom Regler der Lautstärke, wie im Menü Ton von macOS
+    static let symbolLeise = "speaker.fill"
+    static let symbolLaut = "speaker.wave.3.fill"
     static let symbolStumm = "speaker.slash"
     static let symbolStummFuer = "timer"
     static let symbolStopp = "stop"
@@ -65,6 +68,8 @@ enum Kennung {
     /// Ordner des Stummschalters (player_sperre in claude_sprechen.py)
     static let stummOrdner = home.appendingPathComponent(".cache/stimmwerk")
     static let stummDatei = "stumm"
+    /// Lautstärke dieses Geräts in Prozent, im selben Ordner (LAUTSTAERKE in claude_sprechen.py)
+    static let lautstaerkeDatei = "lautstaerke"
     static let protokoll = home.appendingPathComponent("Library/Logs/stimmwerk/sprechdienst.log")
     static let claudeOrdner = home.appendingPathComponent(".claude")
     /// Wo der Befehl claude üblicherweise liegt

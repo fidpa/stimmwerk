@@ -57,12 +57,13 @@ Schritt der Einrichtung ruft einen Befehl des Kerns auf und liest dessen JSON:
 | Menü „Tempo“ | `claude_sprechen.py einstellen SPRECHEN_TEMPO=… --json` |
 | Menü „Stumm“, „Stopp“, „Nochmal“ | `claude_sprechen.py taste-stumm`, `taste-stopp`, `nochmal` |
 | Menü „Stumm für“ | `claude_sprechen.py taste-stumm 5m` bis `taste-stumm 360m` |
+| Regler „Lautstärke“ | `claude_sprechen.py lautstaerke 0` bis `lautstaerke 100`, je mit `--json` |
 | Menü „Verlauf“ | `claude_sprechen.py verlauf --json --anzahl 25`, ein Klick `nochmal --kennung …`, „Verlauf löschen …“ `verlauf --loeschen --json` |
 | Menü „Prüfen“; beim Start Wahl des Kerns, Stimme und Tempo | `claude_sprechen.py pruefen --json` |
 
 **Welcher Kern spricht:** Zeigen die Hooks auf einen Klon (`hooks_kern` aus `pruefen --json`),
-ruft die App für Probe, Stumm, Stopp, Nochmal, Verlauf, Stimme und Tempo diesen auf, sonst den
-Kern im Bundle. Einrichten und Entfernen betreffen immer die Einträge der App. Den Kern startet sie mit
+ruft die App für Probe, Stumm, Stopp, Nochmal, Verlauf, Stimme, Tempo und Lautstärke diesen auf,
+sonst den Kern im Bundle. Einrichten und Entfernen betreffen immer die Einträge der App. Den Kern startet sie mit
 einem `PATH` ohne Homebrew (`/usr/bin:/bin:/usr/sbin:/sbin`) und nur den Variablen, die er braucht.
 
 **Stimme und Tempo:** Die App liest beide beim Start aus den Zeilen von `pruefen --json`
@@ -100,6 +101,17 @@ mit einem Stand vor v0.34.0 kennt die Frist nicht und bleibt danach stumm, bis e
 dort spielt oder „Stumm“ es wieder laut schaltet. Zeigen die Hooks auf einen Klon, der die Dauer
 noch nicht kennt, meldet die App das, statt still nichts zu tun. Welche Geräte ssh nicht erreicht
 hat, zeigt das Menü nicht; das steht in `wiedergabe.log`.
+
+**Lautstärke:** Der Regler oben im Menü stellt nur die Stimme von Stimmwerk leiser, nicht die
+Lautstärke des Macs. Er schreibt über `lautstaerke` eine Zahl von 0 bis 100 nach
+`~/.cache/stimmwerk/lautstaerke`; 100 löscht die Datei. Der Dienst rechnet sie beim Abspielen ein
+und liest sie neu, solange er spricht, deshalb wird auch eine laufende Antwort binnen rund 0,3 s
+leiser. Beim Ziehen läuft höchstens ein Aufruf, der letzte Wert wartet. Der Regler wirkt
+quadratisch auf die Amplitude: Die Mitte ist rund 12 dB leiser. Er gilt nur für diesen Mac, auch
+für Antworten anderer Rechner, die hier unter der Sperre spielen, sofern deren Hook-Skript ihn
+schon kennt. Nicht betroffen sind Audiodateien (`--datei`) und die Anhebung `SPRECHEN_LAUTER`, die
+der Regler nur absenkt. Zeigen die Hooks auf einen Klon ohne den Befehl, meldet die App das und
+stellt den Regler zurück.
 
 Aus dem DMG oder einem Übergangsordner von macOS (App Translocation) richtet die App nichts ein:
 Der Pfad verschwindet nach dem Auswerfen, und die Hooks endeten dann still. `eintragen` lehnt

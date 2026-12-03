@@ -1674,6 +1674,45 @@ class SperreAmPlayer(unittest.TestCase):
                 self.assertEqual(stumm.read_text(encoding="utf-8"), inhalt)
         self.assertEqual(self._ablauf(), [])
 
+    def _gespielt_mit(self, lautstaerke: str | None, teile: list[bytes]) -> bytes:
+        """Gibt teile einzeln an einen Halter, dessen Player alles in eine Datei schreibt, und
+        liefert, was der Player bekam."""
+        self.sperre.parent.mkdir(parents=True, exist_ok=True)
+        datei = self.sperre.parent / "lautstaerke"
+        if lautstaerke is None:
+            datei.unlink(missing_ok=True)
+        else:
+            datei.write_text(lautstaerke, encoding="utf-8")
+        gespielt = self.tmp / "gespielt.pcm"
+        a = self._player("a", spieler=f'cat > "{gespielt}"')
+        for teil in teile:
+            a.stdin.write(teil)
+            a.stdin.flush()
+            time.sleep(0.05)
+        a.stdin.close()
+        self.assertEqual(a.wait(timeout=10), 0)
+        return gespielt.read_bytes()
+
+    def test_lautstaerke_macht_den_ton_leiser_und_schreibt_ihn_unveraendert_mit(self):
+        import array
+        ton = array.array("h", [1000, -1000, 32767, -32768, 7, 0, 400, -400])
+        roh = ton.tobytes()
+        # Ungerade Teile: Ein Sample, das über zwei Blöcke reicht, darf nicht verrutschen
+        gespielt = self._gespielt_mit("50\n", [roh[:3], roh[3:9], roh[9:]])
+        self.assertEqual(list(array.array("h", gespielt)), [int(x * 0.25) for x in ton])
+        self.assertEqual((self.sperre.parent / "letzte.pcm").read_bytes(), roh)
+
+    def test_ohne_oder_mit_kaputter_lautstaerke_bleibt_der_ton_gleich(self):
+        # Auch eine ungerade Länge kommt vollständig an, wie bisher
+        for inhalt in (None, "", "laut\n", "-5\n", "100\n", "250\n"):
+            with self.subTest(inhalt=inhalt):
+                self.assertEqual(self._gespielt_mit(inhalt, [b"PC", b"M"]), b"PCM")
+
+    def test_lautstaerke_null_ist_still(self):
+        import array
+        roh = array.array("h", [1000, -1000, 32767]).tobytes()
+        self.assertEqual(self._gespielt_mit("0", [roh]), bytes(len(roh)))
+
     def test_ohne_python3_prueft_die_shell_den_stummschalter(self):
         # FERN_PLAYER auf einem Gerät, dessen python3 kein fcntl kennt: ohne Sperre, aber still
         bin_ = self.tmp / "bin"
@@ -2997,6 +3036,21 @@ class Pruefen(unittest.TestCase):
         self.assertNotIn("buero seit", aus)
         self.assertIn("Ergebnis: alles da (2 Hinweise)", aus)
 
+    def test_leiser_ist_ein_hinweis(self):
+        # Bei 0 % klingt nichts, und das Symbol in der Menüleiste zeigt es nicht
+        self._standard()
+        datei = self.tmp / ".cache" / "stimmwerk" / "lautstaerke"
+        datei.parent.mkdir(parents=True)
+        for inhalt, text in (("0\n", "mit 0 %, also still;"), ("40\n", "mit 40 %;")):
+            with self.subTest(inhalt=inhalt):
+                datei.write_text(inhalt, encoding="utf-8")
+                rc, aus = self._pruefen()
+                self.assertEqual(rc, 0, aus)
+                self.assertIn(f"Lautstärke Hinweis: die Stimme spielt hier {text}", aus)
+                self.assertIn("Ergebnis: alles da (1 Hinweis", aus)
+        datei.write_text("100\n", encoding="utf-8")
+        self.assertNotIn("Lautstärke", self._pruefen()[1])
+
     def test_stumm_mit_frist(self):
         # Laufende Frist hier, abgelaufene auf einem Gerät: pruefen nennt beide und räumt nichts
         self._standard("buero abgelaufen")
@@ -3781,6 +3835,63 @@ class Vorstart(unittest.TestCase):
         stumm.parent.mkdir(parents=True)
         stumm.write_text("0\n", encoding="utf-8")
         self.assertEqual(self._vorstarten(1.0), "")
+
+
+class Lautstaerke(unittest.TestCase):
+    """lautstaerke [PROZENT] [--json]: schreibt die Datei neben player.lock nur auf diesem Gerät,
+    100 löscht sie; der Regler der App liest das Ergebnis als JSON."""
+
+    def setUp(self):
+        import claude_sprechen
+        self.c = claude_sprechen
+        self.tmp = Path(tempfile.mkdtemp(prefix="lautstaerke"))
+        self.datei = self.tmp / "stimmwerk" / "lautstaerke"
+        patch = mock.patch.object(claude_sprechen, "player_sperre",
+                                  return_value=self.tmp / "stimmwerk" / "player.lock")
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.addCleanup(shutil.rmtree, self.tmp)
+
+    def _aufruf(self, *argumente: str) -> tuple[int, str]:
+        aus = io.StringIO()
+        with mock.patch("sys.stdout", aus), mock.patch("sys.stderr", io.StringIO()):
+            try:
+                rc = self.c.lautstaerke_befehl(list(argumente))
+            except SystemExit as e:
+                rc = e.code
+        return rc, aus.getvalue()
+
+    def test_setzen_lesen_und_100_loescht(self):
+        self.assertEqual(self._aufruf("--json"), (0, '{"lautstaerke": 100}\n'))
+        self.assertEqual(self._aufruf("40", "--json"), (0, '{"lautstaerke": 40}\n'))
+        self.assertEqual(self.datei.read_text(encoding="utf-8"), "40\n")
+        self.assertEqual(self._aufruf(), (0, "Lautstärke 40 %\n"))
+        self.assertEqual(self._aufruf("0 %"), (0, "Lautstärke 0 %\n"))
+        self.assertEqual(self._aufruf("100"), (0, "Lautstärke 100 %\n"))
+        self.assertFalse(self.datei.exists())
+
+    def test_falscher_wert_schreibt_nichts(self):
+        self._aufruf("30")
+        for wert in ("101", "-1", "laut", "", "4.5", "²"):
+            with self.subTest(wert=wert):
+                self.assertEqual(self._aufruf(wert, "--json"), (2, ""))
+        self.assertEqual(self.datei.read_text(encoding="utf-8"), "30\n")
+
+    def test_lesen_wie_der_halter(self):
+        # Gleiche Regeln wie SPERRE_PY und der Dienst: kaputt heißt 100, über 100 heißt 100
+        self.datei.parent.mkdir(parents=True)
+        for inhalt, wert in (("55\nRest", 55), ("", 100), ("laut", 100), (" 7 \n", 7),
+                             ("250", 100), ("-3", 100)):
+            with self.subTest(inhalt=inhalt):
+                self.datei.write_text(inhalt, encoding="utf-8")
+                self.assertEqual(self.c.lautstaerke_lesen(), wert)
+
+    def test_app_nennt_dieselbe_datei(self):
+        import re
+        kennung = (SKRIPT.parent.parent.parent / "app" / "Quellen" / "Stimmwerk"
+                   / "Kennung.swift").read_text(encoding="utf-8")
+        werte = dict(re.findall(r'static let (\w+) = "([^"]*)"', kennung))
+        self.assertEqual(werte.get("lautstaerkeDatei"), self.c.LAUTSTAERKE)
 
 
 if __name__ == "__main__":
