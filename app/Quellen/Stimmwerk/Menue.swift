@@ -58,6 +58,16 @@ final class Menue: NSObject, NSMenuDelegate {
     /// Grund, warum der Verlauf nicht lesbar war; nil, wenn das letzte Lesen klappte
     private var verlaufFehler: String?
     private var verlaufLiest = false
+    /// Projekte auf Zeit stumm (projekte --json): Liste wie beim Verlauf zuletzt gelesen, das
+    /// Untermenü baut sich nur bei einer Änderung neu
+    private let projekteMenue = NSMenu()
+    private let projekteEintrag = NSMenuItem(title: Texte.projekte, action: nil, keyEquivalent: "")
+    private var projekte: [[String: Any]]?
+    private var projekteWeitere = 0
+    private var projekteFehler: String?
+    private var projekteLiest = false
+    /// Projekt der Antwort, die gerade klingt, aus dem Status des Dienstes; leer, wenn keines
+    private var sprechendesProjekt = ""
     private lazy var anmeldeEintrag = eintrag(Texte.beiAnmeldung, #selector(anmeldungSchalten),
                                               Kennung.symbolAnmeldung)
 
@@ -119,6 +129,8 @@ final class Menue: NSObject, NSMenuDelegate {
         }
         menue.addItem(untermenue(NSMenuItem(title: Texte.stummFuer, action: nil, keyEquivalent: ""),
                                  stummFuerMenue, Kennung.symbolStummFuer))
+        menue.addItem(untermenue(projekteEintrag, projekteMenue, Kennung.symbolProjekte))
+        projekteFuellen()
         menue.addItem(mikrofonEintrag)
         menue.addItem(eintrag(Texte.stopp, #selector(stopp), Kennung.symbolStopp))
         menue.addItem(eintrag(Texte.nochmal, #selector(nochmal), Kennung.symbolNochmal))
@@ -207,6 +219,9 @@ final class Menue: NSObject, NSMenuDelegate {
             stimmenMenue.addItem(e)
         }
         tempoMenueFuellen()
+        // Erst mit dem letzten Stand neu aufbauen, damit „vor 4 Min.“ stimmt, dann neu lesen
+        projekteFuellen()
+        projekteLesen()
         verlaufLesen()
         Zustand.status { [weak self] status in self?.statuszeileSetzen(status) }
     }
@@ -243,10 +258,10 @@ final class Menue: NSObject, NSMenuDelegate {
         }
     }
 
-    /// Projekt fett, „nicht gespielt“ kursiv, sonst die Schrift des Menüs. Keine Farbe: Grau
-    /// wäre auf der Markierung unter dem Mauszeiger schlecht lesbar
+    /// Projekt fett, „nicht gespielt“ oder „Projekt stumm“ kursiv, sonst die Schrift des Menüs.
+    /// Keine Farbe: Grau wäre auf der Markierung unter dem Mauszeiger schlecht lesbar
     private static func verlaufTitel(wann: String, projekt: String, anfang: String,
-                                     still: Bool) -> NSAttributedString {
+                                     vermerk: String) -> NSAttributedString {
         let schrift = NSFont.menuFont(ofSize: 0)
         let fett = NSFontManager.shared.convert(schrift, toHaveTrait: .boldFontMask)
         let kursiv = NSFontManager.shared.convert(schrift, toHaveTrait: .italicFontMask)
@@ -260,7 +275,7 @@ final class Menue: NSObject, NSMenuDelegate {
             teil(projekt, fett)
         }
         teil(Texte.verlaufAbstand, schrift)
-        if still { teil("\(Texte.nichtGespielt) ", kursiv) }
+        if !vermerk.isEmpty { teil("\(vermerk) ", kursiv) }
         teil(anfang, schrift)
         return titel
     }
@@ -281,12 +296,14 @@ final class Menue: NSObject, NSMenuDelegate {
             for e in verlauf {
                 let wann = e["wann"] as? String ?? "", projekt = e["projekt"] as? String ?? ""
                 let anfang = e["anfang"] as? String ?? ""
-                let still = !(e["still"] as? String ?? "").isEmpty
+                let still = e["still"] as? String ?? ""
+                let vermerk = still.isEmpty ? ""
+                    : (still == Kennung.stillProjekt ? Texte.projektStumm : Texte.nichtGespielt)
                 let item = eintrag(Texte.verlaufEintrag(wann: wann, projekt: projekt,
-                                                        anfang: anfang, still: still),
+                                                        anfang: anfang, vermerk: vermerk),
                                    #selector(verlaufSpielen(_:)))
                 item.attributedTitle = Menue.verlaufTitel(wann: wann, projekt: projekt,
-                                                          anfang: anfang, still: still)
+                                                          anfang: anfang, vermerk: vermerk)
                 item.representedObject = e["kennung"] as? String
                 item.toolTip = e["text"] as? String
                 verlaufMenue.addItem(item)
@@ -297,6 +314,155 @@ final class Menue: NSObject, NSMenuDelegate {
         }
         verlaufMenue.addItem(.separator())
         verlaufMenue.addItem(eintrag(Texte.verlaufLoeschen, #selector(verlaufLoeschen)))
+    }
+
+    // MARK: Projekte auf Zeit stumm
+
+    /// Liest die Projekte im Hintergrund, wie verlaufLesen. Fehlt das Feld projekte, ist die
+    /// Liste nicht lesbar; ein Kern ohne den Befehl endet still mit 0 und ohne JSON
+    private func projekteLesen() {
+        guard !projekteLiest else { return }
+        projekteLiest = true
+        hook(["projekte", "--json"]) { lauf in
+            self.projekteLiest = false
+            let json = lauf.json
+            let neu = json["projekte"] as? [[String: Any]]
+            let fehler: String? = neu == nil
+                ? (json.isEmpty && lauf.rc == 0 ? Texte.projekteKernZuAlt
+                   : (json["fehler"] as? String ?? lauf.meldung)) : nil
+            let weitere = json["weitere"] as? Int ?? 0
+            let geaendert = fehler != self.projekteFehler || weitere != self.projekteWeitere
+                || Menue.projekteSchluessel(neu) != Menue.projekteSchluessel(self.projekte)
+            guard geaendert else { return }
+            self.projekte = neu ?? self.projekte
+            self.projekteFehler = fehler
+            self.projekteWeitere = weitere
+            self.projekteFuellen()
+        }
+    }
+
+    private static func projekteSchluessel(_ liste: [[String: Any]]?) -> [String]? {
+        liste?.map { e in
+            [e["name"], e["stumm_bis"], e["zuletzt"]].map { "\($0 ?? "")" }.joined(separator: "|")
+        }
+    }
+
+    /// Frist eines Projekts aus dem JSON; nil, wenn es klingt
+    private static func stummBis(_ e: [String: Any]) -> Date? {
+        (e["stumm_bis"] as? NSNumber).map { Date(timeIntervalSince1970: $0.doubleValue) }
+    }
+
+    /// Zeit der jüngsten Antwort eines Projekts aus dem JSON; nil ohne
+    private static func zuletzt(_ e: [String: Any]) -> Date? {
+        (e["zuletzt"] as? NSNumber).map { Date(timeIntervalSince1970: $0.doubleValue) }
+    }
+
+    /// Dauer, für die ein Klick auf ein Projekt stumm schaltet (Kopf des Menüs)
+    private var projektDauer: Int {
+        let gewaehlt = UserDefaults.standard.integer(forKey: Kennung.projektDauer)
+        return Kennung.stummMinuten.contains(gewaehlt) ? gewaehlt : Kennung.projektDauerStandard
+    }
+
+    /// Name links, rechts in derselben Zeile bis wann stumm oder wann zuletzt gesprochen, über
+    /// einen rechtsbündigen Tabulator. Keine Farbe, wie im Verlauf
+    private static func projektTitel(_ name: String, _ spalte: String) -> NSAttributedString {
+        let absatz = NSMutableParagraphStyle()
+        absatz.tabStops = [NSTextTab(textAlignment: .right, location: Kennung.projektSpalte)]
+        let schrift = NSFont.menuFont(ofSize: 0)
+        let titel = NSMutableAttributedString(string: name, attributes: [
+            .font: schrift, .paragraphStyle: absatz])
+        if !spalte.isEmpty {
+            titel.append(NSAttributedString(string: "\t\(spalte)", attributes: [
+                .font: NSFont.menuFont(ofSize: schrift.pointSize - 1), .paragraphStyle: absatz]))
+        }
+        return titel
+    }
+
+    /// Kopf mit der Dauer, darunter je Projekt ein Eintrag: Ein Klick schaltet es für diese
+    /// Dauer stumm oder wieder laut. Häkchen heißt stumm. Nie leer: Ein leeres Untermenü
+    /// schließt sich sofort
+    private func projekteFuellen() {
+        projekteMenue.removeAllItems()
+        func grau(_ titel: String, _ tipp: String? = nil) {
+            let e = NSMenuItem(title: titel, action: nil, keyEquivalent: "")
+            e.toolTip = tipp
+            projekteMenue.addItem(e)
+        }
+        let liste = projekte ?? []
+        let stumme = liste.filter { Menue.stummBis($0) != nil }.count
+        projekteEintrag.title = Texte.projekteTitel(stumm: stumme)
+        let dauer = projektDauer
+        grau(Texte.projekteHinweis)
+        let dauerMenue = NSMenu()
+        for minuten in Kennung.stummMinuten {
+            let e = eintrag(Texte.stummDauer(minuten), #selector(projektDauerGewaehlt(_:)))
+            e.representedObject = minuten
+            e.state = minuten == dauer ? .on : .off
+            dauerMenue.addItem(e)
+        }
+        let dauerEintrag = NSMenuItem(title: Texte.projekteDauer(dauer), action: nil,
+                                      keyEquivalent: "")
+        dauerEintrag.submenu = dauerMenue
+        projekteMenue.addItem(dauerEintrag)
+        projekteMenue.addItem(.separator())
+        if let projekteFehler { grau(Texte.projekteNichtLesbar, projekteFehler) }
+        if projekte == nil && projekteFehler == nil { grau(Texte.verlaufLaedt) }
+        if projekte != nil && liste.isEmpty && projekteFehler == nil { grau(Texte.projekteLeer) }
+        let jetzt = Date()
+        for e in liste {
+            guard let name = e["name"] as? String, !name.isEmpty else { continue }
+            let bis = Menue.stummBis(e)
+            let spalte: String
+            if let bis {
+                spalte = Texte.projektBis(bis)
+            } else if !sprechendesProjekt.isEmpty
+                        && name.caseInsensitiveCompare(sprechendesProjekt) == .orderedSame {
+                spalte = Texte.projektSpricht
+            } else {
+                spalte = Menue.zuletzt(e).map {
+                    Texte.projektZuletzt(vor: jetzt.timeIntervalSince($0)) } ?? ""
+            }
+            let item = eintrag(name, #selector(projektUmschalten(_:)))
+            item.attributedTitle = Menue.projektTitel(name, spalte)
+            item.state = bis == nil ? .off : .on
+            item.representedObject = ["name": name, "stumm": bis != nil] as [String: Any]
+            item.toolTip = bis == nil ? Texte.projektTippStumm(dauer) : Texte.projektTippLaut
+            projekteMenue.addItem(item)
+        }
+        if projekteWeitere > 0 { grau(Texte.projekteWeitere(projekteWeitere)) }
+        if stumme > 0 {
+            projekteMenue.addItem(.separator())
+            projekteMenue.addItem(eintrag(Texte.alleWiederLaut, #selector(alleProjekteLaut)))
+        }
+    }
+
+    @objc private func projektDauerGewaehlt(_ sender: NSMenuItem) {
+        guard let minuten = sender.representedObject as? Int else { return }
+        UserDefaults.standard.set(minuten, forKey: Kennung.projektDauer)
+        projekteFuellen()
+    }
+
+    /// Stumm für die gewählte Dauer oder wieder laut, je nach Häkchen
+    @objc private func projektUmschalten(_ sender: NSMenuItem) {
+        guard let wahl = sender.representedObject as? [String: Any],
+              let name = wahl["name"] as? String else { return }
+        let argumente = wahl["stumm"] as? Bool == true ? ["projekt-laut", name]
+            : ["projekt-stumm", name, "\(projektDauer)\(Kennung.stummEinheit)"]
+        hook(argumente) { lauf in self.projektGeschaltet(lauf) }
+    }
+
+    @objc private func alleProjekteLaut() {
+        hook(["projekt-laut", "--alle"]) { lauf in self.projektGeschaltet(lauf) }
+    }
+
+    /// Ein neuer Kern sagt immer einen Satz; ein Kern ohne die Befehle endet still mit 0
+    private func projektGeschaltet(_ lauf: Lauf) {
+        if lauf.rc != 0 {
+            melden(Texte.fehlerTitel, lauf.meldung)
+        } else if lauf.aus.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            melden(Texte.fehlerTitel, Texte.projekteKernZuAlt)
+        }
+        projekteLesen()
     }
 
     @objc private func verlaufSpielen(_ sender: NSMenuItem) {
@@ -378,6 +544,12 @@ final class Menue: NSObject, NSMenuDelegate {
     }
 
     private func statuszeileSetzen(_ status: [String: Any]?) {
+        // Ein älterer Kern meldet kein Projekt; dann bleibt es bei „Dienst spricht“
+        let projekt = status?["ok"] as? Bool == true ? status?["projekt"] as? String ?? "" : ""
+        if projekt != sprechendesProjekt {
+            sprechendesProjekt = projekt
+            projekteFuellen()
+        }
         guard let status, status["ok"] as? Bool == true else {
             statuszeile.title = Texte.dienstAus
             statuszeile.toolTip = nil
@@ -385,7 +557,8 @@ final class Menue: NSObject, NSMenuDelegate {
         }
         var lage: String
         switch (status["zustand"] as? String, status["spricht"] as? Bool) {
-        case ("bereit", true): lage = Texte.dienstSpricht
+        case ("bereit", true):
+            lage = projekt.isEmpty ? Texte.dienstSpricht : Texte.dienstSprichtProjekt(projekt)
         case ("bereit", _): lage = Texte.dienstBereit
         case ("lädt", _): lage = Texte.dienstLaedt
         default: lage = Texte.dienstFehler

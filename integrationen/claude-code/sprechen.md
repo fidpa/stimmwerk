@@ -1,6 +1,6 @@
 ---
 description: "Gesprächsmodus an oder aus: Claude hängt jeder Antwort eine gesprochene Fassung an, die der Stop-Hook über den Sprechdienst (Qwen3-TTS) vorliest, oder mit datei als eingebettete Audiodatei."
-argument-hint: "[aus | datei | stumm [DAUER] | laut]"
+argument-hint: "[aus | datei | stumm [projekt] [DAUER] | laut [projekt]]"
 disable-model-invocation: true
 ---
 
@@ -53,7 +53,8 @@ Der Gesprächsmodus ist an, die gesprochene Fassung kommt als Datei.
 
 ## Bei `stumm` oder `laut`
 
-Den Stummschalter für alle Sitzungen legt der Prompt-Hook um, bevor diese Anweisung ankommt.
+Den Stummschalter für alle Sitzungen und mit `projekt` den für das Projekt dieser Sitzung legt
+der Prompt-Hook um, bevor diese Anweisung ankommt.
 Kommt sie trotzdem an, hat der Hook die Eingabe nicht abgefangen. Den Modus dieser Sitzung nicht
 ändern und nur antworten: „Den Stummschalter legt der Prompt-Hook um. Er hat diese Eingabe nicht
 abgefangen, `pruefen` im Terminal zeigt, was fehlt.“

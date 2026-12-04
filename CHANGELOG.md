@@ -6,6 +6,49 @@ dokumentiert.
 Das Format orientiert sich an [Keep a Changelog](https://keepachangelog.com/de/1.1.0/),
 und dieses Projekt folgt [Semantic Versioning](https://semver.org/lang/de/).
 
+## [0.38.0] - 2026-12-04: Projekte auf Zeit stumm
+
+### Hinzugefügt
+
+- **Ein Projekt eine Weile nicht hören, die anderen schon.** `/sprechen stumm projekt 30m`
+  schaltet das Projekt der Sitzung stumm, mit allen Sitzungen darin; `/sprechen laut projekt`
+  hebt es früher auf. Ein Projekt ist nie ohne Frist stumm: Ohne Dauer gilt
+  `SPRECHEN_STUMM_DAUER`, sonst eine Stunde. Es schweigen nur fertige Antworten. Rückfragen,
+  Freigaben und Abbrüche durch einen Fehler kommen durch, damit ein Projekt, das auf dich wartet,
+  nicht unbemerkt steht. Die Stummschaltung gilt ab der nächsten Antwort, auch für eine, die beim
+  Schalten noch auf den Dienst wartete; was gerade klingt, spielt zu Ende.
+- **Mac-App: Menü „Projekte“** mit den Projekten der letzten 24 Stunden, neueste zuerst. Ein
+  Klick schaltet ein Projekt für die Dauer stumm, die oben im Menü gewählt ist, ein zweiter
+  wieder laut; ein Häkchen heißt stumm. Rechts steht, bis wann es stumm ist, „spricht“ oder wann
+  es zuletzt sprach. Der Titel zählt die stummen Projekte, „Alle wieder laut“ hebt alle auf.
+- **Mac-App: Die Statuszeile nennt das Projekt**, das gerade spricht („Dienst spricht:
+  Notizen“), und der Verlauf vermerkt eine Antwort aus einem stummen Projekt als „Projekt
+  stumm“.
+- **`claude_sprechen.py projekte [--json]`, `projekt-stumm NAME DAUER` und `projekt-laut NAME |
+  --alle`** für Menü und Terminal. Die Liste liegt als `~/.cache/stimmwerk/stumm-projekte` auf
+  dem Gerät, das rechnet; ein Gerät mit `SPRECHEN_ENTFERNT` liest und schaltet sie dort über
+  `sprechen.sh --projekte`, `--projekt-stumm`, `--projekt-laut` und `--projekte-laut`. `pruefen`
+  nennt stumme Projekte und meldet eine unlesbare Liste.
+
+### Geändert
+
+- **Der Stop-Hook kennzeichnet fertige Antworten** mit `SPRECHEN_PROJEKT`, über ssh als `env`
+  vor `sprechen.sh`. Nur eine so gekennzeichnete Antwort darf in einem stummen Projekt
+  schweigen; ein älterer Stand auf dem Rechner, der rechnet, übergeht die Variable. Der
+  Sprechdienst nimmt eine solche Antwort in einem stummen Projekt nicht an und endet mit Exit 76,
+  noch bevor er startet, und verwirft sie, wenn das Projekt stumm wird, während sie wartet. Der
+  Status des Dienstes nennt das Projekt des laufenden Auftrags (Feld `projekt`).
+- **Projektnamen in Ansage und Menü** fassen Trennzeichen gleich zusammen: `dta-agent` und
+  `Dta agent` sind dasselbe Projekt.
+- **Ein Gerät mit einem älteren Hook** schickt die Kennzeichnung nicht mit; seine Antworten
+  klingen trotz stummem Projekt. Dort liest der Hook `/sprechen stumm projekt 30m` als `stumm`
+  für alle Geräte, ohne Frist.
+- **Ein Mac, der nur abspielt** (Gerätewahl), zeigt im Menü „Projekte“ erst etwas, wenn seine
+  Einstellungsdatei `SPRECHEN_ENTFERNT` und `SPRECHEN_ENTFERNT_REPO` auf den Rechner setzt, der
+  rechnet. Damit wirkt auch „Stumm“ von dort aus auf diesem Rechner.
+- **Gleichnamige Ordner** fallen zusammen; ein Worktree mit eigenem Ordnernamen oder eine
+  Sitzung, die in einem Unterordner beginnt, ist ein eigenes Projekt.
+
 ## [0.37.0] - 2026-12-03: Pause, solange das Mikrofon belegt ist
 
 ### Hinzugefügt
@@ -1211,6 +1254,7 @@ es die Referenz bei jedem Satz neu kodiert.
 - **Test der Hörfassung** mit einem selbst erzeugten Test-PDF und erwarteter Ausgabe von
   `hoerfassung.py` und `pruefen.py`, als eigener Job in der CI
 
+[0.38.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.38.0
 [0.37.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.37.0
 [0.36.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.36.0
 [0.35.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.35.0

@@ -34,6 +34,11 @@ Usage (als Hook, Eingabe ist das Hook-JSON auf stdin; Einrichtung: README.md dan
     python3 integrationen/claude-code/claude_sprechen.py taste-stumm DAUER   alle Geräte stumm
         mit dieser Frist (30m, 2h, bis 17:30), auch wenn sie schon stumm sind; Exit 2, wenn
         DAUER keine Dauer ist
+    python3 integrationen/claude-code/claude_sprechen.py projekte [--json]   Projekte der letzten
+        24 Stunden und stumme Projekte, im Fernbetrieb vom Rechner, der rechnet
+    python3 integrationen/claude-code/claude_sprechen.py projekt-stumm NAME DAUER   Projekt mit
+        Frist stumm (30m, 2h, bis 17:30); Exit 2, wenn DAUER keine Dauer ist
+    python3 integrationen/claude-code/claude_sprechen.py projekt-laut NAME | --alle
     python3 integrationen/claude-code/claude_sprechen.py lautstaerke [PROZENT] [--json]
         Lautstärke dieses Geräts lesen oder setzen, 0 bis 100
     python3 integrationen/claude-code/claude_sprechen.py mikrofon [an|aus] [--json]
@@ -103,6 +108,12 @@ steht in README.md daneben; hier nur das Nötigste zum Lesen des Codes:
   mehr, und wer sie liest und spielen will, räumt sie weg (stumm_seit, SPERRE_PY). Einen
   Prozess, der zur Frist löscht, gibt es nicht: Ein älterer Stand auf einem Gerät bleibt stumm,
   bis ein neuer Leser dort spielt oder /sprechen laut ihn erreicht.
+- Ein Projekt auf Zeit stumm (/sprechen stumm projekt DAUER, projekt-stumm, Menü „Projekte“ der
+  App) ist eine Zeile in STUMM_PROJEKTE auf dem Gerät, das rechnet. Es schweigen nur fertige
+  Antworten: Der Stop-Zweig setzt das Merkmal PROJEKT_VARIABLE mit dem Projekt, über ssh als env
+  vor sprechen.sh. Geprüft wird im Stop-Zweig (ohne SPRECHEN_ENTFERNT), in sprechdienst.py vor
+  dem Start des Dienstes (STUMM_PROJEKT_RC, abspielen vermerkt es im Verlauf) und im Dienst bei
+  der Übernahme eines wartenden Auftrags. Was beim Schalten schon klingt, spielt zu Ende.
 - lautstaerke (Regler der Mac-App) legt die Datei LAUTSTAERKE neben player.lock nur auf diesem
   Gerät an. Leiser machen sie der Dienst, der selbst spielt (sprechdienst.py), und der Halter
   der Sperre (SPERRE_PY), beide beim Abspielen; was mitgeschrieben oder geliefert wird, bleibt
@@ -465,6 +476,23 @@ VERLAUF_QUELLE = "verlauf"
 VERLAUF_GEMERKT = "SPRECHEN_VERLAUF_GEMERKT"
 STILL_STUMM = "stumm"
 STILL_KEIN_GERAET = "kein-geraet"
+STILL_PROJEKT = "projekt"
+# Projekte auf Zeit stumm (projekt_stumm_schalten): eine Zeile FRIST<TAB>NAME je Projekt in
+# STUMM_PROJEKTE neben STUMM, nur auf dem Gerät, das rechnet. Geschrieben unter
+# STUMM_PROJEKTE_SPERRE, gelesen ohne Sperre; abgelaufene Zeilen räumt nur das Schreiben weg.
+# sprechdienst.py liest dieselbe Datei nach denselben Regeln (_projekt_stumm)
+STUMM_PROJEKTE = "stumm-projekte"
+STUMM_PROJEKTE_SPERRE = "stumm-projekte.lock"
+# Merkmal einer fertigen Antwort: Nur der Stop-Zweig setzt es, mit dem Projekt der Sitzung, und
+# nur eine Antwort mit diesem Merkmal darf in einem stummen Projekt schweigen. Rückfragen,
+# Freigaben und Abbrüche tragen es nie, ältere Hooks auch nicht: Dann klingt es. Über ssh kommt
+# es als env vor dem Befehl mit (entfernter_befehl), ältere Stände dort übergehen es
+PROJEKT_VARIABLE = "SPRECHEN_PROJEKT"
+STUMM_PROJEKT_RC = 76  # sprechen.sh hat den Auftrag nicht angenommen, das Projekt ist stumm
+PROJEKT_STUMM_STANDARD = 3600  # Sekunden, ohne Dauer und ohne SPRECHEN_STUMM_DAUER
+PROJEKTE_ZEITRAUM = 24 * 3600  # Sekunden des Verlaufs, aus denen projekte die Liste bildet
+PROJEKTE_MAX = 20  # Projekte in der Liste; gemessen am 04.12.2026 bis 17 am Tag
+PROJEKT_WORT = "projekt"  # /sprechen stumm projekt [DAUER], /sprechen laut projekt
 SPIELER_WAHL = (
     "if command -v paplay >/dev/null 2>&1; then "
     "exec paplay --raw --rate=24000 --channels=1 --format=s16le; "
@@ -1006,10 +1034,18 @@ def projekt(eingabe: dict) -> str:
     return Path(ordner).name if ordner else ""
 
 
+def projekt_anzeige(name: str) -> str:
+    """Projektname, wie ihn Ansage und Menü zeigen: Trennzeichen als Leerzeichen, der erste
+    Buchstabe groß („dta-agent“ wird „Dta agent“). sprechdienst.py rechnet ebenso
+    (_projekt_anzeige)."""
+    name = " ".join(re.sub(r"[-_.]+", " ", name).split())
+    return f"{name[:1].upper()}{name[1:]}"
+
+
 def ansage(eingabe: dict) -> str:
     """„Aus <Projekt>.“ für den Sprechdienst, der sie nur beim Wechsel der Sitzung spricht."""
-    name = re.sub(r"[-_.]+", " ", projekt(eingabe)).strip()
-    return f"Aus {name[:1].upper()}{name[1:]}." if name else ""
+    name = projekt_anzeige(projekt(eingabe))
+    return f"Aus {name}." if name else ""
 
 
 def stimmen_paare(wert: str) -> tuple[dict[str, str], list[str]]:
@@ -1119,7 +1155,7 @@ def aufrufen(args: list[str], text: str | None = None) -> int:
     except (OSError, subprocess.TimeoutExpired) as e:
         log.error("sprechen.sh scheiterte: %s", e)
         return 1
-    if lauf.returncode != 0:
+    if lauf.returncode not in (0, STUMM_PROJEKT_RC):
         log.error("sprechen.sh: %s", lauf.stderr.strip())
     return lauf.returncode
 
@@ -1129,9 +1165,13 @@ def aufrufen(args: list[str], text: str | None = None) -> int:
 def entfernter_befehl(ziel: str, args: list[str]) -> list[str]:
     """ssh-Aufruf von sprechen.sh auf dem Mac. ssh fügt die Argumente zu einer Zeile für die
     Shell dort zusammen, deshalb ist jedes einzeln gequotet; ~ wird zu "$HOME", damit es
-    dort aufgelöst wird und nicht hier."""
+    dort aufgelöst wird und nicht hier. Trägt dieser Prozess das Merkmal PROJEKT_VARIABLE
+    (Stop-Zweig), steht es als env davor: ssh reicht keine Umgebung weiter."""
+    projekt_name = os.environ.get(PROJEKT_VARIABLE)
+    vorn = (["env", shlex.quote(f"{PROJEKT_VARIABLE}={projekt_name}")]
+            if projekt_name else [])
     return ["ssh", *SSH_OPTIONEN, ziel,
-            " ".join([_fern_pfad("sprechen.sh"), *map(shlex.quote, args)])]
+            " ".join([*vorn, _fern_pfad("sprechen.sh"), *map(shlex.quote, args)])]
 
 
 def _fern_pfad(name: str) -> str:
@@ -1412,6 +1452,9 @@ def abspielen(auftrag: dict) -> int:
             rc = aufrufen([*auftrag["args"], *vorrang, "-"], auftrag["text"])
             if rc == 0:
                 log.info("an den Dienst hier übergeben")
+            elif rc == STUMM_PROJEKT_RC:
+                _projekt_still_vermerken(str(auftrag.get("kennung") or ""))
+                return 0
             return rc
         player = player_befehl() if geraet in (None, HIER) else ["ssh", *SSH_OPTIONEN, geraet,
                                                                  FERN_PLAYER]
@@ -1463,8 +1506,12 @@ def abspielen(auftrag: dict) -> int:
                     log.error("sprechen.sh auf %s endete %d s nach dem Player nicht, beendet",
                               ziel or HIER, NACHLAUF)
                     return 0
-                # Endet der Player vorzeitig, stirbt ssh an SIGPIPE; kein Fehler des Macs
-                if spieler.returncode == STUMM_RC:
+                # Endet der Player vorzeitig, stirbt ssh an SIGPIPE; kein Fehler des Macs. Ein
+                # stummes Projekt zuerst: Dann kam kein Ton, und ein Player, der an leerer Eingabe
+                # scheitert, ist kein Fehler
+                if ssh.returncode == STUMM_PROJEKT_RC:
+                    _projekt_still_vermerken(str(auftrag.get("kennung") or ""))
+                elif spieler.returncode == STUMM_RC:
                     log.info("%s ist stumm geschaltet, die Antwort bleibt still", geraet or HIER)
                     verlauf_still(str(auftrag.get("kennung") or ""), STILL_STUMM)
                 elif spieler.returncode == 0 and ssh.returncode != 0:
@@ -2098,6 +2145,259 @@ def taste_stumm(dauer: str | None = None) -> int:
     return 0
 
 
+# --- Projekte auf Zeit stumm ----------------------------------------------------------------
+# Ein Projekt ist stumm, solange seine Zeile in STUMM_PROJEKTE eine Frist in der Zukunft nennt.
+# Die Datei liegt auf dem Gerät, das rechnet; ein Gerät mit SPRECHEN_ENTFERNT liest und schaltet
+# über sprechen.sh dort (_projekte_entfernt). Es schweigen nur fertige Antworten (PROJEKT_VARIABLE),
+# geprüft im Stop-Zweig, im Aufrufer-Teil von sprechdienst.py und im Dienst bei der Übernahme.
+# Die Antwort, die beim Schalten schon klingt, spielt zu Ende.
+
+def projekt_schluessel(name: str) -> str:
+    """Name eines Projekts zum Vergleichen: Der Ordnername (dta-agent) und der Name aus der
+    Ansage eines anderen Geräts (Dta agent) treffen dasselbe. Trennzeichen wie ansage(),
+    Leerraum zusammengezogen, klein. sprechdienst.py rechnet ebenso (_projekt_schluessel)."""
+    return " ".join(re.sub(r"[-_.]+", " ", name).split()).casefold()
+
+
+def _projekte_pfad() -> Path:
+    return player_sperre().with_name(STUMM_PROJEKTE)
+
+
+def _projekte_zeilen(inhalt: str) -> dict[str, tuple[int, str]]:
+    """Zeilen FRIST<TAB>NAME als Schlüssel zu (Frist, Name); eine Zeile, die nicht passt, fällt
+    heraus."""
+    projekte: dict[str, tuple[int, str]] = {}
+    for zeile in inhalt.splitlines():
+        frist, tab, name = zeile.partition("\t")
+        name = " ".join(name.split())
+        if tab and name and frist and not frist.strip("0123456789"):
+            projekte[projekt_schluessel(name)] = (int(frist), name)
+    return projekte
+
+
+def projekte_stumm_lesen(jetzt: float | None = None,
+                         streng: bool = False) -> dict[str, tuple[int, str]]:
+    """Stumme Projekte, deren Frist noch nicht vorbei ist, als Schlüssel zu (Frist, Name). Fehlt
+    die Datei, ist keines stumm. Ist sie nicht lesbar, auch nicht: Ein kaputter Zusatzschalter
+    soll nicht alles still machen. Mit streng geht dieser Fehler als OSError an den Aufrufer
+    (pruefen, projekt_stumm_schalten)."""
+    try:
+        inhalt = _projekte_pfad().read_text(encoding="utf-8", errors="replace")
+    except (FileNotFoundError, NotADirectoryError):
+        return {}
+    except OSError:
+        if streng:
+            raise
+        return {}
+    jetzt = time.time() if jetzt is None else jetzt
+    return {k: v for k, v in _projekte_zeilen(inhalt).items() if v[0] > jetzt}
+
+
+def projekt_stumm_bis(name: str, jetzt: float | None = None) -> int | None:
+    """Frist, bis zu der das Projekt stumm ist; None, wenn es klingt."""
+    schluessel = projekt_schluessel(name)
+    eintrag = projekte_stumm_lesen(jetzt).get(schluessel) if schluessel else None
+    return eintrag[0] if eintrag else None
+
+
+def projekt_stumm_schalten(name: str | None, frist: int | None) -> None:
+    """Projekt stumm bis frist (Sekunden seit 1970), mit frist None wieder laut; name None mit
+    frist None macht alle wieder laut. Unter STUMM_PROJEKTE_SPERRE: Menü und Sitzung können
+    gleichzeitig schreiben, und keiner soll die Zeile des anderen verlieren. Abgelaufene Zeilen
+    fallen dabei weg. OSError geht an den Aufrufer."""
+    pfad = _projekte_pfad()
+    pfad.parent.mkdir(parents=True, exist_ok=True)
+    with open(pfad.with_name(STUMM_PROJEKTE_SPERRE), "w") as sperre:
+        _sperren(sperre)
+        # Alle laut braucht den Inhalt nicht: So räumt projekt-laut --alle auch eine Datei weg,
+        # die nicht lesbar ist und die pruefen als Fehler meldet
+        projekte = {} if name is None else projekte_stumm_lesen(streng=True)
+        if name is not None and frist is None:
+            projekte.pop(projekt_schluessel(name), None)
+        elif name is not None:
+            projekte[projekt_schluessel(name)] = (int(frist), " ".join(name.split()))
+        if not projekte:
+            pfad.unlink(missing_ok=True)
+            return
+        inhalt = "".join(f"{f}\t{n}\n" for f, n in sorted(projekte.values(),
+                                                           key=lambda e: e[1].casefold()))
+        try:
+            _ersetzen(pfad, inhalt.encode("utf-8"))
+        except PermissionError:
+            if not WINDOWS:
+                raise
+            # Unter Windows scheitert das Ersetzen, solange ein Leser die Datei offen hat
+            pfad.write_text(inhalt, encoding="utf-8")
+
+
+def projekt_satz(name: str, frist: int | None) -> str:
+    """Satz für den Nutzer nach dem Schalten eines Projekts."""
+    if frist is None:
+        return f"Gesprächsmodus: {name} wieder laut."
+    return (f"Gesprächsmodus: {name} stumm {_bis_text(frist)}; Rückfragen, Freigaben und "
+            "Abbrüche kommen durch. /sprechen laut projekt hebt es früher auf.")
+
+
+def projekte_liste(jetzt: float | None = None) -> dict:
+    """Für projekte --json und das Menü der App: die Projekte aus dem Verlauf der letzten
+    PROJEKTE_ZEITRAUM Sekunden, neueste zuerst, je Schlüssel einmal, höchstens PROJEKTE_MAX;
+    dazu jedes stumme Projekt, auch wenn es dort fehlt. Der Name ist der aus der Ansage
+    (projekt_anzeige), so sehen Ordnernamen und Aufträge anderer Geräte gleich aus; zuletzt ist
+    die Zeit seiner jüngsten Antwort im Verlauf (null ohne). weitere zählt, was über
+    PROJEKTE_MAX hinaus wegfiel. Ein nicht lesbarer Verlauf ist OSError."""
+    jetzt = time.time() if jetzt is None else jetzt
+    stumm = projekte_stumm_lesen(jetzt)
+    gesehen: dict[str, tuple[str, float]] = {}
+    for eintrag in verlauf_lesen():
+        if eintrag["zeit"] < jetzt - PROJEKTE_ZEITRAUM:
+            break  # neueste zuerst
+        name = projekt_anzeige(str(eintrag.get("projekt") or ""))
+        schluessel = projekt_schluessel(name)
+        if schluessel and schluessel not in gesehen:
+            gesehen[schluessel] = (name, eintrag["zeit"])
+    gezeigt = list(gesehen)[:PROJEKTE_MAX]
+    gezeigt += [k for k in stumm if k not in gezeigt]
+    return {"ok": True,
+            "projekte": [{"name": gesehen[k][0] if k in gesehen
+                          else projekt_anzeige(stumm[k][1]),
+                          "stumm_bis": stumm[k][0] if k in stumm else None,
+                          "zuletzt": int(gesehen[k][1]) if k in gesehen else None}
+                         for k in gezeigt],
+            "weitere": sum(1 for k in gesehen if k not in gezeigt)}
+
+
+def _projekte_entfernt(args: list[str]) -> tuple[int, str, str]:
+    """sprechen.sh mit args auf dem Rechner aus SPRECHEN_ENTFERNT, wo die Datei liegt: Exit-Code,
+    stdout, Meldung. Ein Stand dort, der die Optionen nicht kennt, endet mit 2; leere Ausgabe und
+    ein nicht erreichter Rechner sind ebenso Fehler, nie Erfolg."""
+    ziel = os.environ.get("SPRECHEN_ENTFERNT", "")
+    rc, aus, fehler = _lauf(entfernter_befehl(ziel, args), STOPP_TIMEOUT)
+    if rc == 0 and aus.strip():
+        return 0, aus, ""
+    if rc == 255 or rc == 124:
+        return 1, "", f"{ziel} nicht erreicht: {fehler or 'keine Antwort'}"
+    if rc == 2 and "unrecognized arguments" in fehler:
+        return 1, "", f"Der Stand auf {ziel} kennt stumme Projekte noch nicht; dort aktualisieren"
+    # --projekte meldet seinen Fehler als JSON auf stdout; sonst die letzte Zeile von stderr,
+    # ohne die Uhrzeit, mit der sprechdienst.py seine Meldungen beginnt
+    try:
+        gemeldet = json.loads(aus).get("fehler") if aus.strip() else None
+    except (ValueError, AttributeError):
+        gemeldet = None
+    fehler = gemeldet or re.sub(r"^\d\d:\d\d:\d\d ", "", fehler)
+    return rc or 1, "", fehler or f"sprechen.sh auf {ziel} ohne Ausgabe"
+
+
+def projekt_schalten(name: str, frist: int | None) -> tuple[int, str]:
+    """Projekt dort schalten, wo die Datei liegt: hier oder auf dem Rechner aus
+    SPRECHEN_ENTFERNT. Rückgabe Exit-Code und Satz für den Nutzer."""
+    if os.environ.get("SPRECHEN_ENTFERNT"):
+        args = (["--projekt-stumm", name, str(int(frist))] if frist is not None
+                else ["--projekt-laut", name])
+        rc, aus, fehler = _projekte_entfernt(args)
+        return (0, aus.strip()) if rc == 0 else (rc, f"Gesprächsmodus: {fehler}.")
+    try:
+        projekt_stumm_schalten(name, frist)
+    except OSError as e:
+        return 1, f"Gesprächsmodus: Projekte nicht schreibbar ({e})."
+    satz = projekt_satz(name, frist)
+    protokollieren(satz)
+    return 0, satz
+
+
+def projekt_schalter_aus_eingabe(prompt: str, jetzt: float | None = None,
+                                 ) -> tuple[str | None, int | None, str]:
+    """Für /sprechen stumm projekt [DAUER] und /sprechen laut projekt: ("stumm", Frist, Hinweis)
+    oder ("laut", None, ""), sonst (None, None, ""). Ohne oder mit unverständlicher Dauer gilt
+    SPRECHEN_STUMM_DAUER, sonst PROJEKT_STUMM_STANDARD; ein Projekt ist nie ohne Frist stumm. Der
+    Hinweis nennt eine Dauer, die nicht verstanden wurde."""
+    schalter = schalter_aus_eingabe(prompt)
+    treffer = SPRECHEN_EINGABE.match(prompt or "")
+    teile = (treffer.group(1) or "").split(None, 2) if treffer and schalter else []
+    if len(teile) < 2 or _erstes_wort(teile[1]) != PROJEKT_WORT:
+        return None, None, ""
+    if schalter == "laut":
+        return schalter, None, ""
+    jetzt = time.time() if jetzt is None else jetzt
+    frist, unverstanden = stumm_dauer(teile[2] if len(teile) > 2 else "", jetzt)
+    if frist is None:
+        frist = stumm_standard(jetzt) or int(jetzt) + PROJEKT_STUMM_STANDARD
+    return schalter, frist, unverstanden
+
+
+def _projekt_still_vermerken(kennung: str) -> None:
+    """sprechen.sh nahm die Antwort nicht an, weil ihr Projekt stumm ist (STUMM_PROJEKT_RC)."""
+    log.info("Projekt %s ist stumm, die Antwort bleibt still",
+             os.environ.get(PROJEKT_VARIABLE, ""))
+    verlauf_still(kennung, STILL_PROJEKT)
+
+
+def projekte_befehl(argumente: list[str]) -> int:
+    """projekte [--json]: Liste wie projekte_liste, hier oder vom Rechner aus SPRECHEN_ENTFERNT.
+    Exit 0, 1 wenn nicht lesbar, 2 bei falschem Aufruf."""
+    als_json = argumente == ["--json"]
+    if argumente and not als_json:
+        print("Aufruf: projekte [--json]", file=sys.stderr)
+        return 2
+    if os.environ.get("SPRECHEN_ENTFERNT"):
+        rc, aus, fehler = _projekte_entfernt(["--projekte"])
+        try:
+            liste = json.loads(aus) if rc == 0 else None
+        except ValueError:
+            liste, fehler = None, "keine lesbare Antwort"
+        if not isinstance(liste, dict):
+            liste = {"ok": False, "fehler": fehler or "keine lesbare Antwort"}
+    else:
+        try:
+            liste = projekte_liste()
+        except OSError as e:
+            liste = {"ok": False, "fehler": f"Verlauf nicht lesbar: {e}"}
+    if als_json:
+        print(json.dumps(liste, ensure_ascii=False))
+    elif not liste.get("ok"):
+        log.error("%s", liste.get("fehler"))
+    else:
+        for eintrag in liste.get("projekte") or []:
+            bis = eintrag.get("stumm_bis")
+            print(f"{eintrag.get('name')}" + (f"  stumm {_bis_text(int(bis))}" if bis else ""))
+        if liste.get("weitere"):
+            print(f"und {liste['weitere']} weitere")
+    return 0 if liste.get("ok") else 1
+
+
+def projekt_schalten_befehl(argumente: list[str], stumm: bool) -> int:
+    """projekt-stumm NAME DAUER und projekt-laut NAME | --alle für Menü und Terminal. Der Satz
+    geht nach stdout; Exit 0, 1 wenn nicht geschaltet, 2 bei falschem Aufruf oder einer DAUER,
+    die keine Dauer ist."""
+    if stumm:
+        if len(argumente) < 2 or not argumente[0].strip():
+            print("Aufruf: projekt-stumm NAME DAUER (30m, 2h, bis 17:30)", file=sys.stderr)
+            return 2
+        frist, unverstanden = stumm_dauer(" ".join(argumente[1:]), time.time())
+        if frist is None:
+            print(f"projekt-stumm: „{unverstanden}“ ist keine Dauer (30m, 2h, bis 17:30)",
+                  file=sys.stderr)
+            return 2
+        rc, satz = projekt_schalten(argumente[0], frist)
+    elif argumente == ["--alle"]:
+        if os.environ.get("SPRECHEN_ENTFERNT"):
+            rc, aus, fehler = _projekte_entfernt(["--projekte-laut"])
+            satz = aus.strip() if rc == 0 else f"Gesprächsmodus: {fehler}."
+        else:
+            try:
+                projekt_stumm_schalten(None, None)
+                rc, satz = 0, "Gesprächsmodus: alle Projekte wieder laut."
+            except OSError as e:
+                rc, satz = 1, f"Gesprächsmodus: Projekte nicht schreibbar ({e})."
+    elif len(argumente) == 1 and argumente[0].strip():
+        rc, satz = projekt_schalten(argumente[0], None)
+    else:
+        print("Aufruf: projekt-laut NAME | --alle", file=sys.stderr)
+        return 2
+    print(satz, file=sys.stdout if rc == 0 else sys.stderr)
+    return rc
+
+
 def lautstaerke_lesen() -> int:
     """Lautstärke dieses Geräts in Prozent aus LAUTSTAERKE neben player.lock, nach denselben
     Regeln wie SPERRE_PY und lautstaerke_lesen in sprechdienst.py: ohne Datei, unlesbar oder
@@ -2244,7 +2544,11 @@ def vertonen(text: str, stimme: str, quelle: str, name: str = "", kennung: str =
         log.info("stumm geschaltet, die Antwort bleibt still")
         verlauf_still(kennung, STILL_STUMM)
         return 0
-    return 0 if aufrufen([*sprechen, *(["--vorrang"] if vorrang else []), "-"], text) == 0 else 1
+    rc = aufrufen([*sprechen, *(["--vorrang"] if vorrang else []), "-"], text)
+    if rc == STUMM_PROJEKT_RC:
+        _projekt_still_vermerken(kennung)
+        return 0
+    return 0 if rc == 0 else 1
 
 
 # --- Verlauf -----------------------------------------------------------------------------
@@ -2282,15 +2586,17 @@ def _verlauf_aufraeumen(ordner: Path) -> None:
         datei.unlink(missing_ok=True)
 
 
-def verlauf_merken(eingabe: dict, text: str, stimme: str, projekt_name: str | None = None) -> str:
+def verlauf_merken(eingabe: dict, text: str, stimme: str, projekt_name: str | None = None,
+                   still: str = "") -> str:
     """Text einer Sprechmarke in den Verlauf, bevor ein Gerät gewählt wird: So steht dort auch,
     was still blieb. Gibt die Kennung zurück, leer, wenn nichts geschrieben wurde. Ein Fehler
     hält die Antwort nicht auf. projekt_name ersetzt das Projekt aus der Eingabe; so ruft es
-    sprechdienst.py für Aufträge anderer Geräte auf (fremden_auftrag_merken)."""
+    sprechdienst.py für Aufträge anderer Geräte auf (fremden_auftrag_merken). still vermerkt
+    gleich, dass die Antwort still bleibt (STILL_PROJEKT)."""
     kennung = f"{time.time_ns()}-{os.getpid()}"
     name = projekt(eingabe) if projekt_name is None else projekt_name
     eintrag = {"zeit": time.time(), "projekt": name, "stimme": stimme,
-               "quelle": str(eingabe.get("session_id") or ""), "text": text, "still": ""}
+               "quelle": str(eingabe.get("session_id") or ""), "text": text, "still": still}
     ordner = verlauf_ordner()
     try:
         ordner.mkdir(parents=True, exist_ok=True)
@@ -3354,6 +3660,15 @@ def pruefen(als_json: bool = False) -> int:
                     "die Datei liegt noch; ein älterer Stand dort bleibt stumm, /sprechen laut "
                     "räumt sie weg")
         melden("Stumm", text, hinweis=True)
+    # Stumme Projekte liegen auf dem Gerät, das rechnet; im Fernbetrieb zeigt sie projekte
+    if not os.environ.get("SPRECHEN_ENTFERNT"):
+        try:
+            for frist, name in sorted(projekte_stumm_lesen(streng=True).values()):
+                melden("Stumm", f"Projekt {name} {_bis_text(frist)}, Rückfragen kommen durch; "
+                       f"projekt-laut hebt es früher auf", hinweis=True)
+        except OSError as e:
+            melden("Stumm", f"{STUMM_PROJEKTE} nicht lesbar ({e}); kein Projekt ist stumm",
+                   problem=True)
     # Bei 0 % klingt nichts, und anders als stumm zeigt das kein Symbol in der Menüleiste
     lautstaerke = lautstaerke_lesen()
     if lautstaerke < 100:
@@ -4114,6 +4429,11 @@ def main() -> int:
     # Was dieses Skript an sprechen.sh gibt, merkt es selbst oder will es nicht im Verlauf
     # (nochmal); sprechdienst.py schreibt dann keinen zweiten Eintrag
     os.environ[VERLAUF_GEMERKT] = "1"
+    # Das Merkmal einer fertigen Antwort setzt nur der Stop-Zweig. Ein Wert aus settings.json oder
+    # aus der Umgebung von Claude Code ließe sonst Rückfragen schweigen; abspielen erbt ihn vom
+    # Stop-Hook und braucht ihn
+    if sys.argv[1:2] != ["abspielen"]:
+        os.environ.pop(PROJEKT_VARIABLE, None)
     if sys.argv[1:2] == ["datei"]:
         # Ein Befehl mit eigenen Optionen und Text, kein Hook
         logging.basicConfig(stream=sys.stderr, level=logging.INFO, format="%(message)s")
@@ -4139,6 +4459,14 @@ def main() -> int:
         if sys.argv[1] == "verlauf":
             return verlauf_befehl(sys.argv[2:])
         return nochmal_befehl(sys.argv[2:])
+    # Projekte auf Zeit stumm: vor argparse, weil ein älterer Stand unbekannte Ereignisse still
+    # mit Exit 0 übergeht und die App das von Erfolg nicht unterscheiden könnte
+    if sys.argv[1:2] in (["projekte"], ["projekt-stumm"], ["projekt-laut"]):
+        logging.basicConfig(stream=sys.stderr, level=logging.INFO, format="%(message)s")
+        konfig_anwenden(melden=False)
+        if sys.argv[1] == "projekte":
+            return projekte_befehl(sys.argv[2:])
+        return projekt_schalten_befehl(sys.argv[2:], sys.argv[1] == "projekt-stumm")
     if sys.argv[1:3] == ["pruefen", "--json"]:
         logging.basicConfig(stream=sys.stderr, level=logging.INFO, format="%(message)s")
         konfig_anwenden(melden=False)
@@ -4239,6 +4567,19 @@ def main() -> int:
 
     if args.ereignis == "prompt":
         prompt = str(eingabe.get("prompt", ""))
+        schalter, frist, unverstanden = projekt_schalter_aus_eingabe(prompt)
+        if schalter:
+            # Wie /sprechen stumm erreicht die Eingabe Claude nicht
+            projekt_name = projekt(eingabe)
+            if not projekt_name:
+                satz = "Gesprächsmodus: Das Projekt dieser Sitzung ist nicht erkennbar."
+            else:
+                satz = projekt_schalten(projekt_name, frist)[1]
+                if unverstanden:
+                    satz += (f" Die Dauer „{unverstanden}“ habe ich nicht verstanden, es gilt "
+                             "die Standardfrist.")
+            print(json.dumps({"decision": "block", "reason": satz}, ensure_ascii=False))
+            return 0
         schalter, frist, unverstanden = stumm_aus_eingabe(prompt)
         if schalter:
             # Wie beim Stoppwort erreicht die Eingabe Claude nicht: Der Modus der Sitzung bleibt,
@@ -4331,6 +4672,18 @@ def main() -> int:
             # Weder gesprochen noch in den Verlauf; der Ersatzsatz sagt, dass es fertig ist
             protokollieren(f"{VERDACHT_MARKE} ({_kennung(sitzung)})")
             text, marke = ERSATZ, ""
+        projekt_name = projekt(eingabe)
+        if (projekt_name and not os.environ.get("SPRECHEN_ENTFERNT")
+                and projekt_stumm_bis(projekt_name) is not None):
+            # Rechnet dieses Gerät, liegt die Datei hier; die Marke kommt in den Verlauf, damit
+            # sie sich nachhören lässt, ein Ersatzsatz klingt auch nicht. Im Fernbetrieb prüft
+            # der Rechner dort (PROJEKT_VARIABLE)
+            if marke:
+                verlauf_merken(eingabe, marke, projekt_stimme(eingabe), still=STILL_PROJEKT)
+            log.info("Projekt %s ist stumm, die Antwort bleibt still", projekt_name)
+            return 0
+        if projekt_name:
+            os.environ[PROJEKT_VARIABLE] = projekt_name
         if not text and not pausiert(eingabe) and gespraechsmodus(eingabe) == "an":
             # Die Zeile zählt, wie oft Claude die Marke vergisst; eine Marke, die nur als
             # Beispiel dasteht (marke_finden), zählt getrennt

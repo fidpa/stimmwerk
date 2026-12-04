@@ -57,6 +57,7 @@ Schritt der Einrichtung ruft einen Befehl des Kerns auf und liest dessen JSON:
 | Menü „Tempo“ | `claude_sprechen.py einstellen SPRECHEN_TEMPO=… --json` |
 | Menü „Stumm“, „Stopp“, „Nochmal“ | `claude_sprechen.py taste-stumm`, `taste-stopp`, `nochmal` |
 | Menü „Stumm für“ | `claude_sprechen.py taste-stumm 5m` bis `taste-stumm 360m` |
+| Menü „Projekte“ | `claude_sprechen.py projekte --json`; ein Klick auf ein Projekt `projekt-stumm NAME 60m` (Dauer aus dem Kopf des Menüs, 5m bis 360m) oder `projekt-laut NAME`, „Alle wieder laut“ `projekt-laut --alle`; das Projekt in der Statuszeile aus dem Status des Dienstes (Feld `projekt`) |
 | Regler „Lautstärke“ | `claude_sprechen.py lautstaerke 0` bis `lautstaerke 100`, je mit `--json` |
 | Menü „Pause bei Mikrofon“ | `claude_sprechen.py mikrofon an --json`, `mikrofon aus --json` |
 | Menü „Verlauf“ | `claude_sprechen.py verlauf --json --anzahl 25`, ein Klick `nochmal --kennung …`, „Verlauf löschen …“ `verlauf --loeschen --json` |

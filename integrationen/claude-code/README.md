@@ -260,6 +260,7 @@ ihn beendet; den nächsten Start übernimmt der Hook.
 | Audiodatei in der Antwort statt Ton, etwa am Handy | `/sprechen datei`; zurück mit `/sprechen` |
 | Ausgabe abbrechen | nur ein Stoppwort eingeben: „Psst“, „Pst“, „Still“ oder „Ruhe“, Satzzeichen egal; Claude bekommt es nicht. Oder `./sprechen.sh --stopp` |
 | Alle Sitzungen auf allen Geräten still, etwa für ein Meeting | `/sprechen stumm`, mit Frist `/sprechen stumm 1h` oder `/sprechen stumm bis 17:30`; zurück mit `/sprechen laut`. Claude bekommt beides nicht, siehe unten |
+| Ein Projekt eine Weile nicht hören, die anderen schon | `/sprechen stumm projekt 30m` für das Projekt dieser Sitzung, zurück mit `/sprechen laut projekt`; in der Mac-App das Menü „Projekte“. Rückfragen, Freigaben und Abbrüche kommen durch, siehe unten |
 | Weiterfragen | einfach eingeben: Die laufende Antwort spricht zu Ende, die nächste folgt danach |
 | Dienst beenden | `./sprechen.sh --beenden`; sonst endet er 20 Minuten nach dem letzten Auftrag (Eingaben ohne gesprochene Antwort zählen nicht; einstellbar mit `SPRECHDIENST_LEERLAUF`) |
 
@@ -351,6 +352,39 @@ still, bis ein neuerer Rechner dort spielt und dabei aufräumt oder `/sprechen l
 Hooks vor v0.34.0 lesen `/sprechen stumm 30m` als `stumm` ohne Frist. `pruefen` zeigt eine
 abgelaufene Datei, die noch liegt, als Hinweis.
 
+**Ein Projekt auf Zeit stumm:** `/sprechen stumm projekt 30m` schaltet das Projekt dieser
+Sitzung stumm, alle Sitzungen darin, auf jedem Gerät. Die Dauer versteht dieselben Formen wie
+oben. Ohne Dauer und bei einer Dauer, die der Hook nicht versteht, gilt `SPRECHEN_STUMM_DAUER`,
+sonst eine Stunde: Ein Projekt ist nie ohne Frist stumm. `/sprechen laut projekt` hebt es früher
+auf. In der Mac-App zeigt das Menü „Projekte“ die Projekte, die in den letzten 24 Stunden
+gesprochen haben, neueste zuerst und mit dem Namen aus der Ansage. Ein Klick schaltet ein
+Projekt für die Dauer stumm, die oben im Menü gewählt ist (Vorgabe eine Stunde), ein zweiter
+wieder laut; ein Häkchen heißt stumm. Rechts steht, bis wann es stumm ist, „spricht“ oder wann
+es zuletzt sprach. Der Titel zählt die stummen, und die Statuszeile nennt das Projekt, das gerade
+spricht. Im Terminal: `projekte`, `projekt-stumm NAME DAUER` und `projekt-laut NAME` (oder
+`--alle`) des Hook-Skripts.
+
+- **Was schweigt:** nur fertige Antworten. Rückfragen, Freigaben und Abbrüche durch einen Fehler
+  kommen durch, damit ein Projekt, das auf dich wartet, nicht unbemerkt steht. `nochmal` und der
+  Verlauf spielen auch eine stumme Antwort; der Verlauf nennt sie „Projekt stumm“.
+- **Ab wann:** ab der nächsten Antwort, auch wenn sie beim Schalten noch auf den Dienst
+  wartete. Was gerade klingt, spielt zu Ende; „Stopp“ oder ein Stoppwort beendet es. Ebenso
+  eine Antwort, die schon gerechnet ist und auf dem Gerät, das spielt, hinter der Antwort eines
+  anderen Rechners wartet. Verwirft der Dienst eine Antwort, die bei ihm wartete und die er
+  selbst abspielen sollte, steht sie im Verlauf ohne den Vermerk „Projekt stumm“.
+- **Wo es gilt:** Die Liste liegt als `~/.cache/stimmwerk/stumm-projekte` auf dem Gerät, das
+  rechnet. Ein Gerät mit `SPRECHEN_ENTFERNT` liest und schaltet sie dort, über `sprechen.sh`;
+  ein Gerät, das nur spielt (Gerätewahl), braucht dafür `SPRECHEN_ENTFERNT` und
+  `SPRECHEN_ENTFERNT_REPO` in seiner Einstellungsdatei. Damit wirkt auch `stumm` von dort aus
+  auf dem Rechner, der rechnet.
+- **Welches Projekt:** der Ordnername des Projekts, wie bei der Ansage „Aus Notizen.“.
+  `dta-agent` und `Dta agent` sind dasselbe Projekt. Gleichnamige Ordner fallen zusammen; ein
+  Worktree mit eigenem Ordnernamen oder eine Sitzung, die in einem Unterordner beginnt, ist ein
+  eigenes Projekt.
+- **Ältere Stände:** Ein Gerät mit einem Hook vor v0.38.0 schickt das Merkmal einer fertigen
+  Antwort nicht mit; seine Antworten klingen trotz stummem Projekt. Dort liest der Hook
+  `/sprechen stumm projekt 30m` als `stumm` für alle Geräte, ohne Frist.
+
 **Warum „Stopp“ kein Stoppwort ist:** Mit „Stopp“ hält man oft Claude selbst an, etwa in einer
 Oberfläche, die Eingaben während einer laufenden Antwort weiterreicht. Das Wort soll dann bei
 Claude ankommen und nicht vom Hook abgefangen werden. Bis v0.6.1 brach jede neue Eingabe die
@@ -366,7 +400,7 @@ gilt Folgendes anders:
 
 - **`$sprechen` statt `/sprechen`.** Codex nimmt jede Eingabe mit `/` am Anfang als eigenen
   Befehl und lehnt `/sprechen` ab, bevor ein Hook sie sieht. `$sprechen` mit denselben Argumenten
-  (`aus`, `datei`, `stumm`, `laut`) reicht Codex unverändert weiter. Das Hook-Skript erkennt beide
+  (`aus`, `datei`, `stumm`, `laut`, auch `stumm projekt`) reicht Codex unverändert weiter. Das Hook-Skript erkennt beide
   Formen, wenn sie die ganze Eingabe sind.
 - **Der SessionStart-Hook ist Pflicht.** Den Command `sprechen.md` kennt Codex nicht, die Regeln
   für die Marke kommen nur über den SessionStart-Hook. `$sprechen` schaltet deshalb nur in einer
@@ -773,7 +807,8 @@ Einstellungsdatei, und der Dienst liest ihn bei jeder Abfrage neu. `com.rogueamo
 Der Stop-Hook und die Ansagen beim Warten schreiben den Text jeder Sprechmarke in einen Verlauf,
 bevor sie ein Gerät wählen. Im Verlauf steht deshalb auch, was nicht klang: bei stummem Gerät, wenn kein
 Gerät in Benutzung war oder wenn die Antwort auf einem anderen Gerät der Gerätewahl lief. Solche
-Einträge tragen den Vermerk „nicht gespielt“. Rechnet der Mac im Fernbetrieb für ein anderes Gerät
+Einträge tragen den Vermerk „nicht gespielt“, eine Antwort aus einem stummen Projekt den Vermerk
+„Projekt stumm“. Rechnet der Mac im Fernbetrieb für ein anderes Gerät
 (`SPRECHEN_ENTFERNT` dort), schreibt er dessen Antworten zusätzlich in seinen eigenen Verlauf, mit
 dem Projekt aus der Ansage „Aus …“. Das andere Gerät braucht dafür kein Update, ohne Ansage
 (`SPRECHEN_ANSAGE=0` dort) fehlt nur das Projekt. Vertont das andere Gerät einen Eintrag seines
@@ -865,7 +900,7 @@ unter `env`, darüber die vor dem Befehl des Stop-Hooks. Je Zeile meldet er:
 | `Rechnen` | mit `SPRECHEN_ENTFERNT`: ob ssh antwortet, Stand des Klons dort und Zustand des Dienstes; sonst der Dienst hier. `aus` ist kein Fehler, der erste Auftrag startet ihn |
 | `Player` | im Fernbetrieb der Player hier |
 | `Gerät` | je Gerät aus `SPRECHEN_GERAETE`: Leerlaufzeit und Player, oder dass ssh nicht antwortet. Ein schlafendes Gerät ist nur ein Hinweis, solange ein anderes antwortet |
-| `Stumm` | als Hinweis jedes stumme Gerät, seit wann und bis wann, und eine abgelaufene Frist, deren Datei noch liegt; als Fehler ein `SPRECHEN_STUMM_DAUER` in der Datei, das keine Dauer ist, als Hinweis eines in `settings.json`, wo es nicht gilt |
+| `Stumm` | als Hinweis jedes stumme Gerät, seit wann und bis wann, und eine abgelaufene Frist, deren Datei noch liegt; als Hinweis jedes stumme Projekt mit Frist (nur auf dem Gerät, das rechnet), als Fehler eine unlesbare `stumm-projekte`; als Fehler ein `SPRECHEN_STUMM_DAUER` in der Datei, das keine Dauer ist, als Hinweis eines in `settings.json`, wo es nicht gilt |
 | `Lautstärke` | als Hinweis eine Lautstärke dieses Geräts unter 100 %, bei 0 % mit „also still“ |
 | `Mikrofon` | nur mit `mikrofon an`: ob der Dienst hier gerade angehalten hat und von wem, sonst was `mikrofon.py` meldet; als Hinweis, wo die Pause nicht wirkt (kein eigener Dienst, kein macOS ab 14.2) oder ein laufender Dienst sie noch nicht kennt; als Fehler ein Kern ohne `mikrofon.py` |
 

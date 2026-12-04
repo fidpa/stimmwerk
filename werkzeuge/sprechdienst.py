@@ -11,6 +11,8 @@ Usage:
         [--warten | --liefern | --datei] [--quelle ID [--ansage TEXT]] [--vorrang] [TEXT | -]
     .venv/bin/python werkzeuge/sprechdienst.py --stopp [--quelle ID [--sonst-aktuell]] | --status
     .venv/bin/python werkzeuge/sprechdienst.py --beenden | --vorstart
+    .venv/bin/python werkzeuge/sprechdienst.py --projekte | --projekt-stumm NAME FRIST
+        | --projekt-laut NAME | --projekte-laut
 
 Aufbau:
     - Ein Dienst hält das Modell geladen und lauscht auf einem Unix-Socket
@@ -67,6 +69,15 @@ Aufbau:
       Liegt daneben die Datei STUMM (/sprechen stumm des Hook-Skripts), spielt er nichts
       selbst ab und beendet solche Aufträge vor dem nächsten Satz; --liefern bleibt. Nennt
       ihre zweite Zeile eine Frist, die vorbei ist, gilt sie nicht mehr (_stumm).
+      Projekte auf Zeit stumm (Datei STUMM_PROJEKTE daneben, eine Zeile FRIST<TAB>NAME je
+      Projekt, geschrieben vom Hook-Skript): Ein Aufruf mit dem Merkmal einer fertigen Antwort
+      (Umgebung PROJEKT_VARIABLE, nur aus dem Stop-Zweig des Hook-Skripts, über ssh als env
+      davor) nimmt sie in einem stummen Projekt gar nicht an und endet mit STUMM_PROJEKT_RC,
+      noch vor dem Start des Dienstes; über ssh vermerkt er sie im Verlauf. Im Dienst trägt der
+      Auftrag das Projekt (Feld projekt), und ein wartender Auftrag, dessen Projekt inzwischen
+      stumm ist, endet bei der Übernahme (_projekt_still); was schon klingt, spielt zu Ende.
+      --projekte, --projekt-stumm, --projekt-laut und --projekte-laut lesen und schalten die
+      Datei für ein anderes Gerät, dessen Hook-Skript hier rechnen lässt.
       Die Lautstärke dieses Geräts (Datei LAUTSTAERKE daneben, 0 bis 100 Prozent) wendet er
       beim Abspielen an (mit_lautstaerke) und liest sie neu, solange er spielt; Ton für
       --liefern, --datei und LETZTE_PCM bleibt unverändert.
@@ -94,13 +105,15 @@ Aufbau:
 
 Protokoll: eine JSON-Zeile je Verbindung, eine JSON-Zeile als Antwort.
     {"cmd": "sprich", "text": "...", "stimme": "erzaehler", "tempo": 1.2, "lauter": 0,
-     "quelle": "", "ansage": "", "mit_atem": false, "warten": false, "vorrang": false}
+     "quelle": "", "ansage": "", "mit_atem": false, "warten": false, "vorrang": false,
+     "projekt": ""}
     {"cmd": "stopp", "quelle": "", "sonst_aktuell": false} | {"cmd": "status"} | {"cmd": "beenden"}
     Die Antwort auf status nennt zustand, fehler, ladezeit_s, spricht, warteschlange,
     letzter_auftrag, dazu version (VERSION im Bundle, im Klon leer), kern (Pfad dieser Datei)
     und atem ("lädt", "an", "fehlt", "fehler"; "ungeprüft", wenn schon das Modell nicht lud),
     dazu mikrofon mit an (Schalter), abfrage ("ok", "unbekannt", "fehlt"; "ungeprüft" vor der
-    ersten Abfrage), belegt (Programme, nur in der Pause) und seit_s (Dauer der Pause oder null).
+    ersten Abfrage), belegt (Programme, nur in der Pause) und seit_s (Dauer der Pause oder null),
+    dazu projekt: das Projekt des Auftrags, der gerade spricht, wie die Ansage es nennt (sonst "").
     letzter_auftrag (wie das Ergebnis mit warten) nennt unter atemzuege die abgesenkten
     Atemzüge; null heißt, es wurde nicht abgesenkt (mit_atem, Absenkung aus oder gescheitert).
     Wurde ein Auftrag für einen Vorrang angehalten, trägt sein erster Teil "angehalten": true,
@@ -212,6 +225,55 @@ ANSAGE_PROJEKT = re.compile(r"Aus (.+?)\.?")
 # die Datei liegt und ihre Frist nicht vorbei ist (_stumm), spielt der Dienst nichts selbst ab.
 # Geliefert wird weiter, über den Ton entscheidet dann das Gerät, das spielt
 STUMM = "stumm"
+# Projekte auf Zeit stumm (projekt_stumm_schalten im Hook-Skript): eine Zeile FRIST<TAB>NAME je
+# Projekt, daneben. Nur ein Auftrag mit dem Merkmal einer fertigen Antwort (PROJEKT_VARIABLE beim
+# Aufruf, Feld projekt im Dienst) schweigt; Rückfragen, Freigaben und Abbrüche tragen es nie
+STUMM_PROJEKTE = "stumm-projekte"
+PROJEKT_VARIABLE = "SPRECHEN_PROJEKT"  # wie im Hook-Skript
+STUMM_PROJEKT_RC = 76  # wie im Hook-Skript: Auftrag nicht angenommen, das Projekt ist stumm
+STILL_PROJEKT = "projekt"  # Vermerk im Verlauf, wie im Hook-Skript
+_projekte_stand: tuple = (None, {})  # (Kennung der Datei, Schlüssel zu Frist), _projekte_stumm
+
+
+def _projekt_schluessel(name: str) -> str:
+    """Wie projekt_schluessel im Hook-Skript: Ordnername und Name aus der Ansage treffen
+    dasselbe."""
+    return " ".join(re.sub(r"[-_.]+", " ", name).split()).casefold()
+
+
+def _projekt_anzeige(name: str) -> str:
+    """Wie projekt_anzeige im Hook-Skript: „dta-agent“ wird „Dta agent“, wie in der Ansage."""
+    name = " ".join(re.sub(r"[-_.]+", " ", name).split())
+    return f"{name[:1].upper()}{name[1:]}"
+
+
+def _projekte_stumm() -> dict:
+    """Schlüssel zu Frist aus STUMM_PROJEKTE, nach den Regeln von projekte_stumm_lesen im
+    Hook-Skript: ohne Datei oder unlesbar keines. Neu gelesen nur, wenn sich die Datei geändert
+    hat; der Dienst fragt bei jedem Auftrag."""
+    global _projekte_stand
+    pfad = LETZTE_PCM.with_name(STUMM_PROJEKTE)
+    try:
+        info = pfad.stat()
+        kennung = (info.st_ino, info.st_mtime_ns, info.st_size)
+        if kennung == _projekte_stand[0]:
+            return _projekte_stand[1]
+        inhalt = pfad.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return {}
+    projekte = {}
+    for zeile in inhalt.splitlines():
+        frist, tab, name = zeile.partition("\t")
+        if tab and name.strip() and frist and not frist.strip("0123456789"):
+            projekte[_projekt_schluessel(name)] = int(frist)
+    _projekte_stand = (kennung, projekte)
+    return projekte
+
+
+def _projekt_stumm(name: str) -> bool:
+    """Ob das Projekt gerade stumm ist; ein leerer Name nie."""
+    frist = _projekte_stumm().get(_projekt_schluessel(name)) if name.strip() else None
+    return frist is not None and frist > time.time()
 
 
 def _stumm() -> bool:
@@ -699,6 +761,9 @@ class Auftrag:
     # Ansage, auf die jemand antworten soll (Rückfrage, Freigabe): Sie hält eine selbst
     # gespielte Antwort einer anderen Quelle nach dem laufenden Satz an (Dienst._anhalten)
     vorrang: bool = False
+    # Merkmal einer fertigen Antwort mit ihrem Projekt (PROJEKT_VARIABLE): Ist das Projekt bei
+    # der Übernahme stumm, schweigt der Auftrag (Dienst._projekt_still); leer klingt er immer
+    projekt: str = ""
     # Rest einer angehaltenen Antwort: Sätze als (satz, absatzende) statt Text, damit die
     # Absatzpausen bleiben; teilt fertig, abbruch und ergebnis mit dem Original
     fortsetzung: bool = False
@@ -956,7 +1021,7 @@ class Dienst:
                     "ladezeit_s": round(self.ladezeit, 1), "spricht": self.spricht,
                     "warteschlange": self.auftraege.qsize(), "letzter_auftrag": self.letzter,
                     "version": self.version, "kern": str(SCRIPT), "atem": self.atem,
-                    "mikrofon": self._mikrofon_status()}
+                    "mikrofon": self._mikrofon_status(), "projekt": self._sprechendes_projekt()}
         if cmd == "stopp":
             try:
                 quelle = _feld(anfrage, "quelle", str, "")
@@ -985,6 +1050,7 @@ class Dienst:
             warten = _feld(anfrage, "warten", bool, False)
             liefern = _feld(anfrage, "liefern", bool, False)
             vorrang = _feld(anfrage, "vorrang", bool, False)
+            projekt = _feld(anfrage, "projekt", str, "").strip()
         except (TypeError, ValueError) as e:
             return {"ok": False, "fehler": str(e)}
         if liefern and (warten or conn is None):
@@ -1009,7 +1075,8 @@ class Dienst:
         # einem anderen Gerät, dort ordnen die Sperren des Hook-Skripts die Reihenfolge
         auftrag = Auftrag(text=text, stimme=stimme, tempo=tempo, mit_atem=mit_atem,
                           runde=self.runde, lauter=lauter, quelle=quelle, ansage=ansage,
-                          ziel=conn if liefern else None, vorrang=vorrang and not liefern)
+                          ziel=conn if liefern else None, vorrang=vorrang and not liefern,
+                          projekt=projekt)
         if liefern:
             return self._liefern(auftrag, conn)
         self.auftraege.put(auftrag)
@@ -1110,6 +1177,30 @@ class Dienst:
                 self.player.flush()
             return getroffen
 
+    def _sprechendes_projekt(self) -> str:
+        """Projekt des Auftrags, den der Dienst gerade spricht oder liefert, wie die Ansage es
+        nennt; für die Statuszeile der App. Aus dem Merkmal einer fertigen Antwort, sonst aus
+        der Ansage; leer, wenn nichts spricht oder der Auftrag keines nennt."""
+        auftrag = self.aktuell
+        if auftrag is None or not self.spricht:
+            return ""
+        if auftrag.projekt:
+            return _projekt_anzeige(auftrag.projekt)
+        treffer = ANSAGE_PROJEKT.fullmatch(auftrag.ansage.strip())
+        return treffer.group(1) if treffer else ""
+
+    def _projekt_still(self, auftrag: Auftrag) -> bool:
+        """Auftrag mit dem Merkmal einer fertigen Antwort, dessen Projekt inzwischen stumm ist:
+        endet still, bevor er beginnt; auch eine Fortsetzung. True, wenn er verworfen ist. Was
+        schon klingt, spielt zu Ende."""
+        if not auftrag.projekt or not _projekt_stumm(auftrag.projekt):
+            return False
+        log.info("Projekt %s ist stumm, Auftrag verworfen", auftrag.projekt)
+        # An Ort und Stelle: Eine Fortsetzung teilt das Ergebnis mit dem Original
+        auftrag.ergebnis["abgebrochen"] = True
+        auftrag.fertig.set()
+        return True
+
     def _uebernehmen(self, auftrag: Auftrag) -> bool:
         """Auftrag aus der Warteschlange als aktuell setzen; False, wenn er schon gestoppt ist."""
         # Erst setzen, dann pruefen: Ein Stopp fuer diese Quelle sieht den Auftrag dann
@@ -1169,7 +1260,10 @@ class Dienst:
                 auftrag = self.auftraege.get(timeout=1.0)
             except queue.Empty:
                 continue
-            if self._zurueckstellen(auftrag) or not self._uebernehmen(auftrag):
+            # Ein stummes Projekt vor dem Zurückstellen: Sonst wartete es die Pause bei belegtem
+            # Mikrofon ab und verfiele dann
+            if (self._projekt_still(auftrag) or self._zurueckstellen(auftrag)
+                    or not self._uebernehmen(auftrag)):
                 continue
             self.spricht = True
             self._zustand_melden()
@@ -1357,7 +1451,8 @@ class Dienst:
             mit_atem=auftrag.mit_atem, runde=auftrag.runde, lauter=auftrag.lauter,
             quelle=auftrag.quelle, ansage=auftrag.ansage, eingang=auftrag.eingang,
             fertig=auftrag.fertig, abbruch=auftrag.abbruch, ergebnis=auftrag.ergebnis,
-            fortsetzung=True, plan=plan, nummer=auftrag.nummer, vorrang=auftrag.vorrang)
+            fortsetzung=True, plan=plan, nummer=auftrag.nummer, vorrang=auftrag.vorrang,
+            projekt=auftrag.projekt)
         # Erst einreihen, dann als angehalten markieren: Sonst setzte niemand fertig, wenn
         # dazwischen etwas schiefginge
         self.auftraege.put(fortsetzung)
@@ -1824,31 +1919,102 @@ def pcm(audio: np.ndarray) -> bytes:
     return (np.clip(audio, -1.0, 1.0) * 32767).astype("<i2").tobytes()
 
 
-def fremden_auftrag_merken(text: str, stimme: str, quelle: str, ansage: str) -> None:
+def _hook_modul():
+    """Das Hook-Skript (VERLAUF_SKRIPT) als Modul, für Verlauf und stumme Projekte: Format und
+    Ort stehen nur dort. Fehler gehen an den Aufrufer."""
+    spec = importlib.util.spec_from_file_location("claude_sprechen", VERLAUF_SKRIPT)
+    modul = importlib.util.module_from_spec(spec)
+    # Vor dem Ausführen eintragen: @dataclass sucht das Modul seiner Klassen in sys.modules
+    sys.modules[spec.name] = modul
+    spec.loader.exec_module(modul)
+    return modul
+
+
+def fremden_auftrag_merken(text: str, stimme: str, quelle: str, ansage: str,
+                           projekt: str = "", still: str = "") -> str:
     """Auftrag eines anderen Geräts in den Verlauf dieses Rechners (VERLAUF_SKRIPT,
     verlauf_merken): Die Sitzung läuft dort, ihr Hook schreibt den Verlauf dort, und im Menü der
     App hier fehlte sie sonst. Nur über ssh (SSH_CONNECTION), nur mit Quelle (eine Antwort, keine
     Probe) und nicht, wenn ein Hook dieses Rechners aufruft (VERLAUF_GEMERKT): Der hat den
     Eintrag schon. Ebenso nicht mit VERLAUF_QUELLE: nochmal N auf dem anderen Gerät vertont einen
-    Eintrag neu, der schon im Verlauf steht. Das Projekt kommt aus der Ansage („Aus Notizen.“),
-    die die Hooks auch vor diesem Stand mitschicken; so braucht das andere Gerät kein Update.
-    Ein Fehler kostet nur den Eintrag."""
+    Eintrag neu, der schon im Verlauf steht. Das Projekt ist das Merkmal einer fertigen Antwort
+    (PROJEKT_VARIABLE), sonst kommt es aus der Ansage („Aus Notizen.“), die auch Hooks vor diesem
+    Stand mitschicken. still vermerkt, dass die Antwort still bleibt (STILL_PROJEKT). Gibt die
+    Kennung des Eintrags zurück, leer ohne. Ein Fehler kostet nur den Eintrag."""
     if (not quelle or quelle == VERLAUF_QUELLE or not os.environ.get("SSH_CONNECTION")
             or os.environ.get(VERLAUF_GEMERKT)):
-        return
-    projekt = ANSAGE_PROJEKT.fullmatch(ansage.strip())
+        return ""
+    if not projekt:
+        treffer = ANSAGE_PROJEKT.fullmatch(ansage.strip())
+        projekt = treffer.group(1) if treffer else ""
     try:
-        spec = importlib.util.spec_from_file_location("claude_sprechen", VERLAUF_SKRIPT)
-        modul = importlib.util.module_from_spec(spec)
-        # Vor dem Ausführen eintragen: @dataclass sucht das Modul seiner Klassen in sys.modules
-        sys.modules[spec.name] = modul
-        spec.loader.exec_module(modul)
-        modul.verlauf_merken({"session_id": quelle}, text.strip(), stimme,
-                             projekt.group(1) if projekt else "")
+        modul = _hook_modul()
+        if still:
+            return modul.verlauf_merken({"session_id": quelle}, text.strip(), stimme, projekt,
+                                        still)
+        return modul.verlauf_merken({"session_id": quelle}, text.strip(), stimme, projekt)
     # Breit, weil das Hook-Skript fehlen oder von einem anderen Stand sein kann; die Antwort
     # soll trotzdem klingen
     except Exception as e:
         log.warning("Auftrag nicht im Verlauf: %s", e)
+        return ""
+
+
+def _fremd_still_vermerken(kennung: str) -> None:
+    """Eintrag aus fremden_auftrag_merken als still vermerken (STILL_PROJEKT); ein Fehler
+    kostet nur den Vermerk."""
+    if not kennung:
+        return
+    try:
+        _hook_modul().verlauf_still(kennung, STILL_PROJEKT)
+    # Breit wie in fremden_auftrag_merken: Hook-Skript fehlt oder ist von einem anderen Stand
+    except Exception as e:
+        log.warning("Vermerk im Verlauf fehlt: %s", e)
+
+
+def projekte_befehl(args) -> int:
+    """--projekte, --projekt-stumm NAME FRIST, --projekt-laut NAME, --projekte-laut: für das
+    Hook-Skript eines Geräts mit SPRECHEN_ENTFERNT, das hier schaltet, wo die Datei liegt. Die
+    Arbeit tut das Hook-Skript (projekte_liste, projekt_stumm_schalten); hier nur der Weg über
+    sprechen.sh, das auf jedem Rechner das richtige Python wählt. Ausgabe JSON oder der Satz;
+    Exit 0, sonst 1 mit Meldung auf stderr."""
+    try:
+        modul = _hook_modul()
+    # Breit, weil das Hook-Skript fehlen oder von einem anderen Stand sein kann
+    except Exception as e:
+        log.error("Hook-Skript nicht ladbar: %s", e)
+        return 1
+    try:
+        if args.projekte:
+            try:
+                liste = modul.projekte_liste()
+            except OSError as e:
+                liste = {"ok": False, "fehler": f"Verlauf nicht lesbar: {e}"}
+            print(json.dumps(liste, ensure_ascii=False))
+            return 0 if liste.get("ok") else 1
+        if args.projekte_laut:
+            modul.projekt_stumm_schalten(None, None)
+            print("Gesprächsmodus: alle Projekte wieder laut.")
+            return 0
+        if args.projekt_stumm:
+            name, frist_text = args.projekt_stumm
+            if not frist_text or frist_text.strip("0123456789"):
+                log.error("Frist %s ist keine Zahl", frist_text)
+                return 1
+            frist = int(frist_text)
+        else:
+            name, frist = args.projekt_laut, None
+        if not name.strip():
+            log.error("Kein Projekt angegeben")
+            return 1
+        modul.projekt_stumm_schalten(name, frist)
+    except OSError as e:
+        log.error("Projekte nicht schreibbar: %s", e)
+        return 1
+    satz = modul.projekt_satz(" ".join(name.split()), frist)
+    modul.protokollieren(satz)
+    print(satz)
+    return 0
 
 
 def letzte_schreiben(daten: bytes) -> None:
@@ -2010,10 +2176,11 @@ def senden(anfrage: dict, timeout: float | None = 10.0) -> dict:
         return json.loads(_zeile_lesen(s) or "{}")
 
 
-def empfangen(anfrage: dict, ausgabe) -> int:
+def empfangen(anfrage: dict, ausgabe, gezaehlt: list | None = None) -> int:
     """Auftrag mit liefern senden und den Ton nach ausgabe schreiben, bis der Dienst die
     Verbindung schliesst. Gedacht fuer einen Aufruf ueber ssh, dessen stdout ein Player auf
-    einem anderen Geraet liest."""
+    einem anderen Geraet liest. gezaehlt bekommt die Bytes Ton angehängt, die ankamen: Null
+    heißt, der Dienst hat den Auftrag ohne Ton beendet (gestoppt, Projekt stumm)."""
     with verbinden(None) as s:
         s.sendall(_anfrage_zeile({**anfrage, "liefern": True}))
         # Kopfzeile von Hand lesen: _zeile_lesen liest in grossen Stuecken und verschluckte
@@ -2035,9 +2202,13 @@ def empfangen(anfrage: dict, ausgabe) -> int:
             if ton:
                 ausgabe.write(ton)
                 ausgabe.flush()
+                if gezaehlt is not None:
+                    gezaehlt.append(len(ton))
             while teil := s.recv(65536):
                 ausgabe.write(teil)
                 ausgabe.flush()
+                if gezaehlt is not None:
+                    gezaehlt.append(len(teil))
         except BrokenPipeError:
             # Der Player wurde beendet, etwa durch einen Stopp; der Dienst merkt es am
             # geschlossenen Socket und bricht den Auftrag ab. stdout auf /dev/null: Sonst
@@ -2100,7 +2271,9 @@ def _dienst_prozess(logdatei) -> None:
     Prozessgruppe, mit UTF-8 und möglichst außerhalb des Job-Objekts des Aufrufers, das den
     Dienst sonst mit dem Hook beendete; erlaubt der Job das nicht, ohne diese Ablösung."""
     befehl = [sys.executable, str(SCRIPT), "--dienst"]
-    env = {**os.environ, "HF_HUB_VERBOSITY": "error"}
+    # Ohne das Merkmal des Auftrags, der den Dienst startet: Es gilt je Auftrag (Feld projekt)
+    env = {k: v for k, v in os.environ.items() if k != PROJEKT_VARIABLE}
+    env["HF_HUB_VERBOSITY"] = "error"
     if not WINDOWS:
         subprocess.Popen(befehl, stdin=subprocess.DEVNULL, stdout=logdatei, stderr=logdatei,
                          start_new_session=True, env=env)
@@ -2163,6 +2336,13 @@ def main() -> int:
                         help="Dienst starten, falls er nicht läuft, und sofort zurückkehren; "
                              "das Modell lädt, während der Aufrufer weiterarbeitet")
     gruppe.add_argument("--dienst", action="store_true", help=argparse.SUPPRESS)
+    # Projekte auf Zeit stumm, für das Hook-Skript eines Geräts mit SPRECHEN_ENTFERNT
+    gruppe.add_argument("--projekte", action="store_true",
+                        help="Projekte der letzten 24 Stunden und stumme Projekte als JSON")
+    gruppe.add_argument("--projekt-stumm", nargs=2, metavar=("NAME", "FRIST"),
+                        help="Projekt stumm bis FRIST (Sekunden seit 1970)")
+    gruppe.add_argument("--projekt-laut", metavar="NAME", help="Projekt wieder laut")
+    gruppe.add_argument("--projekte-laut", action="store_true", help="alle Projekte wieder laut")
     parser.add_argument("--quelle", default="",
                         help="Kennung des Aufrufers, etwa eine Sitzung; --stopp mit --quelle "
                              "bricht nur deren Aufträge ab")
@@ -2188,6 +2368,9 @@ def main() -> int:
     if args.dienst:
         leerlauf = args.leerlauf if args.leerlauf is not None else leerlauf_vorgabe()
         return Dienst(socket_pfad(), leerlauf).laufen()
+
+    if args.projekte or args.projekt_stumm or args.projekt_laut is not None or args.projekte_laut:
+        return projekte_befehl(args)
 
     if args.vorstart:
         # Für den Hook, der den Dienst startet, während Claude noch schreibt: Ein Auftrag kommt
@@ -2238,6 +2421,16 @@ def main() -> int:
     if not text.strip():
         log.error("Kein Text")
         return 1
+    # Merkmal einer fertigen Antwort (nur der Stop-Zweig des Hook-Skripts setzt es, über ssh als
+    # env davor). Ist ihr Projekt stumm, nimmt der Aufruf sie gar nicht erst an, noch vor dem
+    # Start des Dienstes; der Aufrufer vermerkt es mit STUMM_PROJEKT_RC im Verlauf
+    projekt = " ".join(os.environ.get(PROJEKT_VARIABLE, "").split())
+    if projekt and not args.datei and _projekt_stumm(projekt):
+        log.info("Projekt %s ist stumm, Auftrag nicht angenommen", projekt)
+        if args.liefern:
+            fremden_auftrag_merken(text, args.stimme, args.quelle, args.ansage, projekt,
+                                   STILL_PROJEKT)
+        return STUMM_PROJEKT_RC
     try:
         gestartet = dienst_starten()
     except OSError as e:
@@ -2251,13 +2444,23 @@ def main() -> int:
                "mit_atem": args.mit_atem}
     if args.vorrang:
         anfrage["vorrang"] = True
+    if projekt and not args.datei:
+        anfrage["projekt"] = projekt
     if args.liefern:
-        fremden_auftrag_merken(text, args.stimme, args.quelle, args.ansage)
+        kennung = fremden_auftrag_merken(text, args.stimme, args.quelle, args.ansage, projekt)
+        gezaehlt: list = []
         try:
-            return empfangen(anfrage, sys.stdout.buffer)
+            rc = empfangen(anfrage, sys.stdout.buffer, gezaehlt)
         except (OSError, ValueError) as e:
             log.error("Dienst antwortet nicht: %s", e)
             return 1
+        # Ohne Ton, und das Projekt ist jetzt stumm: Der Dienst hat den wartenden Auftrag bei
+        # der Übernahme verworfen (_projekt_still). Der Aufrufer vermerkt es wie oben
+        if rc == 0 and projekt and not sum(gezaehlt) and _projekt_stumm(projekt):
+            log.info("Projekt %s ist stumm, Auftrag in der Warteschlange verworfen", projekt)
+            _fremd_still_vermerken(kennung)
+            return STUMM_PROJEKT_RC
+        return rc
     if args.datei:
         try:
             pfad = datei_schreiben(anfrage)

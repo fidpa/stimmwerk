@@ -1560,6 +1560,23 @@ class MikrofonPause(unittest.TestCase):
                                               self.s.MIKROFON))
         return a, a.rest
 
+    def test_fortsetzung_traegt_das_projekt(self):
+        # Wird das Projekt während der Pause stumm, verwirft die Übernahme den Rest
+        a = self._auftrag(projekt="notizen")
+        self.dienst.auftraege.put(a)
+        self.dienst.auftraege.get_nowait()
+        self.dienst.pause = True
+        self.dienst.mikrofon_bestaetigt = time.monotonic() + 60
+        self.assertTrue(self.dienst._anhalten(a, [(self.S2, False), (self.S3, True)], [],
+                                              self.s.MIKROFON))
+        self.assertEqual(a.rest.projekt, "notizen")
+        self.assertFalse(self.dienst._projekt_still(a.rest))
+        (self.ordner / self.s.STUMM_PROJEKTE).write_text(f"{int(time.time()) + 600}\tnotizen\n",
+                                                         encoding="utf-8")
+        self.assertTrue(self.dienst._projekt_still(a.rest))
+        self.assertTrue(a.fertig.is_set())
+        self.assertTrue(a.ergebnis["abgebrochen"])
+
     def test_stoppwort_einer_anderen_sitzung_trifft_die_angehaltene_antwort(self):
         a, rest = self._in_der_pause()
         self.assertEqual(self.dienst._stoppen("b", sonst_aktuell=True), "aktuell")
@@ -1825,6 +1842,159 @@ class FremderVerlauf(unittest.TestCase):
         empfangen.assert_called_once()
         self.assertEqual([(e["projekt"], e["text"]) for e in self._eintraege()],
                          [("Notizen", "Hallo.")])
+
+
+@unittest.skipUnless(ABHAENGIG, "numpy und soundfile fehlen")
+class ProjektStumm(FremderVerlauf):
+    """Projekte auf Zeit stumm: Nur ein Aufruf mit dem Merkmal SPRECHEN_PROJEKT schweigt, noch
+    vor dem Start des Dienstes; der Dienst verwirft einen wartenden Auftrag bei der Übernahme.
+    Erbt Umgebung und Verlauf von FremderVerlauf, nicht dessen Tests."""
+
+    def setUp(self):
+        super().setUp()
+        self.datei = self.tmp / ".cache" / "stimmwerk" / self.s.STUMM_PROJEKTE
+        self.datei.parent.mkdir(parents=True, exist_ok=True)
+        self.datei.write_text(f"{int(time.time()) + 600}\tDta agent\n", encoding="utf-8")
+        patch = unittest.mock.patch.object(self.s, "LETZTE_PCM", self.datei.with_name("letzte.pcm"))
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    # Die geerbten Tests liefen sonst doppelt
+    test_auftrag_eines_anderen_geraets = None
+    test_nur_ueber_ssh_mit_quelle_und_nicht_vom_eigenen_hook = None
+    test_wiederholung_aus_dem_verlauf_kein_neuer_eintrag = None
+    test_fehlendes_hook_skript_kostet_nur_den_eintrag = None
+    test_liefern_schreibt_vor_dem_ton = None
+
+    def _main(self, *argv: str, projekt: str | None = None):
+        umgebung = {self.s.PROJEKT_VARIABLE: projekt} if projekt is not None else {}
+        with unittest.mock.patch.object(sys, "argv", ["sprechdienst.py", *argv]), \
+                unittest.mock.patch.dict(os.environ, umgebung), \
+                unittest.mock.patch.object(self.s, "dienst_starten", return_value=True) as start, \
+                unittest.mock.patch.object(self.s, "empfangen", return_value=0) as empfangen:
+            return self.s.main(), start, empfangen
+
+    def test_schluessel_wie_im_hook_skript(self):
+        hook = self.s._hook_modul()
+        for name in ("dta-agent", "Dta agent", "DTA_Agent", "a--b", " x  y "):
+            self.assertEqual(self.s._projekt_schluessel(name), hook.projekt_schluessel(name))
+        self.assertEqual((hook.STUMM_PROJEKTE, hook.PROJEKT_VARIABLE, hook.STUMM_PROJEKT_RC,
+                          hook.STILL_PROJEKT),
+                         (self.s.STUMM_PROJEKTE, self.s.PROJEKT_VARIABLE,
+                          self.s.STUMM_PROJEKT_RC, self.s.STILL_PROJEKT))
+
+    def test_stummes_projekt_ueber_ssh(self):
+        rc, start, empfangen = self._main("--liefern", "--quelle", "abc", "--ansage", "Aus X.",
+                                          "Hallo.", projekt="dta-agent")
+        self.assertEqual(rc, self.s.STUMM_PROJEKT_RC)
+        start.assert_not_called()
+        empfangen.assert_not_called()
+        [eintrag] = self._eintraege()
+        self.assertEqual((eintrag["projekt"], eintrag["still"], eintrag["text"]),
+                         ("dta-agent", "projekt", "Hallo."))
+
+    def test_ohne_merkmal_oder_anderes_projekt_normal(self):
+        for projekt in (None, "", "notizen"):
+            rc, start, empfangen = self._main("--liefern", "--quelle", "abc", "Hallo.",
+                                              projekt=projekt)
+            self.assertEqual(rc, 0, projekt)
+            start.assert_called_once()
+            anfrage = empfangen.call_args.args[0]
+            self.assertEqual(anfrage.get("projekt"), projekt or None, projekt)
+        # Der Verlauf nimmt den Namen aus dem Merkmal vor der Ansage
+        self.assertIn("notizen", [e["projekt"] for e in self._eintraege()])
+
+    def test_in_der_warteschlange_verworfen(self):
+        # Beim Aufruf laut, dann stumm geschaltet: Der Dienst verwirft den Auftrag ohne Ton,
+        # der Aufruf meldet es mit STUMM_PROJEKT_RC und vermerkt seinen Eintrag
+        frist = int(time.time()) + 600
+
+        def verworfen(anfrage, ausgabe, gezaehlt):
+            self.datei.write_text(f"{frist}\tnotizen\n", encoding="utf-8")
+            return 0
+
+        def mit_ton(anfrage, ausgabe, gezaehlt):
+            gezaehlt.append(4800)
+            return 0
+
+        for empfang, erwartet, still in ((verworfen, self.s.STUMM_PROJEKT_RC, "projekt"),
+                                         (mit_ton, 0, "")):
+            for p in self.ordner.glob("*.json"):
+                p.unlink()
+            self.datei.write_text("", encoding="utf-8")
+            argv = ["sprechdienst.py", "--liefern", "--quelle", "abc", "Hallo."]
+            with unittest.mock.patch.object(sys, "argv", argv), \
+                    unittest.mock.patch.dict(os.environ, {self.s.PROJEKT_VARIABLE: "notizen"}), \
+                    unittest.mock.patch.object(self.s, "dienst_starten", return_value=True), \
+                    unittest.mock.patch.object(self.s, "empfangen", side_effect=empfang):
+                self.assertEqual(self.s.main(), erwartet)
+            [eintrag] = self._eintraege()
+            self.assertEqual(eintrag["still"], still)
+
+    def test_abgelaufene_frist_klingt(self):
+        self.datei.write_text(f"{int(time.time()) - 1}\tDta agent\n", encoding="utf-8")
+        rc, start, _ = self._main("--liefern", "--quelle", "abc", "Hallo.", projekt="dta-agent")
+        self.assertEqual(rc, 0)
+        start.assert_called_once()
+
+    def test_status_nennt_das_sprechende_projekt(self):
+        dienst = self.s.Dienst(Path(tempfile.gettempdir()) / "unbenutzt.sock", 60)
+        self.assertEqual(dienst._sprechendes_projekt(), "")
+        hook = self.s._hook_modul()
+        for projekt, ansage, erwartet in (("dta-agent", "", "Dta agent"),
+                                          ("", "Aus Notizen.", "Notizen"), ("", "", "")):
+            dienst.aktuell = self.s.Auftrag(text="Hallo.", stimme="erzaehler", tempo=1.0,
+                                            mit_atem=True, runde=dienst.runde, quelle="abc",
+                                            ansage=ansage, projekt=projekt)
+            dienst.spricht = True
+            self.assertEqual(dienst._sprechendes_projekt(), erwartet, (projekt, ansage))
+            if projekt:
+                self.assertEqual(self.s._projekt_anzeige(projekt), hook.projekt_anzeige(projekt))
+        dienst.spricht = False
+        self.assertEqual(dienst._sprechendes_projekt(), "")
+
+    def test_dienst_verwirft_wartenden_auftrag(self):
+        dienst = self.s.Dienst(Path(tempfile.gettempdir()) / "unbenutzt.sock", 60)
+        auftrag = self.s.Auftrag(text="Hallo.", stimme="erzaehler", tempo=1.0, mit_atem=True,
+                                 runde=dienst.runde, quelle="abc", projekt="Dta agent")
+        self.assertTrue(dienst._projekt_still(auftrag))
+        self.assertTrue(auftrag.fertig.is_set())
+        self.assertTrue(auftrag.ergebnis["abgebrochen"])
+        ohne = self.s.Auftrag(text="Hallo.", stimme="erzaehler", tempo=1.0, mit_atem=True,
+                              runde=dienst.runde, quelle="abc")
+        self.assertFalse(dienst._projekt_still(ohne))
+
+    def test_dienst_startet_ohne_merkmal(self):
+        with unittest.mock.patch.dict(os.environ, {self.s.PROJEKT_VARIABLE: "notizen"}), \
+                unittest.mock.patch.object(self.s.subprocess, "Popen") as popen:
+            self.s._dienst_prozess(None)
+        self.assertNotIn(self.s.PROJEKT_VARIABLE, popen.call_args.kwargs["env"])
+
+    def test_optionen_fuer_das_hook_skript(self):
+        with unittest.mock.patch.object(sys, "argv", ["sprechdienst.py", "--projekte"]), \
+                unittest.mock.patch("builtins.print") as ausgabe:
+            self.assertEqual(self.s.main(), 0)
+        liste = json.loads(ausgabe.call_args.args[0])
+        self.assertEqual([p["name"] for p in liste["projekte"]], ["Dta agent"])
+        frist = str(int(time.time()) + 900)
+        with unittest.mock.patch.object(sys, "argv", ["sprechdienst.py", "--projekt-stumm",
+                                                      "notizen", frist]), \
+                unittest.mock.patch("builtins.print") as ausgabe:
+            self.assertEqual(self.s.main(), 0)
+        self.assertIn("notizen stumm bis", ausgabe.call_args.args[0])
+        self.assertIn(f"{frist}\tnotizen", self.datei.read_text(encoding="utf-8"))
+        with unittest.mock.patch.object(sys, "argv", ["sprechdienst.py", "--projekt-stumm",
+                                                      "notizen", "bald"]):
+            self.assertEqual(self.s.main(), 1)
+        with unittest.mock.patch.object(sys, "argv", ["sprechdienst.py", "--projekt-laut",
+                                                      "notizen"]), \
+                unittest.mock.patch("builtins.print"):
+            self.assertEqual(self.s.main(), 0)
+        self.assertNotIn("notizen", self.datei.read_text(encoding="utf-8"))
+        with unittest.mock.patch.object(sys, "argv", ["sprechdienst.py", "--projekte-laut"]), \
+                unittest.mock.patch("builtins.print"):
+            self.assertEqual(self.s.main(), 0)
+        self.assertFalse(self.datei.exists())
 
 
 @unittest.skipUnless(ABHAENGIG, "numpy und soundfile fehlen")

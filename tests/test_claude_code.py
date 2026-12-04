@@ -3997,5 +3997,328 @@ class Mikrofon(unittest.TestCase):
             self.assertIn("nur unter macOS", self.c._mikrofon_pruefen("", None)[0])
 
 
+class ProjektStumm(unittest.TestCase):
+    """Projekte auf Zeit stumm: Datei, Merkmal SPRECHEN_PROJEKT, Prüfung im Stop-Zweig,
+    Unterbefehle und Prompt-Hook. Ein falsches sprechen.sh schreibt das Merkmal und seine
+    Argumente mit, ein falsches ssh ebenso."""
+
+    def setUp(self):
+        import claude_sprechen
+        self.c = claude_sprechen
+        self.tmp = Path(tempfile.mkdtemp(prefix="projekt"))
+        self.bin = self.tmp / "bin"
+        self.bin.mkdir()
+        self.protokoll = self.tmp / "aufruf.txt"
+        (self.tmp / "sprechen.sh").write_text(
+            f'printf "%s|%s\\n" "${{SPRECHEN_PROJEKT-}}" "$*" > "{self.protokoll}"\n'
+            f'cat >> "{self.protokoll}"\n', encoding="utf-8")
+        self.ssh = self.tmp / "ssh.txt"
+        self._ssh('printf "%s\\n" "$*" >> "$SSH_PROTOKOLL"; echo "Satz von dort"')
+        self.datei = self.tmp / ".cache" / "stimmwerk" / "stumm-projekte"
+        patcher = mock.patch.dict(os.environ, {"HOME": str(self.tmp)})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _ssh(self, rumpf: str) -> None:
+        ssh = self.bin / "ssh"
+        ssh.write_text(f"#!/bin/sh\n{rumpf}\n", encoding="utf-8")
+        ssh.chmod(0o755)
+
+    def _env(self, env: dict | None = None) -> dict:
+        return {"STIMMWERK_DIR": str(self.tmp), "PATH": f"{self.bin}:/usr/bin:/bin",
+                "HOME": str(self.tmp), "XDG_RUNTIME_DIR": str(self.tmp / "run"),
+                "SSH_PROTOKOLL": str(self.ssh), **(env or {})}
+
+    def _hook(self, ereignis: str, eingabe: dict | None = None, *argumente: str,
+              env: dict | None = None) -> subprocess.CompletedProcess:
+        return subprocess.run([sys.executable, str(SKRIPT), ereignis, *argumente],
+                              input=json.dumps(eingabe or {}), text=True, capture_output=True,
+                              env=self._env(env), timeout=30)
+
+    def _aufruf(self) -> str:
+        return self.protokoll.read_text(encoding="utf-8") if self.protokoll.exists() else ""
+
+    def _stop(self, ordner: str, text: str = "<!-- sprechen: Hallo. -->",
+              env: dict | None = None) -> str:
+        self.protokoll.unlink(missing_ok=True)
+        lauf = self._hook("stop", {"session_id": "abc", "cwd": f"/x/{ordner}",
+                                   "last_assistant_message": text}, env=env)
+        self.assertEqual(lauf.returncode, 0, lauf.stderr)
+        return self._aufruf()
+
+    def _verlauf(self) -> list[dict]:
+        return self.c.verlauf_lesen()
+
+    def test_schluessel_fuer_ordner_und_ansage(self):
+        for name in ("dta-agent", "Dta agent", "DTA_Agent", "dta.agent", " dta  agent "):
+            self.assertEqual(self.c.projekt_schluessel(name), "dta agent", name)
+        self.assertEqual(self.c.projekt_schluessel("a--b"), self.c.projekt_schluessel("A b"))
+        # Dieselbe Regel im Sprechdienst; ohne numpy fehlt der Import, dann genügt der Vergleich
+        # mit ansage(), aus der fremde Namen stammen
+        self.assertEqual(self.c.projekt_schluessel(ansage({"cwd": "/x/dta-agent"})[4:-1]),
+                         "dta agent")
+
+    def test_schalten_lesen_und_frist(self):
+        jetzt = time.time()
+        self.assertEqual(self.c.projekte_stumm_lesen(), {})
+        self.c.projekt_stumm_schalten("Dta agent", int(jetzt) + 600)
+        self.c.projekt_stumm_schalten("notizen", int(jetzt) + 60)
+        self.assertEqual(self.datei.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(self.c.projekt_stumm_bis("dta-agent"), int(jetzt) + 600)
+        self.assertIsNone(self.c.projekt_stumm_bis("anderes"))
+        self.assertIsNone(self.c.projekt_stumm_bis(""))
+        # Nach der Frist klingt es wieder; das nächste Schreiben räumt die Zeile weg
+        self.assertIsNone(self.c.projekt_stumm_bis("notizen", jetzt + 61))
+        self.c.projekt_stumm_schalten("notizen", None)
+        self.assertNotIn("notizen", self.datei.read_text(encoding="utf-8"))
+        # Eine kaputte Zeile fällt heraus, der Rest gilt
+        with open(self.datei, "a", encoding="utf-8") as f:
+            f.write("morgen\tkaputt\n\tohne Frist\n123\n")
+        self.assertEqual(list(self.c.projekte_stumm_lesen()), ["dta agent"])
+        self.c.projekt_stumm_schalten(None, None)
+        self.assertFalse(self.datei.exists())
+
+    def test_unlesbare_datei_heisst_nichts_stumm(self):
+        self.datei.mkdir(parents=True)
+        self.assertEqual(self.c.projekte_stumm_lesen(), {})
+        with self.assertRaises(OSError):
+            self.c.projekte_stumm_lesen(streng=True)
+        with self.assertRaises(OSError):
+            self.c.projekt_stumm_schalten("notizen", int(time.time()) + 60)
+
+    def test_gleichzeitige_schreiber_verlieren_keine_zeile(self):
+        laeufe = [subprocess.Popen([sys.executable, str(SKRIPT), "projekt-stumm", f"p{i}", "30m"],
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                   env=self._env()) for i in range(8)]
+        self.assertEqual([p.wait(timeout=30) for p in laeufe], [0] * 8)
+        self.assertEqual(sorted(self.c.projekte_stumm_lesen()), [f"p{i}" for i in range(8)])
+
+    def test_stop_schweigt_im_stummen_projekt_und_merkt_die_marke(self):
+        self.c.projekt_stumm_schalten("notizen", int(time.time()) + 600)
+        self.assertEqual(self._stop("notizen"), "")
+        eintrag = self._verlauf()[0]
+        self.assertEqual((eintrag["text"], eintrag["still"], eintrag["projekt"]),
+                         ("Hallo.", "projekt", "notizen"))
+        # Ohne Marke klingt auch kein Ersatzsatz, und nichts kommt in den Verlauf
+        self.assertEqual(self._stop("notizen", "Nur Text."), "")
+        # Eine Marke mit Verdacht auf Zugangsdaten bleibt aus dem Verlauf wie sonst
+        self.assertEqual(self._stop("notizen", "<!-- sprechen: Passwort: Sommer2026! -->"), "")
+        self.assertEqual(len(self._verlauf()), 1)
+        # Ein anderes Projekt klingt und trägt sein Merkmal
+        self.assertEqual(self._stop("andere"), "andere|-v kollege -t 1.1 --lauter 8 --quelle abc "
+                         "--ansage Aus Andere. -\nHallo.")
+
+    def test_rueckfragen_tragen_nie_das_merkmal(self):
+        # Auch nicht, wenn Claude Code einen Wert aus settings.json vererbt
+        self.c.projekt_stumm_schalten("notizen", int(time.time()) + 600)
+        transkript = self.tmp / "t.jsonl"
+        transkript.write_text(json.dumps(START) + "\n", encoding="utf-8")
+        geerbt = {"SPRECHEN_PROJEKT": "notizen"}
+        with mock.patch.dict(os.environ, {"XDG_RUNTIME_DIR": str(self.tmp / "run")}):
+            for sitzung in ("abc", "xyz"):
+                self.c.modus_schreiben(sitzung, "an")
+        lauf = self._hook("frage", {"session_id": "abc", "cwd": "/x/notizen",
+                                    "tool_name": "AskUserQuestion", "tool_input": FARBE},
+                          env=geerbt)
+        self.assertEqual(lauf.returncode, 0)
+        self.assertTrue(self._aufruf().startswith("|"), self._aufruf())
+        self.assertIn("Welche Farbe?", self._aufruf())
+        self.protokoll.unlink()
+        lauf = self._hook("abbruch", {"session_id": "abc", "cwd": "/x/notizen",
+                                      "error": "server_error", "last_assistant_message": "x"},
+                          env=geerbt)
+        self.assertEqual(lauf.returncode, 0)
+        self.assertTrue(self._aufruf().startswith("|"), self._aufruf())
+        self.protokoll.unlink()
+        # Eigene Sitzung: Nach der Rückfrage oben schwiege der Hinweis in abc (angesagt/)
+        lauf = self._hook("notification", {"session_id": "xyz", "cwd": "/x/notizen",
+                                           "notification_type": "permission_prompt",
+                                           "message": "Claude needs your permission",
+                                           "transcript_path": str(transkript)}, env=geerbt)
+        self.assertEqual(lauf.returncode, 0)
+        self.assertEqual(self._aufruf(), "|-v kollege -t 1.1 --lauter 8 --quelle xyz --ansage "
+                         "Aus Notizen. --vorrang -\nClaude wartet auf deine Freigabe.")
+
+    def test_fernbetrieb_schickt_das_merkmal_als_env(self):
+        # Weg über abspielen und ssh; hier prüft nichts, die Datei liegt auf dem Rechner dort
+        self.c.projekt_stumm_schalten("notizen", int(time.time()) + 600)
+        self._ssh('printf "%s\\n" "$*" >> "$SSH_PROTOKOLL"; cat >/dev/null; printf PCM')
+        ton = self.tmp / "ton.raw"
+        env = {"SPRECHEN_ENTFERNT": "mac", "SPRECHEN_PLAYER": f"/bin/sh -c 'cat > {ton}'"}
+        self._stop("notizen", env=env)
+        frist = time.monotonic() + 10
+        while time.monotonic() < frist and not (ton.exists() and ton.stat().st_size):
+            time.sleep(0.05)
+        aufruf = self.ssh.read_text(encoding="utf-8")
+        self.assertIn("env SPRECHEN_PROJEKT=notizen ", aufruf)
+        self.assertTrue(aufruf.rstrip().endswith("--liefern -"), aufruf)
+        # Ohne Merkmal kein env: Stopp und Status bleiben, wie sie waren
+        befehl = self.c.entfernter_befehl("mac", ["--stopp"])
+        self.assertNotIn("env", befehl[-1])
+
+    def test_stumm_rc_vermerkt_den_verlauf(self):
+        kennung = self.c.verlauf_merken({"session_id": "abc"}, "Hallo.", "kollege", "notizen")
+        with mock.patch.object(self.c, "aufrufen", return_value=self.c.STUMM_PROJEKT_RC), \
+                mock.patch.object(self.c, "geraete", return_value=[]), \
+                mock.patch.object(self.c, "stumm_seit", return_value=None), \
+                mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("SPRECHEN_ENTFERNT", None)
+            self.assertEqual(self.c.vertonen("Hallo.", "kollege", "abc", kennung=kennung), 0)
+        self.assertEqual(self._verlauf()[0]["still"], "projekt")
+        kennung = self.c.verlauf_merken({"session_id": "abc"}, "Zwei.", "kollege", "notizen")
+        with mock.patch.object(self.c, "aufrufen", return_value=self.c.STUMM_PROJEKT_RC), \
+                mock.patch.object(self.c, "geraete", return_value=["hier"]), \
+                mock.patch.object(self.c, "geraet_waehlen", return_value="hier"), \
+                mock.patch.object(self.c, "zustand_ordner", return_value=self.tmp), \
+                mock.patch.object(self.c, "stumm_seit", return_value=None), \
+                mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("SPRECHEN_ENTFERNT", None)
+            self.assertEqual(self.c.abspielen({"args": ["-v", "kollege"], "text": "Zwei.",
+                                               "quelle": "abc", "kennung": kennung}), 0)
+        self.assertEqual(self._verlauf()[0]["still"], "projekt")
+
+    def test_stumm_rc_ueber_liefern_vermerkt_den_verlauf(self):
+        # Auch wenn der Player an der leeren Eingabe scheitert
+        self._ssh('cat >/dev/null; echo "Projekt notizen ist stumm" >&2; exit 76')
+        for player in ("cat >/dev/null", "cat >/dev/null; exit 1"):
+            kennung = self.c.verlauf_merken({"session_id": "abc"}, "Hallo.", "kollege",
+                                            "notizen")
+            env = {"SPRECHEN_ENTFERNT": "mac", "SPRECHEN_PLAYER": f"/bin/sh -c '{player}'",
+                   "PATH": f"{self.bin}:/usr/bin:/bin"}
+            with mock.patch.dict(os.environ, env), \
+                    mock.patch.object(self.c, "zustand_ordner", return_value=self.tmp):
+                self.assertEqual(self.c.abspielen({"args": ["-v", "kollege"], "text": "Hallo.",
+                                                   "quelle": "abc", "kennung": kennung}), 0)
+            self.assertEqual(self._verlauf()[0]["still"], "projekt", player)
+
+    def test_prompt_schaltet_das_projekt_der_sitzung(self):
+        lauf = self._hook("prompt", {"session_id": "abc", "cwd": "/x/notizen",
+                                     "prompt": "/sprechen stumm projekt 30m"})
+        antwort = json.loads(lauf.stdout)
+        self.assertEqual(antwort["decision"], "block")
+        self.assertIn("notizen stumm bis", antwort["reason"])
+        bis = self.c.projekt_stumm_bis("notizen")
+        self.assertAlmostEqual(bis, time.time() + 1800, delta=60)
+        self.assertFalse(self.tmp.joinpath(".cache", "stimmwerk", "stumm").exists())
+        # Ohne Dauer eine Stunde, eine unverständliche Dauer mit Hinweis
+        self._hook("prompt", {"session_id": "abc", "cwd": "/x/notizen",
+                              "prompt": "/sprechen stumm projekt"})
+        self.assertAlmostEqual(self.c.projekt_stumm_bis("notizen"), time.time() + 3600, delta=60)
+        lauf = self._hook("prompt", {"session_id": "abc", "cwd": "/x/notizen",
+                                     "prompt": "/sprechen stumm projekt bitte"})
+        self.assertIn("„bitte“ habe ich nicht verstanden", json.loads(lauf.stdout)["reason"])
+        lauf = self._hook("prompt", {"session_id": "abc", "cwd": "/x/notizen",
+                                     "prompt": "/sprechen laut projekt"})
+        self.assertIn("notizen wieder laut", json.loads(lauf.stdout)["reason"])
+        self.assertIsNone(self.c.projekt_stumm_bis("notizen"))
+
+    def test_prompt_im_fernbetrieb_schaltet_dort(self):
+        lauf = self._hook("prompt", {"session_id": "abc", "cwd": "/x/notizen",
+                                     "prompt": "/sprechen stumm projekt 30m"},
+                          env={"SPRECHEN_ENTFERNT": "mac"})
+        self.assertEqual(json.loads(lauf.stdout)["reason"], "Satz von dort")
+        aufruf = self.ssh.read_text(encoding="utf-8")
+        self.assertIn("--projekt-stumm notizen ", aufruf)
+        self.assertFalse(self.datei.exists())
+
+    def test_projekte_liste(self):
+        jetzt = time.time()
+        for name in ("alt", "notizen", "dta-agent", "Dta agent"):
+            self.c.verlauf_merken({"session_id": "abc"}, "x", "kollege", name)
+        alt = self._verlauf()[-1]
+        pfad = self.tmp / ".cache" / "stimmwerk" / "verlauf" / f"{alt['kennung']}.json"
+        eintrag = json.loads(pfad.read_text(encoding="utf-8"))
+        eintrag["zeit"] = jetzt - self.c.PROJEKTE_ZEITRAUM - 10
+        pfad.write_text(json.dumps(eintrag), encoding="utf-8")
+        self.c.projekt_stumm_schalten("fern", int(jetzt) + 600)
+        liste = self.c.projekte_liste()
+        # Namen wie in der Ansage, gleich ob Ordnername oder Name eines anderen Geräts
+        self.assertEqual([(p["name"], p["stumm_bis"]) for p in liste["projekte"]],
+                         [("Dta agent", None), ("Notizen", None), ("Fern", int(jetzt) + 600)])
+        zuletzt = [p["zuletzt"] for p in liste["projekte"]]
+        self.assertIsNone(zuletzt[2])
+        self.assertTrue(all(abs(z - jetzt) < 60 for z in zuletzt[:2]), zuletzt)
+        self.assertEqual(liste["weitere"], 0)
+        with mock.patch.object(self.c, "PROJEKTE_MAX", 1):
+            self.assertEqual(self.c.projekte_liste()["weitere"], 1)
+            # Ein stummes Projekt jenseits der Grenze steht trotzdem da und zählt nicht mit
+            self.c.projekt_stumm_schalten("notizen", int(jetzt) + 600)
+            liste = self.c.projekte_liste()
+            self.assertIn("Notizen", [p["name"] for p in liste["projekte"]])
+            self.assertEqual(liste["weitere"], 0)
+
+    def test_alle_laut_raeumt_eine_unlesbare_datei_weg(self):
+        self.datei.parent.mkdir(parents=True)
+        self.datei.write_text("123\tnotizen\n", encoding="utf-8")
+        self.datei.chmod(0)
+        try:
+            if os.access(self.datei, os.R_OK):
+                self.skipTest("root liest jede Datei")
+            with self.assertRaises(OSError):
+                self.c.projekt_stumm_schalten("x", int(time.time()) + 60)
+            self.c.projekt_stumm_schalten(None, None)
+            self.assertFalse(self.datei.exists())
+        finally:
+            if self.datei.exists():
+                self.datei.chmod(0o600)
+
+    def test_fehler_von_dort_mit_grund(self):
+        fern = {"SPRECHEN_ENTFERNT": "mac"}
+        self._ssh("echo '{\"ok\": false, \"fehler\": \"Verlauf nicht lesbar: kaputt\"}'; exit 1")
+        lauf = self._hook("projekte", None, "--json", env=fern)
+        self.assertEqual(json.loads(lauf.stdout)["fehler"], "Verlauf nicht lesbar: kaputt")
+        self._ssh("echo '17:31:02 Projekte nicht schreibbar: voll' >&2; exit 1")
+        lauf = self._hook("projekt-laut", None, "notizen", env=fern)
+        self.assertIn("Gesprächsmodus: Projekte nicht schreibbar: voll.", lauf.stderr)
+
+    def test_unterbefehle(self):
+        lauf = self._hook("projekt-stumm", None, "Dta agent", "30m")
+        self.assertEqual(lauf.returncode, 0, lauf.stderr)
+        self.assertIn("Dta agent stumm bis", lauf.stdout)
+        self.assertIsNotNone(self.c.projekt_stumm_bis("dta-agent"))
+        for argumente in (["notizen"], ["notizen", "bitte"], []):
+            self.assertEqual(self._hook("projekt-stumm", None, *argumente).returncode, 2,
+                             argumente)
+        lauf = self._hook("projekte", None, "--json")
+        self.assertEqual(json.loads(lauf.stdout)["projekte"][0]["name"], "Dta agent")
+        self.assertEqual(self._hook("projekt-laut", None, "dta-agent").returncode, 0)
+        self.assertIsNone(self.c.projekt_stumm_bis("Dta agent"))
+        self.assertEqual(self._hook("projekt-laut", None, "--alle").returncode, 0)
+        self.assertEqual(self._hook("projekt-laut").returncode, 2)
+
+    def test_unterbefehle_im_fernbetrieb(self):
+        fern = {"SPRECHEN_ENTFERNT": "mac"}
+        self._ssh('printf "%s\\n" "$*" >> "$SSH_PROTOKOLL"; '
+                  'echo \'{"ok": true, "projekte": [], "weitere": 0}\'')
+        lauf = self._hook("projekte", None, "--json", env=fern)
+        self.assertEqual(json.loads(lauf.stdout), {"ok": True, "projekte": [], "weitere": 0})
+        self.assertTrue(self.ssh.read_text(encoding="utf-8").rstrip().endswith("--projekte"))
+        # Nicht erreicht, ein älterer Stand dort und leere Ausgabe sind Fehler
+        for rumpf, meldung in (("exit 255", "nicht erreicht"),
+                               ("echo 'error: unrecognized arguments: --projekte' >&2; exit 2",
+                                "noch nicht"),
+                               ("exit 0", "ohne Ausgabe")):
+            self._ssh(rumpf)
+            lauf = self._hook("projekt-stumm", None, "notizen", "30m", env=fern)
+            self.assertEqual(lauf.returncode, 1, rumpf)
+            self.assertIn(meldung, lauf.stderr, rumpf)
+            lauf = self._hook("projekte", None, "--json", env=fern)
+            self.assertEqual((lauf.returncode, json.loads(lauf.stdout)["ok"]), (1, False), rumpf)
+
+    def test_pruefen_nennt_stumme_projekte(self):
+        self.c.projekt_stumm_schalten("notizen", int(time.time()) + 600)
+        lauf = self._hook("pruefen", None, "--json")
+        texte = [z["text"] for z in json.loads(lauf.stdout)["zeilen"]]
+        self.assertTrue(any(t.startswith("Projekt notizen bis") for t in texte), texte)
+        self.datei.unlink()
+        self.datei.mkdir()
+        lauf = self._hook("pruefen", None, "--json")
+        texte = [z["text"] for z in json.loads(lauf.stdout)["zeilen"] if z["stufe"] == "fehler"]
+        self.assertTrue(any("stumm-projekte nicht lesbar" in t for t in texte), texte)
+
+
 if __name__ == "__main__":
     unittest.main()

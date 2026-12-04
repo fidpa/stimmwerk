@@ -35,6 +35,9 @@ enum Kennung {
     /// („30m“), wie /sprechen stumm 30m sie versteht (STUMM_MINUTEN, STUMM_DAUER_GRENZEN)
     static let stummMinuten = [5, 15, 30, 60, 120, 360]
     static let stummEinheit = "m"
+    /// Vermerk im Verlauf, wenn eine Antwort still blieb, weil ihr Projekt stumm ist
+    /// (STILL_PROJEKT im Hook-Skript)
+    static let stillProjekt = "projekt"
 
     /// SF Symbols der Menüeinträge, alle ab macOS 13 vorhanden (Mindest-macOS ist 15)
     static let symbolStatus = "waveform"
@@ -43,6 +46,7 @@ enum Kennung {
     static let symbolLaut = "speaker.wave.3.fill"
     static let symbolStumm = "speaker.slash"
     static let symbolStummFuer = "timer"
+    static let symbolProjekte = "folder.badge.minus"
     static let symbolMikrofon = "mic.slash"
     static let symbolStopp = "stop"
     static let symbolNochmal = "arrow.counterclockwise"
@@ -95,4 +99,10 @@ enum Kennung {
 
     /// UserDefaults: Einrichtung einmal angeboten
     static let einrichtungGezeigt = "einrichtungGezeigt"
+    /// UserDefaults: Dauer in Minuten, für die ein Klick im Menü „Projekte“ stumm schaltet; ohne
+    /// Wahl projektDauerStandard (wie PROJEKT_STUMM_STANDARD im Hook-Skript)
+    static let projektDauer = "projektDauer"
+    static let projektDauerStandard = 60
+    /// Rechter Rand der Spalte im Menü „Projekte“ (bis wann stumm, wann zuletzt gesprochen)
+    static let projektSpalte: CGFloat = 230
 }

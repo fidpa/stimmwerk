@@ -12,6 +12,10 @@ enum Texte {
     static let dienstLaedt = "Dienst lädt das Modell"
     static let dienstBereit = "Dienst bereit"
     static let dienstSpricht = "Dienst spricht"
+    /// Statuszeile mit dem Projekt der Antwort, die gerade klingt: „Dienst spricht: Notizen“
+    static func dienstSprichtProjekt(_ projekt: String) -> String {
+        "\(dienstSpricht): \(projekt)"
+    }
     /// Statuszeile in der Pause bei belegtem Mikrofon: „Angehalten, Mikrofon belegt von zoom.us“
     static func dienstAngehalten(_ programme: [String]) -> String {
         programme.isEmpty ? "Angehalten, Mikrofon belegt"
@@ -39,6 +43,35 @@ enum Texte {
         if minuten % 60 != 0 { return "\(minuten) Minuten" }
         return minuten == 60 ? "1 Stunde" : "\(minuten / 60) Stunden"
     }
+    /// Projekte auf Zeit stumm: „Projekte“, mit stummen „Projekte (1 stumm)“
+    static let projekte = "Projekte"
+    static func projekteTitel(stumm: Int) -> String {
+        stumm == 0 ? projekte : "\(projekte) (\(stumm) stumm)"
+    }
+    /// Kopf des Menüs „Projekte“: was ein Klick tut, und die Wahl der Dauer
+    static let projekteHinweis = "Klick schaltet stumm für"
+    static func projekteDauer(_ minuten: Int) -> String { "Dauer: \(stummDauer(minuten))" }
+    /// Rechte Spalte je Projekt: „bis 15:40“ (stumm), „spricht“, „vor 4 Min.“ (laut)
+    static func projektBis(_ bis: Date) -> String {
+        String(stummBis(bis).dropFirst(stumm.count + 1))
+    }
+    static let projektSpricht = "spricht"
+    static func projektZuletzt(vor sekunden: TimeInterval) -> String {
+        if sekunden < 60 { return "gerade eben" }
+        if sekunden < 3600 { return "vor \(Int(sekunden / 60)) Min." }
+        return "vor \(Int(sekunden / 3600)) Std."
+    }
+    /// Tooltip je Projekt: was ein Klick darauf tut
+    static func projektTippStumm(_ minuten: Int) -> String {
+        "Klick schaltet für \(stummDauer(minuten)) stumm; Rückfragen kommen durch"
+    }
+    static let projektTippLaut = "Klick schaltet wieder laut"
+    static let alleWiederLaut = "Alle wieder laut"
+    static let projekteLeer = "Noch keine Antworten in den letzten 24 Stunden"
+    static let projekteNichtLesbar = "Projekte nicht lesbar"
+    static func projekteWeitere(_ n: Int) -> String { "und \(n) weitere" }
+    static let projekteKernZuAlt = "Die eingetragene Installation kennt stumme Projekte noch "
+        + "nicht. Aktualisiere sie oder stelle im Gesprächsmodus auf die App um."
     static let stopp = "Stopp"
     static let nochmal = "Nochmal"
     static let verlauf = "Verlauf"
@@ -47,14 +80,16 @@ enum Texte {
     static let verlaufNichtLesbar = "Verlauf nicht lesbar"
     static let verlaufOhneAntwort = "Die eingetragene Installation kennt noch keinen Verlauf. "
         + "Aktualisiere sie oder stelle im Gesprächsmodus auf die App um."
-    /// Eintrag im Menü Verlauf: Zeit, Projekt und Anfang des Textes; still heißt, die Antwort
-    /// klang nicht (stumm, kein Gerät in Benutzung). Als einfacher Text für VoiceOver, das Menü
-    /// zeigt dieselben Teile formatiert (Menue.verlaufTitel)
+    /// Eintrag im Menü Verlauf: Zeit, Projekt und Anfang des Textes; vermerk sagt, warum die
+    /// Antwort nicht klang (nichtGespielt: stumm, kein Gerät in Benutzung; projektStumm), leer,
+    /// wenn sie klang. Als einfacher Text für VoiceOver, das Menü zeigt dieselben Teile
+    /// formatiert (Menue.verlaufTitel)
     static let verlaufAbstand = "   "
     static let nichtGespielt = "(nicht gespielt)"
+    static let projektStumm = "(Projekt stumm)"
     static func verlaufEintrag(wann: String, projekt: String, anfang: String,
-                               still: Bool) -> String {
-        [wann, projekt, still ? "\(nichtGespielt) \(anfang)" : anfang]
+                               vermerk: String) -> String {
+        [wann, projekt, vermerk.isEmpty ? anfang : "\(vermerk) \(anfang)"]
             .filter { !$0.isEmpty }.joined(separator: verlaufAbstand)
     }
     static func verlaufWeitere(_ n: Int) -> String {
