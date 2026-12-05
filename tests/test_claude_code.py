@@ -4314,16 +4314,19 @@ class Daempfen(unittest.TestCase):
             self.assertIn("nur unter macOS", self.c._daempfen_pruefen())
         modul = self.c.daempfen_modul()
         echt = modul.Kurzbefehle
-        for wache, soundsource, da, erwartet in (
-                (False, False, False, "keine Wache läuft"),
-                (True, False, False, "mit 50 %; die Mac-App dämpft"),
-                (True, True, False, "die Kurzbefehle dafür fehlen"),
-                (True, True, True, "die Mac-App dämpft über SoundSource")):
+        for wache, soundsource, da, an, erwartet in (
+                (False, False, False, True, "keine Wache läuft"),
+                (True, False, False, True, "mit 50 %; die Mac-App dämpft"),
+                (True, True, False, True, "die Kurzbefehle dafür fehlen"),
+                (True, True, True, True, "die Mac-App dämpft über SoundSource"),
+                (True, True, True, False, "Der Weg über die Kurzbefehle von SoundSource ruht"),
+                (True, False, False, False, "mit 50 %; die Mac-App dämpft")):
             attrappe = Shortcuts(modul, da=da)
             with mock.patch.object(self.c.sys, "platform", "darwin"), \
                     mock.patch.object(self.c, "daempfen_modul", return_value=modul), \
                     mock.patch.object(modul, "sperre_pruefen", return_value=(wache, "")), \
                     mock.patch.object(modul, "soundsource_laeuft", return_value=soundsource), \
+                    mock.patch.object(modul, "SOUNDSOURCE_DAEMPFT", an), \
                     mock.patch.object(modul, "Kurzbefehle", lambda a=attrappe: echt(a)):
                 self.assertIn(erwartet, self.c._daempfen_pruefen())
 
@@ -4351,6 +4354,15 @@ class Daempfen(unittest.TestCase):
 
     def test_kurzbefehle(self):
         modul = self.c.daempfen_modul()
+        # Solange das Dämpfen über SoundSource ruht, richtet der Befehl nichts ein
+        with mock.patch.object(self.c.sys, "platform", "darwin"), \
+                mock.patch.object(self.c, "daempfen_modul", return_value=modul), \
+                mock.patch.object(modul, "SOUNDSOURCE_DAEMPFT", False), \
+                mock.patch.object(modul, "einrichten", side_effect=AssertionError):
+            rc, aus = self._aufruf(self.c.daempfen_befehl, "kurzbefehle", "--json")
+        self.assertEqual(rc, 1)
+        self.assertIn("ruht in dieser Fassung", json.loads(aus)["meldung"])
+        modul.SOUNDSOURCE_DAEMPFT = True
         with mock.patch.object(self.c.sys, "platform", "darwin"), \
                 mock.patch.object(self.c, "daempfen_modul", return_value=modul), \
                 mock.patch.object(modul, "soundsource_laeuft", return_value=False):

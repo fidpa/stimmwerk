@@ -6,6 +6,32 @@ dokumentiert.
 Das Format orientiert sich an [Keep a Changelog](https://keepachangelog.com/de/1.1.0/),
 und dieses Projekt folgt [Semantic Versioning](https://semver.org/lang/de/).
 
+## [0.40.1] - 2026-12-06: Dämpfen mit SoundSource ruht wieder
+
+### Geändert
+
+- **Mit SoundSource ruht das Dämpfen wieder**, wie vor v0.40.0, und der Eintrag im Menü heißt
+  wieder „Andere Töne dämpfen: ruht, SoundSource läuft“. Der Weg über die Regler in SoundSource
+  braucht für jede Antwort mehrere Aufrufe von Kurzbefehlen. Unter macOS 27.2 legt jeder Aufruf
+  eine Live-Aktivität an, deren Speicher der Systemprozess `WidgetRenderer_Activities` nie
+  freigibt, auch bei Kurzbefehlen ohne SoundSource und beim Aufruf über „Shortcuts Events“. Der
+  Code bleibt; er geht wieder an, wenn eine neue Fassung von macOS das behebt oder abschalten
+  lässt und eine Messung das zeigt. Ohne SoundSource dämpft die App weiter mit dem Tap,
+  unverändert.
+- **Was v0.40.0 in SoundSource gedämpft und gesichert hat, stellt die Wache noch zurück**, sobald
+  das Programm wieder spielt, jetzt höchstens einmal je Minute statt alle 5 s. `daempfen aus`
+  tut es, wenn keine Wache läuft; `pruefen` nennt solche Programme samt Wert davor.
+- **`daempfen kurzbefehle` richtet nichts mehr ein** und sagt, warum. Der Menüeintrag
+  „Kurzbefehle für SoundSource einrichten“ erscheint nicht mehr.
+
+### Gemessen
+
+- **Auf einem Mac mini M4 Pro mit macOS 27.2:** je Aufruf von `shortcuts run` 1 bis 2 MB mehr
+  in `WidgetRenderer_Activities`, ohne Aufrufe kein Zuwachs und 0 % CPU. Nach einem Tag mit
+  vielen tausend Aufrufen hielt der Prozess 10,7 GB und zwei Kerne im Leerlauf, Fensterwechsel
+  stockten. Beenden des Prozesses (macOS startet ihn neu) behob das. `shortcuts list` kostet
+  nichts.
+
 ## [0.40.0] - 2026-12-06: Andere Töne leiser, solange Stimmwerk spricht
 
 ### Hinzugefügt
@@ -1341,6 +1367,7 @@ es die Referenz bei jedem Satz neu kodiert.
 - **Test der Hörfassung** mit einem selbst erzeugten Test-PDF und erwarteter Ausgabe von
   `hoerfassung.py` und `pruefen.py`, als eigener Job in der CI
 
+[0.40.1]: https://github.com/fidpa/stimmwerk/releases/tag/v0.40.1
 [0.40.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.40.0
 [0.39.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.39.0
 [0.38.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.38.0

@@ -43,6 +43,14 @@ class Uhr:
         return self.t
 
 
+def weg_an(test: unittest.TestCase) -> None:
+    """Dämpfen über SoundSource für diesen Test einschalten. Es ruht, solange
+    SOUNDSOURCE_DAEMPFT aus ist; die Tests halten den Weg lauffähig, bis er wieder angehen kann."""
+    schalter = mock.patch.object(daempfen, "SOUNDSOURCE_DAEMPFT", True)
+    schalter.start()
+    test.addCleanup(schalter.stop)
+
+
 class WegProtokoll:
     """Weg über SoundSource für die Tests der Wache: schreibt die Wünsche mit."""
 
@@ -128,6 +136,7 @@ class SoundSourceAttrappe:
 
 class Wache(unittest.TestCase):
     def setUp(self):
+        weg_an(self)
         self.tmp = Path(tempfile.mkdtemp(prefix="daempfen"))
         self.addCleanup(shutil.rmtree, self.tmp)
         (self.tmp / daempfen.SCHALTER).touch()
@@ -311,6 +320,58 @@ class Wache(unittest.TestCase):
         self.runden(3)
         self.wache.zurueck()
         self.assertEqual(self.meldungen()[-1], {"daempfen": False})
+
+
+class Ruhend(unittest.TestCase):
+    """SOUNDSOURCE_DAEMPFT aus: Mit SoundSource dämpft nichts, keine Zeile zu den Kurzbefehlen,
+    eine liegende Sicherung wird selten zurückgestellt. Jeder `shortcuts run` belegt unter macOS
+    27.2 Speicher in WidgetRenderer_Activities, den macOS nicht freigibt (06.12.2026)."""
+
+    def setUp(self):
+        schalter = mock.patch.object(daempfen, "SOUNDSOURCE_DAEMPFT", False)
+        schalter.start()
+        self.addCleanup(schalter.stop)
+        self.ordner = Path(tempfile.mkdtemp(prefix="daempfen"))
+        self.addCleanup(shutil.rmtree, self.ordner)
+        self.attrappe = SoundSourceAttrappe({"Safari": 25, "Music": 50})
+        self.uhr = Uhr()
+        self.weg = daempfen.SoundSourceWeg(self.ordner, self.attrappe,
+                                           namen_quelle=lambda pids: set(), uhr=self.uhr,
+                                           soundsource_quelle=lambda: True)
+
+    def test_wache_wuenscht_nie_daempfen(self):
+        weg = WegProtokoll()
+        halter = (True, "700 1999990")
+        wache = daempfen.Wache(self.ordner, self.ordner / "player.lock", self.ordner / "z",
+                               lambda _: None, probe=lambda: halter,
+                               zustand_quelle=lambda: {}, kinder_quelle=lambda pid: [],
+                               uhr=self.uhr, wanduhr=lambda: 2_000_000.0, eltern=400,
+                               soundsource_quelle=lambda: True, weg=weg)
+        for _ in range(20):
+            wache.runde()
+            self.uhr.t += daempfen.RUNDE
+        self.assertNotIn("daempfen", {w[0] for w in weg.wuensche})
+
+    def test_keine_zeile_zu_den_kurzbefehlen_und_kein_daempfen(self):
+        self.weg.wollen("daempfen", (812,), 0.25, True)
+        self.weg.schritt()
+        self.assertEqual(self.weg.abholen(), [])
+        self.assertEqual(self.attrappe.laeufe(), [])
+
+    def test_sicherung_wird_selten_zurueckgestellt(self):
+        daempfen.sicherung_schreiben(self.ordner, {"gedaempft": {
+            "Safari": {"normal": 100, "ziel": 25}, "Edge": {"normal": 100, "ziel": 25}}})
+        self.weg.wollen("zurueck", (), 1.0, True)
+        self.weg.schritt()
+        self.assertEqual(self.attrappe.quellen["Safari"], 100)
+        laeufe = len(self.attrappe.laeufe())
+        # Edge spielt nicht: nachgeholt wird erst nach NACHHOLEN_RUHEND
+        self.uhr.t += daempfen.NACHHOLEN
+        self.weg.schritt()
+        self.assertEqual(len(self.attrappe.laeufe()), laeufe)
+        self.uhr.t += daempfen.NACHHOLEN_RUHEND
+        self.weg.schritt()
+        self.assertGreater(len(self.attrappe.laeufe()), laeufe)
 
 
 class Kurzbefehle(unittest.TestCase):
@@ -550,6 +611,7 @@ class Weg(unittest.TestCase):
     """SoundSourceWeg Schritt für Schritt, mit Attrappe und falscher Uhr, ohne Faden."""
 
     def setUp(self):
+        weg_an(self)
         self.ordner = Path(tempfile.mkdtemp(prefix="daempfen"))
         self.addCleanup(shutil.rmtree, self.ordner)
         self.attrappe = SoundSourceAttrappe({"Safari": 100, "Music": 50, "python3.12": 100})
@@ -751,6 +813,7 @@ class Endpfade(unittest.TestCase):
     """Warten auf die Sperre der Wache und Zurückstellen am Ende, ohne Bindung an macOS."""
 
     def setUp(self):
+        weg_an(self)
         self.ordner = Path(tempfile.mkdtemp(prefix="daempfen"))
         self.addCleanup(shutil.rmtree, self.ordner)
 
@@ -943,8 +1006,11 @@ class EchteSperre(unittest.TestCase):
                                    ausfuehrer=SoundSourceAttrappe(da=False))
         self.assertEqual(rc, 0)
         self.assertLess(time.monotonic() - beginn, 2)
-        self.assertEqual(zeilen, [{"wache": "bereit", "version": daempfen.VERSION},
-                                  {"kurzbefehle": False}])
+        # Solange das Dämpfen über SoundSource ruht, meldet die Wache die Kurzbefehle nicht
+        erwartet = [{"wache": "bereit", "version": daempfen.VERSION}]
+        if daempfen.SOUNDSOURCE_DAEMPFT:
+            erwartet.append({"kurzbefehle": False})
+        self.assertEqual(zeilen, erwartet)
         import signal
         self.assertIs(signal.getsignal(signal.SIGINT), signal.default_int_handler)
 

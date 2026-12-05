@@ -769,10 +769,11 @@ oder mit `claude_sprechen.py daempfen an`; der Regler „Andere Töne“ oder `d
 `daempfung 100` sagt, wie laut andere Programme bleiben, solange Stimmwerk spricht (Vorgabe 50,
 rund 12 dB leiser). Beides gilt nur für das Gerät, auf dem die Dateien liegen, und dort für alles,
 was unter der Sperre des Players klingt: eigene Antworten, Antworten anderer Rechner und Nochmal.
-Wie die App dämpft, steht in [app/README.md](../../app/README.md). Läuft SoundSource, stellt die
-Wache dessen Regler über zwei Kurzbefehle leiser und danach zurück; `daempfen kurzbefehle`
-richtet sie ein, und `daempfen aus` stellt zurück, was noch gedämpft ist, wenn keine Wache läuft.
-Ohne laufende App, unter Linux und unter Windows dämpft nichts.
+Wie die App dämpft, steht in [app/README.md](../../app/README.md). Solange SoundSource läuft,
+ruht das Dämpfen; der Weg über dessen Regler ruht auch, Grund ebenda. Hat eine frühere Fassung
+dort Programme gedämpft, stellt `daempfen aus` sie zurück, wenn keine Wache läuft, sonst die
+Wache. `daempfen kurzbefehle` richtet in dieser Fassung nichts ein und sagt warum. Ohne laufende
+App, unter Linux und unter Windows dämpft nichts.
 
 ## Pause bei belegtem Mikrofon
 
@@ -939,7 +940,7 @@ unter `env`, darüber die vor dem Befehl des Stop-Hooks. Je Zeile meldet er:
 | `Stumm` | als Hinweis jedes stumme Gerät, seit wann und bis wann, und eine abgelaufene Frist, deren Datei noch liegt; als Hinweis jedes stumme Projekt mit Frist (nur auf dem Gerät, das rechnet), als Fehler eine unlesbare `stumm-projekte`; als Fehler ein `SPRECHEN_STUMM_DAUER` in der Datei, das keine Dauer ist, als Hinweis eines in `settings.json`, wo es nicht gilt |
 | `Lautstärke` | als Hinweis eine Lautstärke dieses Geräts unter 100 %, bei 0 % mit „also still“ |
 | `Mikrofon` | nur mit `mikrofon an`: ob der Dienst hier gerade angehalten hat und von wem, sonst was `mikrofon.py` meldet; als Hinweis, wo die Pause nicht wirkt (kein eigener Dienst, kein macOS ab 14.2) oder ein laufender Dienst sie noch nicht kennt; als Fehler ein Kern ohne `mikrofon.py` |
-| `Dämpfen` | nur mit `daempfen an`, als Hinweis: wie laut andere Töne beim Sprechen bleiben und ob die Mac-App gerade dämpft, mit SoundSource über dessen Kurzbefehle; ohne laufende Wache, dass es nur mit der App wirkt; bei laufendem SoundSource ohne die Kurzbefehle, dass es ruht und `daempfen kurzbefehle` sie einrichtet; außerhalb von macOS, dass es dort nicht geht |
+| `Dämpfen` | nur mit `daempfen an`, als Hinweis: wie laut andere Töne beim Sprechen bleiben und ob die Mac-App gerade dämpft; ohne laufende Wache, dass es nur mit der App wirkt; bei laufendem SoundSource, dass es ruht und warum; außerhalb von macOS, dass es dort nicht geht |
 | `SoundSource` | auch ohne `daempfen an`, als Hinweis: Programme, die in SoundSource gedämpft gesichert sind, mit dem Wert davor, und wer sie zurückstellt; nach 30 Minuten ohne Erfolg, dass die Regler von Hand zu prüfen sind |
 
 Verglichen wird je Variable zwischen den Hooks, die sie nutzen: `SPRECHEN_ENTFERNT` und

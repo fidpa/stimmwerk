@@ -48,7 +48,7 @@ Usage (als Hook, Eingabe ist das Hook-JSON auf stdin; Einrichtung: README.md dan
         hier nicht geht
     python3 integrationen/claude-code/claude_sprechen.py daempfen [an|aus|wache|kurzbefehle]
         [--json]   andere Töne leiser, solange hier Stimmwerk klingt, nur macOS und nur mit der
-        Mac-App; kurzbefehle richtet die Kurzbefehle für SoundSource ein
+        Mac-App; kurzbefehle richtet die Kurzbefehle für SoundSource ein, wenn der Weg nicht ruht
     python3 integrationen/claude-code/claude_sprechen.py daempfung [PROZENT] [--json]
         wie laut andere Töne dabei bleiben, 0 bis 100 (Vorgabe 50)
     python3 integrationen/claude-code/claude_sprechen.py datei TEXT   Datei ohne .venv, Ton über ssh
@@ -137,9 +137,9 @@ steht in README.md daneben; hier nur das Nötigste zum Lesen des Codes:
   daempfung (Regler der App) die Stärke daneben. Die App startet daempfen wache
   (werkzeuge/daempfen.py), die player.lock beobachtet, ohne die Sperre zu nehmen. Solange hier
   etwas klingt, nimmt die App mit einem Process-Tap von Core Audio allen anderen Programmen den
-  Ton ab; läuft SoundSource, stellt die Wache stattdessen dessen Regler über zwei Kurzbefehle
-  leiser (daempfen kurzbefehle richtet sie ein) und sichert die Werte in daempfen.soundsource.
-  Ohne App, unter Linux und unter Windows dämpft nichts.
+  Ton ab. Solange SoundSource läuft, ruht das Dämpfen (SOUNDSOURCE_DAEMPFT in daempfen.py); was
+  eine frühere Fassung dort gedämpft und in daempfen.soundsource gesichert hat, stellt die Wache
+  oder daempfen aus zurück. Ohne App, unter Linux und unter Windows dämpft nichts.
 - Unter Windows (WINDOWS) ohne SPERRE_PY: Gespielt wird immer im Hintergrundprozess mit ffplay,
   ob der Ton aus dem Fernbetrieb kommt oder vom Dienst hier (nach einrichten.sh, Vulkan-Karte;
   er liefert nur, kern_befehl). Der Hintergrundprozess sperrt mit msvcrt, nennt sich in
@@ -2644,7 +2644,12 @@ def daempfen_befehl(argumente: list[str]) -> int:
 def _kurzbefehle_einrichten(modul, als_json: bool) -> int:
     """daempfen kurzbefehle: einrichten() aus daempfen.py, nur mit laufendem SoundSource. Die
     signierten Dateien liegen nur bis zum Import unter dem Cache des Dienstes."""
-    if not modul.soundsource_laeuft():
+    if not getattr(modul, "SOUNDSOURCE_DAEMPFT", True):
+        ok, meldung = False, ("Das Dämpfen über SoundSource ruht in dieser Fassung: Unter macOS "
+                              "27.2 belegt jeder Aufruf eines Kurzbefehls Speicher in einem "
+                              "Systemprozess, den macOS nicht freigibt. Die Kurzbefehle werden "
+                              "deshalb nicht gebraucht")
+    elif not modul.soundsource_laeuft():
         ok, meldung = False, ("SoundSource läuft nicht. Die Kurzbefehle bedienen SoundSource; "
                               "ohne SoundSource dämpft die App ohne sie")
     else:
@@ -3978,10 +3983,16 @@ def _daempfen_pruefen() -> str:
         modul = daempfen_modul()
         laeuft, _ = modul.sperre_pruefen(player_sperre().with_name(modul.WACHE_SPERRE))
         soundsource = modul.soundsource_laeuft()
-        kurzbefehle = soundsource and modul.Kurzbefehle().da()
+        ruht = soundsource and not getattr(modul, "SOUNDSOURCE_DAEMPFT", True)
+        kurzbefehle = soundsource and not ruht and modul.Kurzbefehle().da()
     # Breit: ein fehlendes oder kaputtes daempfen.py soll nur die Zeile ändern
     except Exception as e:
         return f"{staerke}, aber daempfen.py ist nicht ladbar ({e})"
+    if ruht:
+        return (f"{staerke}, aber SoundSource läuft: Es spielt auch die Stimme selbst aus, "
+                "deshalb dämpft Stimmwerk nicht, solange SoundSource läuft. Der Weg über die "
+                "Kurzbefehle von SoundSource ruht, weil unter macOS 27.2 jeder Aufruf eines "
+                "Kurzbefehls Speicher in einem Systemprozess belegt, den macOS nicht freigibt")
     if soundsource and not kurzbefehle:
         return (f"{staerke}, aber SoundSource läuft, und die Kurzbefehle dafür fehlen: Ohne sie "
                 "dämpft Stimmwerk nicht, solange SoundSource läuft. daempfen kurzbefehle "

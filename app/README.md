@@ -60,9 +60,7 @@ Schritt der Einrichtung ruft einen Befehl des Kerns auf und liest dessen JSON:
 | Menü „Projekte“ | `claude_sprechen.py projekte --json`; ein Klick auf ein Projekt `projekt-stumm NAME 60m` (Dauer aus dem Kopf des Menüs, 5m bis 360m) oder `projekt-laut NAME`, „Alle wieder laut“ `projekt-laut --alle`; das Projekt in der Statuszeile aus dem Status des Dienstes (Feld `projekt`) |
 | Regler „Lautstärke“ | `claude_sprechen.py lautstaerke 0` bis `lautstaerke 100`, je mit `--json` |
 | Menü „Pause bei Mikrofon“ | `claude_sprechen.py mikrofon an --json`, `mikrofon aus --json` |
-| Menü „Andere Töne dämpfen“ | `claude_sprechen.py daempfen an --json`, `daempfen aus --json`; solange an, läuft `daempfen wache` aus dem Bundle |
-| Menü „Kurzbefehle für SoundSource einrichten“ | `claude_sprechen.py daempfen kurzbefehle --json` |
-| Regler „Andere Töne“ | `claude_sprechen.py daempfung 0` bis `daempfung 100`, je mit `--json` |
+| Menü „Andere Töne dämpfen“ | `claude_sprechen.py daempfen an --json`, `daempfen aus --json`; solange an, läuft `daempfen wache` aus dem Bundle || Regler „Andere Töne“ | `claude_sprechen.py daempfung 0` bis `daempfung 100`, je mit `--json` |
 | Menü „Verlauf“ | `claude_sprechen.py verlauf --json --anzahl 25`, ein Klick `nochmal --kennung …`, mit ⌥ `nochmal --ganz --kennung …` (die ganze Antwort; grau „nur Kurzfassung“, wo das Feld `ganz` falsch ist; ein Kern ohne das Feld zeigt keine Alternative), „Verlauf löschen …“ `verlauf --loeschen --json` |
 | Menü „Prüfen“; beim Start Wahl des Kerns, Stimme und Tempo | `claude_sprechen.py pruefen --json` |
 
@@ -147,29 +145,15 @@ anderen Programme wären beim Sprechen dann stumm statt leiser. Die Berechtigung
 Systemeinstellungen unter Datenschutz & Sicherheit. Endet die App, endet der Tap mit ihr.
 Protokoll: `~/Library/Logs/stimmwerk/daempfen.log`.
 
-**Mit SoundSource** von Rogue Amoeba geht ein Tap nicht: SoundSource spielt den Ton aller
-Programme selbst aus, auch die Stimme von Stimmwerk. Solange es läuft, stellt die Wache deshalb
-beim Sprechen die Regler anderer Programme in SoundSource leiser und danach zurück. Dafür braucht
-sie zwei Kurzbefehle, „Stimmwerk lesen“ und „Stimmwerk setzen“. Fehlen sie, heißt der Eintrag
-„Andere Töne dämpfen: ruht, Kurzbefehle fehlen“, und darunter steht „Kurzbefehle für SoundSource
-einrichten“ (`daempfen kurzbefehle`). Der Eintrag erzeugt die Kurzbefehle auf diesem Mac, die
-Kurzbefehle-App zeigt sie zum Import, und nach zwei Klicks ruft Stimmwerk sie einmal auf.
-
-Was dabei anders ist als beim Tap:
-
-- Stimmwerk ändert die Regler in SoundSource und sichert die Werte davor in
-  `~/.cache/stimmwerk/daempfen.soundsource`. Jeder geordnete Weg stellt zurück, auch das Beenden
-  der App. Nur nach einem Absturz des Macs bleiben die Programme leise, bis die App wieder läuft;
-  `pruefen` nennt sie samt Wert davor.
-- Gedämpft wird, was SoundSource als aktiv führt, also was in den letzten 60 Sekunden Ton hatte.
-  Ein Programm, das erst beim Sprechen anfängt, bleibt laut; eines, das beim Sprechen pausiert,
-  kommt zurück, sobald es wieder spielt.
-- Die Stimme erkennt Stimmwerk am Namen in SoundSource. Läuft der Dienst aus dem Terminal oder aus
-  der App, heißt sie dort „python3.12“, beim Ton anderer Rechner „ffmpeg“ oder „sshd-session“.
-  Fremde Programme mit demselben Namen bleiben beim Sprechen laut.
-- Bis die Musik leiser ist, vergehen rund 0,6 s statt 0,3 s, und ohne Übergang. Der Regler
-  wirkt auf den Wert in SoundSource; Programme über 100 % (Boost) bleiben unberührt, und 0 heißt
-  1 %, weil 0 dort stumm schaltet.
+**Mit SoundSource** von Rogue Amoeba ruht das Dämpfen, und der Eintrag heißt „Andere Töne
+dämpfen: ruht, SoundSource läuft“. Ein Tap geht dort nicht: SoundSource spielt den Ton aller
+Programme selbst aus, auch die Stimme von Stimmwerk, und ein Tap dämpfte sie mit. Der Weg über
+die Regler in SoundSource, den v0.40.0 mitbrachte, ruht ebenfalls: Er braucht für jede Antwort
+mehrere Aufrufe von Kurzbefehlen, und unter macOS 27.2 belegt jeder Aufruf Speicher in einem
+Systemprozess (`WidgetRenderer_Activities`), den macOS nicht wieder freigibt. Nach einem Tag wurde
+der ganze Mac träge. Hat v0.40.0 Programme in SoundSource gedämpft und gesichert
+(`~/.cache/stimmwerk/daempfen.soundsource`), stellt die App sie noch zurück, sobald sie spielen;
+`pruefen` nennt sie samt Wert davor.
 
 Ohne laufende App dämpft nichts, auch wenn die Datei liegt; `pruefen` meldet das. Unter Linux und
 Windows gibt es das Dämpfen nicht.

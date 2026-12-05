@@ -12,7 +12,9 @@ auf einem von zwei Wegen:
   bedienen (SoundSourceWeg). Ein Tap geht dann nicht: SoundSource fängt den Ton anderer Programme
   ab und spielt ihn über seinen eigenen Dienst arkaudiod aus, die Stimme eingeschlossen. Ein Tap
   auf alles außer Stimmwerk dämpfte sie mit, einer ohne arkaudiod lief gar nicht, einer nur auf
-  Safari ließ Safari laut (gemessen 05.12.2026).
+  Safari ließ Safari laut (gemessen 05.12.2026). Dieser Weg ruht, solange SOUNDSOURCE_DAEMPFT aus
+  ist (Grund dort): Dann dämpft mit SoundSource nichts, und die Wache stellt nur zurück, was eine
+  frühere Fassung in SoundSource gedämpft und gesichert hat.
 
 Wann: Ton von Stimmwerk klingt auf einem Gerät nur unter player.lock, beim Dienst, der selbst
 spielt, und bei SPERRE_PY im Hook-Skript (Ton anderer Rechner, Nochmal). Die Wache fragt alle
@@ -131,6 +133,15 @@ LESEN_VERSUCHE = 3  # ein Lesen ohne Kopfzeile gilt als verloren und wird wieder
 SETZEN_FRIST = 2.0  # Sekunden; die Aktionen brauchen 0,5 s, die Rückmeldung fehlt meist
 NACHHOLEN = 5.0  # Sekunden zwischen zwei Versuchen, eine Quelle zurückzustellen
 AUFGEBEN = 1800  # Sekunden ohne Erfolg, danach nennt nur noch pruefen die Quelle
+# Ob die Wache über SoundSource dämpft. Aus, weil unter macOS 27.2 jeder `shortcuts run` eine
+# Live-Aktivität anlegt, die der Systemprozess WidgetRenderer_Activities nie freigibt: je Aufruf
+# 1 bis 2 MB, auch ohne SoundSource und über „Shortcuts Events“; nach einem Testtag 10,7 GB und
+# zwei volle Kerne im Leerlauf, der ganze Mac reagierte träge (gemessen 06.12.2026). Ohne Dämpfen
+# stellt die Wache nur noch eine liegende Sicherung zurück, und das selten. Wieder an erst, wenn
+# eine neue macOS-Fassung den Verlust behebt oder abschalten lässt (27.3 bringt einen Schalter
+# für Live-Aktivitäten je App) und eine Messung das zeigt
+SOUNDSOURCE_DAEMPFT = False
+NACHHOLEN_RUHEND = 60.0  # Sekunden zwischen zwei Versuchen, solange SOUNDSOURCE_DAEMPFT aus ist
 KURZBEFEHLE_RUNDE = 10.0  # Sekunden zwischen zwei Blicken auf die Kurzbefehle
 FEHLER_GRENZE = 3  # gescheiterte Aufrufe in Folge, bevor die App „gestört“ zeigt
 EINRICHTEN_FRIST = 30.0  # Sekunden je Aufruf beim Einrichten; die ersten nach dem Import hängen
@@ -939,7 +950,11 @@ class SoundSourceWeg:
         self.kurzbefehle_zuletzt = self.uhr()
         if da != self.kurzbefehle:
             self.kurzbefehle = da
-            self._melden({"kurzbefehle": da})
+            # Ohne Dämpfen über SoundSource keine Zeile: Die App zeigt dann „ruht, SoundSource
+            # läuft“ wie bei einem Kern, der die Kurzbefehle nicht kennt, und keinen Eintrag
+            # zum Einrichten
+            if SOUNDSOURCE_DAEMPFT:
+                self._melden({"kurzbefehle": da})
 
     def _zaehlen(self, ergebnis: str) -> None:
         if ergebnis == FEHLER:
@@ -973,7 +988,7 @@ class SoundSourceWeg:
             self.kurzbefehle_pruefen()
         if not self.kurzbefehle:
             return
-        if zustand == "daempfen":
+        if zustand == "daempfen" and SOUNDSOURCE_DAEMPFT:
             self.aufgegeben = False
             self.nachholen_zuletzt = None
             if self.pause_bis is not None and jetzt < self.pause_bis:
@@ -997,8 +1012,9 @@ class SoundSourceWeg:
         elif zustand == "zurueck":
             self.angewandt = None
             self.pause_bis = None
+            abstand = NACHHOLEN if SOUNDSOURCE_DAEMPFT else NACHHOLEN_RUHEND
             if self.aufgegeben or (self.nachholen_zuletzt is not None
-                                   and jetzt - self.nachholen_zuletzt < NACHHOLEN):
+                                   and jetzt - self.nachholen_zuletzt < abstand):
                 return
             if not sicherung_lesen(self.ordner).get("gedaempft"):
                 if self.daempft:
@@ -1176,7 +1192,7 @@ class Wache:
             self.weg.wollen("halten", (), 1.0, bool(self.soundsource))
         elif not self.gedaempft:
             self.weg.wollen("zurueck", (), 1.0, bool(self.soundsource))
-        elif klang and self.soundsource:
+        elif klang and self.soundsource and SOUNDSOURCE_DAEMPFT:
             self.weg.wollen("daempfen", self.ausnehmen(inhalt), faktor(staerke_lesen(self.ordner)),
                             True)
         else:
