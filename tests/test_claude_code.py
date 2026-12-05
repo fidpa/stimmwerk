@@ -28,7 +28,7 @@ sys.path.insert(0, str(SKRIPT.parent))
 # 20 Minuten weiter). Die Klasse Vorstart schaltet ihn für sich wieder ein
 os.environ["SPRECHEN_VORSTART"] = "0"
 
-from claude_sprechen import ansage, geheimnis_verdacht, gesprochener_text  # noqa: E402
+from claude_sprechen import ansage, geheimnis_verdacht, gesprochener_text, hoerbar  # noqa: E402
 
 # So steht der Kontext des SessionStart-Hooks im Transkript einer Sitzung
 START = {"type": "attachment", "attachment": {"type": "hook_additional_context", "content": [
@@ -125,6 +125,74 @@ class Marke(unittest.TestCase):
     def test_letzte_marke_gewinnt(self):
         self.assertEqual(gesprochener_text("<!-- sprechen: alt -->\nText\n<!-- Sprechen : neu -->"),
                          "neu")
+
+
+# hoerbar: (Name, Antwort in Markdown, was vorgelesen wird). Von Hand geschrieben, nicht aus der
+# Ausgabe übernommen; Absätze trennt eine Leerzeile wie beim Dienst (qwen.read_paragraphs)
+HOERBAR_FAELLE = [
+    ("marke-weg", "Hallo.\n\n<!-- sprechen: Kurz. -->", "Hallo."),
+    ("marke-offen", "Hallo.\n<!-- sprechen: ohne Ende", "Hallo."),
+    ("codebloecke-ein-satz", "Vorher:\n\n```bash\nls -la\n```\n\n~~~\nx\n~~~\nNachher",
+     "Vorher:\n\nEin Codeblock steht im Text.\n\nNachher."),
+    ("codeblock-offen", "Text\n```\nohne Ende", "Text.\n\nEin Codeblock steht im Text."),
+    ("tabelle-zwei-spalten",
+     "| Ort | Änderung |\n|---|---|\n| `docs/a.md` | Neu |\n| Memory | ✅ |",
+     "a: Neu. Memory: ja."),
+    ("tabelle-drei-spalten",
+     "| Punkt | Aufwand | Nutzen |\n|:--|--:|---|\n| B7 | klein | **gering** |\n| B8 | | ❌ |",
+     "B7. Aufwand: klein. Nutzen: gering. B8. Nutzen: nein."),
+    ("tabelle-gross", "| a | b |\n|---|---|\n" + "| x | y |\n" * 9,
+     "Eine Tabelle mit 9 Zeilen steht im Text."),
+    ("tabelle-maskierter-strich", "| a | b |\n|---|---|\n| x \\| y | z |", "x | y: z."),
+    ("ueberschrift-mit-emoji", "## 🖥️ Mac-App\nText", "Mac-App.\n\nText."),
+    ("liste", "Zwei Punkte:\n- erster Punkt\n- **zweiter**: fett\n  mit Fortsetzung\n1. dritter!",
+     "Zwei Punkte:\n\nerster Punkt. zweiter: fett mit Fortsetzung. dritter!"),
+    ("aufgaben", "- [x] Tests\n- [ ] Doku", "erledigt: Tests. offen: Doku."),
+    ("link-bild-url-fussnote",
+     "Siehe [die Doku](https://x.y/z), ![Bild](a.png) und https://a.b/c.[^1]",
+     "Siehe die Doku, Bild und."),
+    ("inline-code",
+     "In `claude_sprechen.py:2590` ruft `verlauf_merken()` mit `git log --oneline` und "
+     "`a1b2c3d4` um `17:30` die Option `--ganz` und `_privat`.",
+     "In claude sprechen ruft verlauf merken mit und um 17:30 die Option ganz und privat."),
+    ("inline-code-pfad", "Die Datei `~/.cache/stimmwerk/verlauf/` und `app/Menue.swift`.",
+     "Die Datei verlauf und Menue."),
+    ("inline-code-im-kompositum", "Die beiden `models--x=y`-Ordner und der Mac-mini-Ordner.",
+     "Die beiden Ordner und der Mac-mini-Ordner."),
+    ("hervorhebung-und-maskiert", "Kein \\*Stern\\* und *kursiv*, __fett__ und ~~weg~~.",
+     "Kein *Stern* und kursiv, fett und weg."),
+    ("zitat-linie-html", "> Zitat hier\n\n---\n\nZeile<br>zwei <b>fett</b>",
+     "Zitat hier.\n\nZeile, zwei fett."),
+    ("pfeil-und-anfuehrung", "A → B. Er sagte „Ja.“", "A, B. Er sagte „Ja.“"),
+    ("zugangsdaten-absatz",
+     "Normal.\n\nDer Wert ist token=ghp_abcdefghijklmnopqrstuvwxyz0123456789.\n\nWeiter.",
+     "Normal.\n\nEin Absatz ist ausgelassen.\n\nWeiter."),
+    ("zugangsdaten-tabelle", "| a | b |\n|---|---|\n| Passwort: geheim123 | x |",
+     "Ein Absatz ist ausgelassen."),
+    ("abkuerzungen", "Das geht z. B. so, d. h. gut, usw. Danach etc.",
+     "Das geht zum Beispiel so, das heißt gut, und so weiter. Danach et cetera."),
+    ("nur-code", "```\nx\n```", "Ein Codeblock steht im Text."),
+    ("leer", "<!-- sprechen: Nur die Marke. -->", ""),
+]
+
+
+class Hoerbar(unittest.TestCase):
+    def test_faelle(self):
+        for name, antwort, erwartet in HOERBAR_FAELLE:
+            with self.subTest(fall=name):
+                self.assertEqual(hoerbar(antwort), erwartet)
+
+    def test_lange_antwort_mit_dauer_und_rest(self):
+        satz = "Eins zwei drei vier fünf sechs sieben acht neun zehn."
+        text = hoerbar("\n\n".join([satz] * 70))
+        bloecke = text.split("\n\n")
+        self.assertEqual(bloecke[0], "Die ganze Antwort, etwa vier Minuten.")
+        self.assertEqual(bloecke[-1], "Der Rest steht im Text.")
+        self.assertEqual(sum(len(b.split()) for b in bloecke[1:-1]), 600)
+        # Darunter ohne Rest, ab 300 Wörtern mit Dauer
+        self.assertNotIn("Rest", hoerbar("\n\n".join([satz] * 60)))
+        self.assertTrue(hoerbar("\n\n".join([satz] * 30)).startswith("Die ganze Antwort, etwa"))
+        self.assertFalse(hoerbar("\n\n".join([satz] * 29)).startswith("Die ganze Antwort"))
 
 
 class Zugangsdaten(unittest.TestCase):
@@ -840,6 +908,47 @@ class Hook(unittest.TestCase):
         self.assertEqual(self._hinweis(START, self._command("aus"), self._command("stumm")), "")
         self.assertNotEqual(self._hinweis(START, self._command("laut")), "")
 
+    def test_sprechen_ganz_geht_an_claude_und_aendert_den_modus_nicht(self):
+        # Ohne Modusdatei spräche der Stop-Hook jede Marke: kein Block
+        for eingabe in ("/sprechen ganz", "/sprechen Ganz.", "/sprechen ganz projekt"):
+            self.assertEqual(self._prompt(eingabe), ("", ""), eingabe)
+            self.assertIsNone(self._modus(), eingabe)
+        # Nicht stumm und nicht laut geschaltet
+        self.assertFalse((self.tmp / ".cache" / "stimmwerk" / "stumm").exists())
+        self.assertFalse((self.tmp / ".cache" / "stimmwerk" / "stumm-projekte").exists())
+        self._prompt("/sprechen datei")
+        self._prompt("/sprechen")
+        self._prompt("/sprechen ganz")
+        self.assertEqual(self._modus(), "an")
+        # Ohne Modusdatei zählt im Transkript der Modus davor
+        shutil.rmtree(self.tmp / "run" / "stimmwerk" / "modus")
+        self.assertEqual(self._hinweis(START, self._command("aus"), self._command("ganz")), "")
+        self.assertNotEqual(self._hinweis(START, self._command("ganz")), "")
+
+    def test_sprechen_ganz_blockt_wenn_niemand_hoerte(self):
+        def block(eingabe: str) -> str:
+            _, ausgabe = self._prompt(eingabe)
+            return json.loads(ausgabe)["reason"] if ausgabe else ""
+
+        self.assertIn("In Codex", block("$sprechen ganz"))
+        self._prompt("/sprechen aus")
+        self.assertIn("in dieser Sitzung aus", block("/sprechen ganz"))
+        self.assertEqual(self._modus(), "aus")
+        self._prompt("/sprechen datei")
+        self.assertIn("Datei-Modus", block("/sprechen ganz"))
+        self.assertEqual(self._modus(), "datei")
+        self._prompt("/sprechen")
+        stumm = self.tmp / ".cache" / "stimmwerk" / "stumm"
+        stumm.parent.mkdir(parents=True, exist_ok=True)
+        stumm.write_text("1700000000\n", encoding="utf-8")
+        self.assertIn("stumm geschaltet", block("/sprechen ganz"))
+        # Geblockt heißt auch: kein Vermerk für den Stop-Zweig
+        vermerke = self.tmp / "run" / "stimmwerk" / "ganz"
+        self.assertEqual(list(vermerke.iterdir()) if vermerke.exists() else [], [])
+        stumm.unlink()
+        self.assertEqual(block("/sprechen ganz"), "")
+        self.assertEqual(len(list(vermerke.iterdir())), 1)
+
     def test_stumm_haelt_den_dienst_hier_an(self):
         stumm = self.tmp / ".cache" / "stimmwerk" / "stumm"
         stumm.parent.mkdir(parents=True)
@@ -877,12 +986,14 @@ class Hook(unittest.TestCase):
         self.assertIn("--datei", kontext)
         self.assertNotIn("von Anfang an eingeschaltet", kontext)
         self.assertNotIn("Bestätige", kontext)
-        # Der Abschnitt verweist auf „Knapp“ und „Natürlich“; ohne sie fehlten die Regeln für
-        # die gesprochene Fassung. Die Sprechmarke gehört nicht dazu
+        # Der Abschnitt verweist auf „Knapp“, „Natürlich“ und „Wenn es auf dich ankommt“; ohne sie
+        # fehlten die Regeln für die gesprochene Fassung. Die Sprechmarke gehört nicht dazu
         self.assertIn("### Knapp", kontext)
         self.assertIn("### Natürlich", kontext)
+        self.assertIn("### Wenn es auf dich ankommt", kontext)
         self.assertNotIn("<!-- sprechen:", kontext)
         self.assertNotIn("### Was sonst gilt", kontext)
+        self.assertNotIn("Bei `ganz`", kontext)
         rc, aufruf = self._lauf("stop", {"session_id": "abc",
                                          "last_assistant_message": "<!-- sprechen: Hallo. -->"})
         self.assertEqual((rc, aufruf), (0, ""))
@@ -2259,10 +2370,14 @@ class Verlauf(unittest.TestCase):
         self.assertRegex(datei.name, r"^\d+-\d+\.json$")
 
     def test_feste_saetze_kommen_nicht_in_den_verlauf(self):
-        # Gesprächsmodus an, Antwort ohne Marke: Der Ersatzsatz klingt, gemerkt wird nichts
+        # Gesprächsmodus an, Antwort ohne Marke: Der Ersatzsatz klingt und kommt mit der ganzen
+        # Antwort in den Verlauf, damit sich gerade diese ganz vorlesen lässt
         self._lauf("start", eingabe={"session_id": "abc", "source": "startup"})
         self._lauf("stop", eingabe={"session_id": "abc", "last_assistant_message": "Text."})
         self.assertTrue(self._aufruf().endswith("Fertig, die Antwort steht im Text."))
+        self.assertEqual([(e["text"], e["antwort"]) for e in self._eintraege()],
+                         [("Fertig, die Antwort steht im Text.", "Text.")])
+        shutil.rmtree(self.ordner)
         # Ein Hinweis ohne Marke davor ebenso
         transkript = self.tmp / "sitzung.jsonl"
         transkript.write_text(json.dumps(START) + "\n", encoding="utf-8")
@@ -2280,10 +2395,13 @@ class Verlauf(unittest.TestCase):
         self._lauf("notification", eingabe=hinweis)
         self.assertTrue(self._aufruf().endswith("Darf ich posten? Claude wartet auf deine Freigabe."))
         self.assertEqual([e["text"] for e in self._eintraege()], ["Darf ich posten?"])
-        # Der Stop-Hook danach spricht die Marke nicht noch einmal und merkt sie nicht doppelt
+        self.assertNotIn("antwort", self._eintraege()[0])
+        # Der Stop-Hook danach spricht die Marke nicht noch einmal und merkt sie nicht doppelt;
+        # die ganze Antwort trägt er in den Eintrag der Rückfrage nach
         self._lauf("stop", eingabe={"session_id": "abc", "last_assistant_message":
                                     "Fertig. <!-- sprechen: Darf ich posten? -->"})
-        self.assertEqual(len(self._eintraege()), 1)
+        [eintrag] = self._eintraege()
+        self.assertEqual(eintrag["antwort"], "Fertig. <!-- sprechen: Darf ich posten? -->")
 
     def test_stumm_vermerkt_die_stille_antwort(self):
         (self.tmp / ".cache" / "stimmwerk").mkdir(parents=True)
@@ -2408,6 +2526,106 @@ class Verlauf(unittest.TestCase):
         konfig.write_text("SPRECHEN_TEMPO=1.3\n", encoding="utf-8")
         self.assertEqual(self._lauf("nochmal", "1").returncode, 0)
         self.assertTrue(self._aufruf().startswith("-v kollege -t 1.3 "), self._aufruf())
+
+    # --- Ganze Antwort (nochmal --ganz, /sprechen ganz) -----------------------------------
+
+    def test_stop_merkt_die_ganze_antwort(self):
+        antwort = "| a | b |\n|---|---|\n| x | y |\n\n<!-- sprechen: Hallo. -->"
+        self._lauf("stop", eingabe={"session_id": "abc", "last_assistant_message": antwort})
+        [eintrag] = self._eintraege()
+        self.assertEqual((eintrag["text"], eintrag["antwort"]), ("Hallo.", antwort))
+        [gezeigt] = self._liste()["eintraege"]
+        self.assertTrue(gezeigt["ganz"])
+        self.assertNotIn("antwort", gezeigt)  # die App bekommt nur das Merkmal
+        lauf = self._lauf("verlauf")
+        self.assertRegex(lauf.stdout, r"^\s+1\+ ")
+        self.assertIn("nochmal --ganz N", lauf.stdout)
+
+    def test_ohne_ganze_antwort_kein_merkmal(self):
+        self._anlegen("1000-1", 1.0, "Eins.")
+        self.assertFalse(self._liste()["eintraege"][0]["ganz"])
+        self.assertNotIn("--ganz", self._lauf("verlauf").stdout)
+
+    def test_lange_antwort_gekuerzt_gespeichert(self):
+        antwort = "x" * 40000 + "\n<!-- sprechen: Hallo. -->"
+        self._lauf("stop", eingabe={"session_id": "abc", "last_assistant_message": antwort})
+        self.assertEqual(len(self._eintraege()[0]["antwort"]), 32000)
+
+    def test_nochmal_ganz_liest_die_aufbereitete_antwort(self):
+        self._anlegen("1000-1", 1.0, "Alt.", stimme="dozent",
+                      antwort="Alte Antwort mit `code`.\n<!-- sprechen: Alt. -->")
+        self._anlegen("2000-1", 2.0, "Neu.", antwort="## Titel\n- Punkt\n<!-- sprechen: Neu. -->")
+        lauf = self._lauf("nochmal", "--ganz")
+        self.assertEqual(lauf.returncode, 0, lauf.stderr)
+        self.assertEqual(self._aufruf(),
+                         "-v kollege -t 1.1 --lauter 8 --quelle verlauf -\nTitel.\n\nPunkt.")
+        self.assertEqual(self._lauf("nochmal", "--ganz", "2").returncode, 0)
+        self.assertEqual(self._aufruf(), "-v dozent -t 1.1 --lauter 8 --quelle verlauf -\n"
+                         "Alte Antwort mit code.")
+        self.assertEqual(self._lauf("nochmal", "--ganz", "--kennung", "2000-1").returncode, 0)
+        self.assertTrue(self._aufruf().endswith("\nTitel.\n\nPunkt."))
+        self.assertEqual(len(self._eintraege()), 2)
+
+    def test_nochmal_ganz_ohne_antwort_ueberspringt_nicht(self):
+        # Der neueste Eintrag zählt, auch ohne ganze Antwort; eine ältere klingt nicht still
+        self._anlegen("1000-1", 1.0, "Alt.", antwort="Alte Antwort.")
+        self._anlegen("2000-1", 2.0, "Neu.")
+        lauf = self._lauf("nochmal", "--ganz")
+        self.assertEqual((lauf.returncode, self._aufruf()), (1, ""))
+        self.assertIn("nur die Kurzfassung", lauf.stderr)
+        self._anlegen("3000-1", 3.0, "Code.", antwort="```\nx\n```\n<!-- sprechen: Code. -->")
+        self._anlegen("4000-1", 4.0, "Leer.", antwort="<!-- sprechen: Leer. -->")
+        lauf = self._lauf("nochmal", "--ganz")
+        self.assertEqual((lauf.returncode, self._aufruf()), (1, ""))
+        self.assertIn("nichts zum Vorlesen", lauf.stderr)
+        # Ein Codeblock allein ist etwas zum Vorlesen: der Satz, dass er im Text steht
+        self.assertEqual(self._lauf("nochmal", "--ganz", "2").returncode, 0)
+
+    def test_nochmal_ganz_bei_leerem_verlauf_und_stumm(self):
+        lauf = self._lauf("nochmal", "--ganz")
+        self.assertEqual(lauf.returncode, 1)
+        self.assertIn("Der Verlauf ist leer", lauf.stderr)
+        self._anlegen("1000-1", 1.0, "Eins.", antwort="Eins ganz.")
+        (self.ordner.parent / "stumm").touch()
+        lauf = self._lauf("nochmal", "--ganz")
+        self.assertEqual((lauf.returncode, self._aufruf()), (1, ""))
+        self.assertIn("stumm", lauf.stderr)
+
+    def test_zug_von_sprechen_ganz_merkt_keine_antwort(self):
+        # Sonst läse nochmal --ganz danach nur „Ich lese … vor“
+        self._lauf("start", eingabe={"session_id": "abc", "source": "startup"})
+        self.assertEqual(self._lauf("prompt", eingabe={"session_id": "abc",
+                                                       "prompt": "/sprechen ganz"}).stdout, "")
+        self._lauf("stop", eingabe={"session_id": "abc", "last_assistant_message":
+                                    "Ich lese vor.\n<!-- sprechen: Die lange Fassung. -->"})
+        self.assertEqual([("antwort" in e, e["text"]) for e in self._eintraege()],
+                         [(False, "Die lange Fassung.")])
+        # Der nächste Zug merkt wieder
+        self._lauf("prompt", eingabe={"session_id": "abc", "prompt": "Weiter"})
+        self._lauf("stop", eingabe={"session_id": "abc",
+                                    "last_assistant_message": "Neu.\n<!-- sprechen: Neu. -->"})
+        self.assertTrue(self._eintraege()[-1].get("antwort"))
+        # Eine andere Eingabe nach /sprechen ganz hebt den Vermerk auf, auch ohne Stop dazwischen
+        self._lauf("prompt", eingabe={"session_id": "abc", "prompt": "/sprechen ganz"})
+        self._lauf("prompt", eingabe={"session_id": "abc", "prompt": "Doch nicht"})
+        self._lauf("stop", eingabe={"session_id": "abc",
+                                    "last_assistant_message": "Zwei.\n<!-- sprechen: Zwei. -->"})
+        self.assertTrue(self._eintraege()[-1].get("antwort"))
+
+    def test_verlauf_ergaenzen_nur_passender_eintrag(self):
+        sys.path.insert(0, str(SKRIPT.parent))
+        import claude_sprechen as c
+        with mock.patch.dict(os.environ, {"HOME": str(self.tmp)}):
+            jetzt = time.time()
+            self._anlegen("1000-1", jetzt - 10, "Frage?")
+            self._anlegen("2000-1", jetzt - 5, "Frage?", quelle="andere")
+            self._anlegen("3000-1", jetzt - 2 * 24 * 3600, "Alt?")
+            c.verlauf_ergaenzen("abc", "Frage?", "Ganze Antwort.")
+            c.verlauf_ergaenzen("abc", "Alt?", "Zu spät.")
+            c.verlauf_ergaenzen("abc", "Gibt es nicht", "Nichts.")
+        eintraege = {e["text"] + e["quelle"]: e.get("antwort") for e in self._eintraege()}
+        self.assertEqual(eintraege, {"Frage?abc": "Ganze Antwort.", "Frage?andere": None,
+                                     "Alt?abc": None})
 
 
 class Stummschalter(unittest.TestCase):
@@ -2761,6 +2979,7 @@ class Sitzungsbeginn(unittest.TestCase):
         # erkennt: Fehlt eine, bleibt stdout leer und json.loads oben scheitert
         self.assertIn("### Knapp", kontext)
         self.assertIn("### Was sonst gilt", kontext)
+        self.assertNotIn("Bei `ganz`", kontext)
         self.assertNotIn("Bestätige", kontext)
         self.assertNotIn("## Bei `datei`", kontext)
 
@@ -4102,6 +4321,12 @@ class ProjektStumm(unittest.TestCase):
         eintrag = self._verlauf()[0]
         self.assertEqual((eintrag["text"], eintrag["still"], eintrag["projekt"]),
                          ("Hallo.", "projekt", "notizen"))
+        # Mit der ganzen Antwort, damit sie sich nachhören lässt
+        self.assertEqual(eintrag["antwort"], "<!-- sprechen: Hallo. -->")
+        # /sprechen ganz in diesem Projekt schriebe eine Antwort, die niemand hört
+        lauf = self._hook("prompt", {"session_id": "abc", "cwd": "/x/notizen",
+                                     "prompt": "/sprechen ganz"})
+        self.assertIn("Dieses Projekt ist stumm bis", json.loads(lauf.stdout)["reason"])
         # Ohne Marke klingt auch kein Ersatzsatz, und nichts kommt in den Verlauf
         self.assertEqual(self._stop("notizen", "Nur Text."), "")
         # Eine Marke mit Verdacht auf Zugangsdaten bleibt aus dem Verlauf wie sonst

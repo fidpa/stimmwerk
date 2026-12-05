@@ -251,10 +251,12 @@ final class Menue: NSObject, NSMenuDelegate {
         }
     }
 
-    /// Was einen Eintrag im Menü ausmacht: Kennung, Zeit und ob er still blieb
+    /// Was einen Eintrag im Menü ausmacht: Kennung, Zeit, ob er still blieb und ob die ganze
+    /// Antwort da ist; sonst baute ein Update des Kerns das Menü nicht neu
     private static func verlaufSchluessel(_ liste: [[String: Any]]?) -> [String]? {
         liste?.map { e in
-            [e["kennung"], e["wann"], e["still"]].map { "\($0 ?? "")" }.joined(separator: "|")
+            [e["kennung"], e["wann"], e["still"], e["ganz"]].map { "\($0 ?? "")" }
+                .joined(separator: "|")
         }
     }
 
@@ -305,8 +307,28 @@ final class Menue: NSObject, NSMenuDelegate {
                 item.attributedTitle = Menue.verlaufTitel(wann: wann, projekt: projekt,
                                                           anfang: anfang, vermerk: vermerk)
                 item.representedObject = e["kennung"] as? String
-                item.toolTip = e["text"] as? String
                 verlaufMenue.addItem(item)
+                // Ein älterer Kern liefert kein Feld ganz: dann keine Alternative
+                guard let ganz = e["ganz"] as? Bool else {
+                    item.toolTip = e["text"] as? String
+                    continue
+                }
+                item.toolTip = [e["text"] as? String, Texte.ganzTipp].compactMap { $0 }
+                    .joined(separator: "\n\n")
+                // Alternative direkt dahinter, sichtbar, solange ⌥ gedrückt ist. Ohne ganze
+                // Antwort grau, damit ⌥ nicht wortlos nichts tut
+                let anders = ganz ? Texte.ganzVorlesen : Texte.nurKurzfassung
+                let alternative = eintrag(Texte.verlaufEintrag(wann: wann, projekt: projekt,
+                                                               anfang: anfang, vermerk: anders),
+                                          #selector(verlaufGanz(_:)))
+                alternative.attributedTitle = Menue.verlaufTitel(wann: wann, projekt: projekt,
+                                                                 anfang: anfang, vermerk: anders)
+                alternative.isAlternate = true
+                alternative.keyEquivalentModifierMask = .option
+                alternative.representedObject = e["kennung"] as? String
+                alternative.toolTip = e["text"] as? String
+                if !ganz { alternative.action = nil }
+                verlaufMenue.addItem(alternative)
             }
             if verlaufWeitere > 0 { grau(Texte.verlaufWeitere(verlaufWeitere)) }
         } else if verlaufFehler == nil {
@@ -463,6 +485,11 @@ final class Menue: NSObject, NSMenuDelegate {
             melden(Texte.fehlerTitel, Texte.projekteKernZuAlt)
         }
         projekteLesen()
+    }
+
+    @objc private func verlaufGanz(_ sender: NSMenuItem) {
+        guard let kennung = sender.representedObject as? String else { return }
+        hook(["nochmal", "--ganz", "--kennung", kennung])
     }
 
     @objc private func verlaufSpielen(_ sender: NSMenuItem) {

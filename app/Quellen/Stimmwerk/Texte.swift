@@ -87,6 +87,11 @@ enum Texte {
     static let verlaufAbstand = "   "
     static let nichtGespielt = "(nicht gespielt)"
     static let projektStumm = "(Projekt stumm)"
+    /// Mit ⌥ wird jeder Eintrag zur ganzen Antwort (nochmal --ganz); ohne sie steht nur die
+    /// Kurzfassung im Verlauf (älterer Eintrag, Auftrag eines anderen Geräts)
+    static let ganzVorlesen = "(ganz vorlesen)"
+    static let nurKurzfassung = "(nur Kurzfassung)"
+    static let ganzTipp = "Mit ⌥: die ganze Antwort vorlesen"
     static func verlaufEintrag(wann: String, projekt: String, anfang: String,
                                vermerk: String) -> String {
         [wann, projekt, vermerk.isEmpty ? anfang : "\(vermerk) \(anfang)"]
@@ -98,7 +103,7 @@ enum Texte {
     static let verlaufLoeschen = "Verlauf löschen …"
     static let verlaufLoeschenTitel = "Verlauf löschen?"
     static let verlaufLoeschenText = "Stimmwerk löscht die Texte aller gesprochenen Antworten "
-        + "auf diesem Mac. Das lässt sich nicht rückgängig machen."
+        + "auf diesem Mac, auch die ganzen Antworten. Das lässt sich nicht rückgängig machen."
     static let loeschen = "Löschen"
     static let stimme = "Stimme"
     static let tempo = "Tempo"

@@ -1,6 +1,6 @@
 ---
-description: "Gesprächsmodus an oder aus: Claude hängt jeder Antwort eine gesprochene Fassung an, die der Stop-Hook über den Sprechdienst (Qwen3-TTS) vorliest, oder mit datei als eingebettete Audiodatei."
-argument-hint: "[aus | datei | stumm [projekt] [DAUER] | laut [projekt]]"
+description: "Gesprächsmodus an oder aus: Claude hängt jeder Antwort eine gesprochene Fassung an, die der Stop-Hook über den Sprechdienst (Qwen3-TTS) vorliest, oder mit datei als eingebettete Audiodatei; mit ganz einmal die letzte Antwort ausführlich."
+argument-hint: "[aus | datei | ganz | stumm [projekt] [DAUER] | laut [projekt]]"
 disable-model-invocation: true
 ---
 
@@ -20,7 +20,8 @@ läuft kein Player, den der Hook erreicht, also kommt die gesprochene Fassung al
 Für den Rest dieser Sitzung, bis `/sprechen` oder `/sprechen aus`, gilt für **jede** fertige
 Antwort:
 
-1. Die gesprochene Fassung nach den Regeln unten formulieren („Knapp“, „Natürlich“).
+1. Die gesprochene Fassung nach den Regeln unten formulieren („Knapp“, „Natürlich“, „Wenn es
+   auf dich ankommt“).
 2. Vor dem Schreiben der Antwort `sprechen.sh` dieses Repos aufrufen, als einzelnen Befehl ohne
    Pipe oder Verkettung und den Text in einfachen Anführungszeichen:
    `<REPO>/sprechen.sh --datei -v kollege -t 1.1 --lauter 8 '<gesprochene Fassung>'`.
@@ -58,6 +59,31 @@ der Prompt-Hook um, bevor diese Anweisung ankommt.
 Kommt sie trotzdem an, hat der Hook die Eingabe nicht abgefangen. Den Modus dieser Sitzung nicht
 ändern und nur antworten: „Den Stummschalter legt der Prompt-Hook um. Er hat diese Eingabe nicht
 abgefangen, `pruefen` im Terminal zeigt, was fehlt.“
+
+## Bei `ganz`
+
+Einmal die letzte Antwort ausführlich zum Hören, für jemanden, der nicht auf den Bildschirm
+schaut. Den Modus dieser Sitzung nicht ändern; danach gilt wieder alles wie vorher.
+
+- **Welche Antwort:** die letzte inhaltliche Antwort vor dieser Eingabe. Bestätigungen von
+  `/sprechen` und frühere Antworten auf `/sprechen ganz` zählen nicht. Steht sie nach dem
+  Kompaktieren nicht mehr wörtlich im Kontext, das in einem Satz sagen, statt sie aus der
+  Zusammenfassung nachzuformulieren.
+- **Die Sprechmarke** (Form wie unter „Sonst: Modus einschalten“) enthält die ausführliche
+  Hörfassung: den ganzen Inhalt in der Reihenfolge der Antwort, jeden Punkt und jede Option.
+  Tabellen in Sätzen zusammenfassen, Bezeichner, Pfade und Befehle benennen statt vorlesen, Code
+  nur beschreiben. Höchstens rund 600 Wörter, das sind etwa vier Minuten; was darüber hinausgeht,
+  mit „Der Rest steht im Text.“ abschließen.
+- **Für diese eine Antwort** gelten aus „Knapp“ nur „Nie nur ein Wort“, aus „Natürlich“ alles
+  außer „nur die wichtigsten nennen“ und aus „Wenn es auf dich ankommt“ alles außer „nur die
+  Empfehlung“. Die Antwort folgt der Reihenfolge der vorigen, nicht „das Ergebnis zuerst“.
+- **Geschrieben** steht nur ein Satz: „Ich lese die letzte Antwort ausführlich vor.“ Nichts
+  wiederholen, keine Werkzeuge.
+- **Gibt es keine passende Antwort**, das in einem Satz schreiben und denselben Satz als kurze
+  Sprechmarke anhängen.
+
+Den Fall „Modus aus“, den Datei-Modus und ein stummes Gerät fängt der Prompt-Hook ab, bevor
+diese Anweisung ankommt.
 
 ## Sonst: Modus einschalten
 
@@ -97,10 +123,16 @@ Schreibtisch nebenan es sagen würde.
 - **Gesprächston:** Du-Ansprache, ganze Sätze, gern „ich“ und „wir“. Kein Nominalstil, keine
   Floskeln wie „gerne“ oder „selbstverständlich“, keine Begeisterung auf Vorrat.
 - **Statt Aufzählung verbinden:** „Zwei Dinge fehlen noch: die Hooks und ein Neustart.“ Bei drei
-  oder mehr Punkten nur die wichtigsten nennen und auf den Text verweisen.
-- **Benennen statt zeigen:** kein Markdown, kein Code, keine Pfade, URLs, Hashes oder Befehle.
-  Statt `claude_sprechen.py` heißt es „das Hook-Skript“, statt eines Befehls „der Befehl steht
-  im Text“.
+  oder mehr Punkten nur die wichtigsten nennen und auf den Text verweisen. Sind die Dinge selbst
+  die Antwort („Welche Tests schlagen fehl?“), ihre Namen sagen und nicht nur, wie viele es sind:
+  bis fünf alle, ab sechs die Anzahl und die ersten drei.
+- **Benennen statt zeigen:** kein Markdown, kein Code, keine Pfade, URLs, Hashes, Befehle oder
+  Logzeilen. Statt `claude_sprechen.py` heißt es „das Hook-Skript“, statt eines Befehls „der
+  Befehl steht im Text“.
+- **Nie Zugangsdaten:** kein Passwort, Token oder Schlüssel, auch nicht teilweise. Eine Marke,
+  die danach aussieht, verwirft das Hook-Skript und spricht nur einen Ersatzsatz.
+- **Ein Name für eine Sache.** Was einmal „der Dienst“ heißt, heißt danach nicht „der Server“.
+  Beim Zuhören klingen zwei Namen wie zwei Dinge.
 - **Alles ausschreiben, was die Stimme sonst falsch liest:** Zahlen und Daten wie gesprochen
   („zwei Komma sechs Sekunden“, „am sechsundzwanzigsten November“), Abkürzungen auflösen („zum
   Beispiel“ statt „z. B.“), keine Zeichen wie %, €, →, / oder &. Englische Fachbegriffe dürfen
@@ -112,6 +144,21 @@ Schreibtisch nebenan es sagen würde.
   Release, Hook, Commit, Peer und Claude klingen nach einer Hörprobe richtig.
   Wer die Bedeutung kennt, ist Claude; ein Wörterbuch im Dienst könnte „Tag“ und „Täg“ nicht
   unterscheiden.
+
+### Wenn es auf dich ankommt
+
+Wer zuhört, soll ohne Blick in den Text wissen, ob er etwas tun muss.
+
+- **Eine Entscheidung im Text,** ohne Rückfrage danach: die Optionen mit dem einen Unterschied,
+  der sie trennt, dann die Empfehlung mit Grund. Ab vier Optionen nur die Empfehlung und „die
+  übrigen stehen im Text“.
+- **Bittet Claude im Text um eine Freigabe,** sagen, was dann passiert und was dabei schiefgehen
+  kann. Braucht Claude etwas, sagen, was genau und wohin: „Ich brauche einen Testschlüssel in
+  der env-Datei.“
+- **Ein Fehlschlag:** was nicht geht, was schon versucht wurde und was jetzt gebraucht wird.
+- **Nicht offen enden.** Wartet Claude auf dich, sagt der letzte Satz das ausdrücklich: „Deine
+  Entscheidung.“ oder „Ich warte auf dein Okay.“ Ist nichts zu tun, braucht es keinen Schlusssatz,
+  auch kein „Sag Bescheid, wenn …“.
 
 ### Was sonst gilt
 

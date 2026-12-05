@@ -10,8 +10,8 @@ zu Ende sprechen; „Psst“ als einzige Eingabe bricht sie ab.
 | Teil | Datei | Aufgabe |
 |---|---|---|
 | Sprechdienst | `sprechen.sh`, `werkzeuge/sprechdienst.py` | hält das Modell geladen, spricht Satz für Satz, Stopp je Sitzung |
-| Hook-Skript | `claude_sprechen.py` | Stop: Sprechmarke aus der Antwort an `sprechen.sh`, auf Wunsch über ssh und an das zuletzt benutzte Gerät; UserPromptSubmit: `--stopp` bei einem Stoppwort; StopFailure: Ansage, wenn ein Fehler der API den Zug abbricht; SessionStart (optional): Modus von Anfang an; PreToolUse, PermissionRequest und Notification (optional): Ansage, wenn Claude fragt oder auf eine Freigabe wartet; Stop und die Ansagen schreiben jede Sprechmarke in den Verlauf; `pruefen`: Einrichtung prüfen |
-| Command | `sprechen.md` | `/sprechen` schaltet den Modus ein, `/sprechen datei` auf Audiodateien in der Antwort um, `/sprechen aus` wieder aus |
+| Hook-Skript | `claude_sprechen.py` | Stop: Sprechmarke aus der Antwort an `sprechen.sh`, auf Wunsch über ssh und an das zuletzt benutzte Gerät; UserPromptSubmit: `--stopp` bei einem Stoppwort; StopFailure: Ansage, wenn ein Fehler der API den Zug abbricht; SessionStart (optional): Modus von Anfang an; PreToolUse, PermissionRequest und Notification (optional): Ansage, wenn Claude fragt oder auf eine Freigabe wartet; Stop und die Ansagen schreiben jede Sprechmarke in den Verlauf, Stop dazu die ganze Antwort; `nochmal --ganz`: die ganze Antwort zum Hören aufbereitet; `pruefen`: Einrichtung prüfen |
+| Command | `sprechen.md` | `/sprechen` schaltet den Modus ein, `/sprechen datei` auf Audiodateien in der Antwort um, `/sprechen aus` wieder aus; `/sprechen ganz` lässt Claude die letzte Antwort einmal ausführlich sprechen |
 
 Im Gesprächsmodus schreibt Claude ans Ende jeder Antwort einen HTML-Kommentar
 `<!-- sprechen: … -->`. Nur dieser Text wird gesprochen. Ohne `/sprechen` gibt es keine Marke,
@@ -139,7 +139,7 @@ Den Modus, den `/sprechen` setzt, hält der UserPromptSubmit-Hook je Sitzung in 
 räumt das nächste Schreiben weg). Beim Kompaktieren und beim Fortsetzen bleibt die
 Sitzungskennung gleich, und der SessionStart-Hook gibt den gesetzten Modus aus: nach
 `/sprechen aus` keinen Kontext, nach `/sprechen datei` den Abschnitt „Bei datei“ samt den Regeln
-„Knapp“ und „Natürlich“. Beim ersten Start einer Sitzung legt der SessionStart-Hook die Datei mit
+„Knapp“, „Natürlich“ und „Wenn es auf dich ankommt“. Beim ersten Start einer Sitzung legt der SessionStart-Hook die Datei mit
 „an“ an. Ein Fork (`--fork-session`, `/branch`, `/fork`, eine Sitzung, die in den Hintergrund
 wandert) bekommt eine neue Sitzungskennung, sein Transkript enthält aber den Verlauf der
 Ausgangssitzung; der Hook liest den Modus dann von dort. Ebenso beim Fortsetzen und Kompaktieren,
@@ -216,12 +216,15 @@ mitgibt, bis 150 Zeichen. Den Befehl, einen Pfad oder eine Adresse spricht er ni
 einem Wert samt Ziffer, lange Hex- oder Base64-Ketten), spricht der Hook stattdessen den festen
 Satz: „Claude hat eine Frage an dich.“, bei einer Freigabe den Satz ohne Beschreibung, bei einer
 Antwort „Fertig, die Antwort steht im Text.“ Eine solche Marke kommt nicht in den Verlauf, in
-`wiedergabe.log` steht eine Zeile dazu. Die Muster sind eine Liste bekannter Formen; was keinem
+`wiedergabe.log` steht eine Zeile dazu; nach `/sprechen ganz` ersetzt der Satz so die ganze lange
+Fassung. `nochmal --ganz` prüft je Absatz und lässt nur den Absatz aus, der verdächtig aussieht
+(„Ein Absatz ist ausgelassen.“). Die Muster sind eine Liste bekannter Formen; was keinem
 davon gleicht, spricht der Hook.
 
 Alle drei sprechen nur, wenn die Sitzung im Gesprächsmodus ist. Das lesen sie aus der Datei des
 UserPromptSubmit-Hooks (oben), und nur ohne sie aus dem Transkript: Dort zählt der letzte Aufruf
-von `/sprechen` oder der Kontext des SessionStart-Hooks. Nach `/sprechen aus` und `/sprechen datei`
+von `/sprechen` (ohne `stumm`, `laut` und `ganz`, die den Modus nicht ändern) oder der Kontext
+des SessionStart-Hooks. Nach `/sprechen aus` und `/sprechen datei`
 bleiben sie still. Grenze des Rückwegs: Das Format des Transkripts ist nicht dokumentiert, und
 ändert es sich, bleibt die Ansage ohne Datei stumm. Den Hinweis nach 60 Sekunden ohne Eingabe
 (`idle_prompt`) spricht `notification` nicht, er folgte sonst auf jede gesprochene Antwort.
@@ -261,6 +264,7 @@ ihn beendet; den nächsten Start übernimmt der Hook.
 | Ausgabe abbrechen | nur ein Stoppwort eingeben: „Psst“, „Pst“, „Still“ oder „Ruhe“, Satzzeichen egal; Claude bekommt es nicht. Oder `./sprechen.sh --stopp` |
 | Alle Sitzungen auf allen Geräten still, etwa für ein Meeting | `/sprechen stumm`, mit Frist `/sprechen stumm 1h` oder `/sprechen stumm bis 17:30`; zurück mit `/sprechen laut`. Claude bekommt beides nicht, siehe unten |
 | Ein Projekt eine Weile nicht hören, die anderen schon | `/sprechen stumm projekt 30m` für das Projekt dieser Sitzung, zurück mit `/sprechen laut projekt`; in der Mac-App das Menü „Projekte“. Rückfragen, Freigaben und Abbrüche kommen durch, siehe unten |
+| Die letzte Antwort ganz hören, etwa wenn du nicht vor dem Bildschirm sitzt | `/sprechen ganz`: Claude spricht sie einmal ausführlich, bis rund 600 Wörter, Tabellen als Sätze; der Modus bleibt. Im Modus aus, im Datei-Modus, bei stummem Gerät oder Projekt antwortet nur der Hook. Ohne Zug an Claude: `nochmal --ganz` (siehe Verlauf) oder in der Mac-App ⌥ im Menü „Verlauf“ |
 | Weiterfragen | einfach eingeben: Die laufende Antwort spricht zu Ende, die nächste folgt danach |
 | Dienst beenden | `./sprechen.sh --beenden`; sonst endet er 20 Minuten nach dem letzten Auftrag (Eingaben ohne gesprochene Antwort zählen nicht; einstellbar mit `SPRECHDIENST_LEERLAUF`) |
 
@@ -309,7 +313,9 @@ Rückfrage 4,4 bis 4,6 Sekunden nach ihrem Eingang, auch als die lange Antwort s
 gerechnet war, und auf einem MacBook Pro M1 nach 11 Sekunden statt nach rund 60. Grenzen: Der
 Vorrang gilt nur, wo der Dienst selbst spielt (ohne Gerätewahl, oder die Gerätewahl wählt `hier`).
 Im Fernbetrieb, auf einem anderen Gerät der Gerätewahl und unter Windows ordnen die Sperren am
-Player die Reihenfolge, dort bleibt es bei nacheinander. „Nochmal“ spielt nach einer angehaltenen
+Player die Reihenfolge, dort bleibt es bei nacheinander. Eine ganze Antwort
+(`/sprechen ganz`, `nochmal --ganz`) dauert dort bis rund vier Minuten, so lange wartet eine
+Rückfrage dahinter. „Nochmal“ spielt nach einer angehaltenen
 Antwort nur deren letzten Teil; die ganze steht im Verlauf (`nochmal --kennung`). Ein Stoppwort
 in der Sitzung der angehaltenen Antwort trifft ihren Rest, nicht die Ansage, die gerade klingt.
 
@@ -401,7 +407,8 @@ gilt Folgendes anders:
 - **`$sprechen` statt `/sprechen`.** Codex nimmt jede Eingabe mit `/` am Anfang als eigenen
   Befehl und lehnt `/sprechen` ab, bevor ein Hook sie sieht. `$sprechen` mit denselben Argumenten
   (`aus`, `datei`, `stumm`, `laut`, auch `stumm projekt`) reicht Codex unverändert weiter. Das Hook-Skript erkennt beide
-  Formen, wenn sie die ganze Eingabe sind.
+  Formen, wenn sie die ganze Eingabe sind. `$sprechen ganz` gibt es in Codex nicht, der Hook
+  antwortet darauf mit einem Satz.
 - **Der SessionStart-Hook ist Pflicht.** Den Command `sprechen.md` kennt Codex nicht, die Regeln
   für die Marke kommen nur über den SessionStart-Hook. `$sprechen` schaltet deshalb nur in einer
   Sitzung wieder ein, die sie schon kennt.
@@ -724,6 +731,7 @@ Drei Befehle für Tastenkürzel auf dem Gerät, das spielt. Sie lesen kein stdin
 |---|---|
 | `python3 <REPO>/integrationen/claude-code/claude_sprechen.py taste-stopp` | beendet, was auf diesem Gerät klingt: den Player, der die Sperre hält, und, wo der Dienst läuft, dessen eigene Wiedergabe. Wartende Antworten bleiben |
 | `python3 <REPO>/integrationen/claude-code/claude_sprechen.py nochmal` | spielt die letzte Antwort, die dieses Gerät gespielt hat, noch einmal, unter derselben Sperre; kehrt sofort zurück. Bei stummem Gerät nicht. Ältere Antworten: Verlauf (unten) |
+| `python3 <REPO>/integrationen/claude-code/claude_sprechen.py nochmal --ganz` | liest die ganze neueste Antwort im Verlauf vor, aufbereitet zum Hören (Verlauf, unten); auf dem Rechner, auf dem Claude Code läuft |
 | `python3 <REPO>/integrationen/claude-code/claude_sprechen.py taste-stumm` | legt den Stummschalter um wie `/sprechen stumm` und `/sprechen laut`, je nachdem, ob dieses Gerät gerade stumm ist (eine abgelaufene Frist gilt als laut), und gibt die Meldung aus. Stumm schaltet es mit `SPRECHEN_STUMM_DAUER` aus der Einstellungsdatei, sonst ohne Frist. Mit Dauer (`taste-stumm 30m`, `taste-stumm bis 17:30`, wie bei `/sprechen stumm`) schaltet es immer stumm, mit dieser Frist ab jetzt; was keine Dauer ist, schaltet nichts und endet mit Exit 2. Die Geräte liest es aus der Einstellungsdatei und aus `settings.json`; ssh muss ohne Rückfrage durchgehen |
 
 Die Lautstärke dieses Geräts stellt
@@ -814,14 +822,28 @@ dem Projekt aus der Ansage „Aus …“. Das andere Gerät braucht dafür kein 
 (`SPRECHEN_ANSAGE=0` dort) fehlt nur das Projekt. Vertont das andere Gerät einen Eintrag seines
 Verlaufs neu (`nochmal N`), legt der Mac dafür keinen neuen an. Antworten, die dort still
 blieben, rechnet der Mac nicht und kennt sie deshalb nicht. Feste Sätze wie „Claude wartet auf deine Freigabe.“
-und der Ersatzsatz ohne Marke kommen nicht hinein.
+kommen nicht hinein. Der Ersatzsatz einer Antwort ohne Marke kommt hinein, damit sich gerade
+diese Antwort ganz vorlesen lässt.
+
+**Ganze Antwort.** Der Stop-Hook schreibt zur Marke die ganze Antwort in den Eintrag, auch bei
+einem stummen Projekt und nach einer Rückfrage, deren Marke schon klang. Nicht für den Zug von
+`/sprechen ganz`, dessen Antwort nur aus einem Satz besteht, und nicht für Aufträge anderer
+Geräte: Deren ganze Antwort liegt im Verlauf des Geräts, auf dem die Sitzung lief.
+`nochmal --ganz` bereitet sie zum Hören auf: ohne Sprechmarke und Codeblöcke („Ein Codeblock
+steht im Text.“), Tabellen bis acht Zeilen als Sätze (größere nur genannt), Listen und
+Überschriften als Sätze. Von Inline-Code bleiben Wörter, von Pfaden der letzte Teil; Befehle,
+Hashes und Ausdrücke mit Sonderzeichen fallen weg, im Satz bleibt dort eine Lücke. Gelesen werden
+höchstens rund 600 Wörter, etwa vier Minuten, danach „Der Rest steht im Text.“; ab 300 Wörtern
+nennt ein Satz vorab die Dauer. In der Mac-App wird mit ⌥ jeder Eintrag im Menü „Verlauf“ zu
+„ganz vorlesen“, oder zu „nur Kurzfassung“, wo die ganze Antwort fehlt.
 
 | Befehl | Wirkung |
 |---|---|
-| `claude_sprechen.py verlauf` | listet die Einträge, neueste zuerst, mit Nummer, Zeit, Projekt und Textanfang |
-| `claude_sprechen.py verlauf --json [--anzahl N]` | dasselbe als eine JSON-Zeile, für die Mac-App |
+| `claude_sprechen.py verlauf` | listet die Einträge, neueste zuerst, mit Nummer, Zeit, Projekt und Textanfang; „+“ hinter der Nummer heißt: ganze Antwort da |
+| `claude_sprechen.py verlauf --json [--anzahl N]` | dasselbe als eine JSON-Zeile, für die Mac-App, mit dem Feld `ganz` |
 | `claude_sprechen.py nochmal N` | vertont Eintrag N neu (1 ist der neueste) |
 | `claude_sprechen.py nochmal --kennung ID` | vertont den Eintrag mit dieser Kennung neu |
+| `claude_sprechen.py nochmal --ganz [N \| --kennung ID]` | liest die ganze Antwort des Eintrags vor, ohne N die des neuesten; fehlt sie dort, sagt der Befehl das, statt eine ältere zu nehmen |
 | `claude_sprechen.py verlauf --loeschen` | löscht den ganzen Verlauf |
 
 Abgespielt wird nicht der Ton von damals, sondern der Text neu vertont: mit der Stimme des
@@ -834,8 +856,10 @@ gilt auch hier, Stoppwort und `taste-stopp` brechen ab. Unter Windows geht der V
 
 Der Verlauf liegt in `~/.cache/stimmwerk/verlauf/` auf dem Rechner, auf dem Claude Code läuft,
 eine Datei je Antwort mit Rechten 600, der Ordner mit 700. Was älter als sieben Tage ist, löscht
-das nächste Schreiben; bei rund 250 Antworten am Tag ist das rund 1 MB. Die Texte sind Antworten
-von Claude aus deinen Projekten. Sie verlassen den Rechner nicht, eine Sicherung wie Time Machine
+das nächste Schreiben. Gemessen am 05.12.2026 waren es 877 Einträge in sieben Tagen, 3,5 MB auf
+der Platte, weil jede Datei mindestens einen Block belegt; mit der ganzen Antwort (im Median rund
+1,6 KB) wird es etwas mehr. Die Texte sind Antworten von Claude aus deinen Projekten, die ganze
+Antwort so, wie sie auch im Transkript steht. Sie verlassen den Rechner nicht, eine Sicherung wie Time Machine
 nimmt sie aber mit, solange `~/.cache` darin eingeschlossen ist.
 
 ## Am Handy: Datei statt Ton (`/sprechen datei`)

@@ -6,6 +6,46 @@ dokumentiert.
 Das Format orientiert sich an [Keep a Changelog](https://keepachangelog.com/de/1.1.0/),
 und dieses Projekt folgt [Semantic Versioning](https://semver.org/lang/de/).
 
+## [0.39.0] - 2026-12-05: Die ganze Antwort auf Zuruf
+
+### Hinzugefügt
+
+- **`/sprechen ganz` liest die letzte Antwort einmal ausführlich vor**, für alle, die gerade
+  nicht auf den Bildschirm schauen. Claude fasst sie in die Sprechmarke: der ganze Inhalt in der Reihenfolge der
+  Antwort, Tabellen als Sätze, Bezeichner und Pfade benannt statt vorgelesen, höchstens rund 600
+  Wörter, etwa vier Minuten. Geschrieben steht nur ein Satz, der Modus der Sitzung bleibt. Das
+  kostet einen Zug. Im Modus aus, im Datei-Modus, bei stummem Gerät oder stummem Projekt und in
+  Codex antwortet stattdessen der Prompt-Hook mit einem Satz, ohne Zug.
+- **`claude_sprechen.py nochmal --ganz [N | --kennung ID]`** liest die ganze Antwort eines
+  Eintrags im Verlauf vor, ohne Zug an Claude und auch für ältere Antworten. Das Hook-Skript
+  bereitet sie selbst auf: ohne Sprechmarke und Codeblöcke („Ein Codeblock steht im Text.“),
+  Tabellen bis acht Zeilen als Sätze, größere nur genannt, Listen und Überschriften als Sätze.
+  Von Inline-Code bleiben Wörter und der letzte Teil eines Pfades; Befehle, Hashes und Ausdrücke
+  mit Sonderzeichen fallen weg, im Satz bleibt dort eine Lücke. Ein Absatz, der nach
+  Zugangsdaten aussieht, wird zu „Ein Absatz ist ausgelassen.“ Höchstens rund 600 Wörter, danach
+  „Der Rest steht im Text.“, ab 300 Wörtern vorn die geschätzte Dauer. Fehlt dem Eintrag die
+  ganze Antwort, sagt der Befehl das, statt eine ältere zu nehmen.
+- **Mac-App: Mit ⌥ wird jeder Eintrag im Menü „Verlauf“ zu „ganz vorlesen“**, oder grau zu „nur
+  Kurzfassung“, wo die ganze Antwort fehlt. Der Tooltip nennt die Taste.
+- **Sprechregeln für Entscheidungen, Freigaben und Fehlschläge.** Bei einer Entscheidung im Text
+  nennt die Sprechmarke die Optionen mit dem Unterschied, der sie trennt, und die Empfehlung mit
+  Grund; bei einer Freigabe, was passiert und was schiefgehen kann; bei einem Fehlschlag, was
+  nicht geht, was versucht wurde und was jetzt gebraucht wird. Wartet Claude auf dich, sagt der
+  letzte Satz das. Dazu: Namen statt einer bloßen Anzahl (bis fünf alle), nie Zugangsdaten oder
+  Logzeilen, ein Name für eine Sache.
+
+### Geändert
+
+- **Der Verlauf hält zur Sprechmarke die ganze Antwort** (Feld `antwort`), so wie sie im
+  Transkript steht, auch bei einem stummen Projekt und nach einer Rückfrage, deren Marke schon
+  klang. Nicht für den Zug von `/sprechen ganz` und nicht für Aufträge anderer Geräte: Deren
+  Antwort liegt im Verlauf des Geräts, auf dem die Sitzung lief. `verlauf` markiert solche
+  Einträge mit „+“, `verlauf --json` mit dem Feld `ganz`. „Verlauf löschen“ löscht sie mit.
+- **Eine Antwort ohne Sprechmarke kommt mit dem Ersatzsatz in den Verlauf**, damit sich gerade
+  sie ganz vorlesen lässt.
+- **Ein Gerät mit älterem Hook** liest `/sprechen ganz` als Einschalten des Gesprächsmodus. Auf
+  jedem Gerät mit eigenem Klon (etwa einem Linux-Rechner im Fernbetrieb) erst nachziehen.
+
 ## [0.38.0] - 2026-12-04: Projekte auf Zeit stumm
 
 ### Hinzugefügt
@@ -1254,6 +1294,7 @@ es die Referenz bei jedem Satz neu kodiert.
 - **Test der Hörfassung** mit einem selbst erzeugten Test-PDF und erwarteter Ausgabe von
   `hoerfassung.py` und `pruefen.py`, als eigener Job in der CI
 
+[0.39.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.39.0
 [0.38.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.38.0
 [0.37.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.37.0
 [0.36.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.36.0

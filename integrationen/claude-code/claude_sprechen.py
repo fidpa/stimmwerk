@@ -28,6 +28,8 @@ Usage (als Hook, Eingabe ist das Hook-JSON auf stdin; Einrichtung: README.md dan
     python3 integrationen/claude-code/claude_sprechen.py taste-stopp  beenden, was hier klingt
     python3 integrationen/claude-code/claude_sprechen.py nochmal      letzte Antwort hier noch einmal
     python3 integrationen/claude-code/claude_sprechen.py nochmal N | --kennung ID   aus dem Verlauf
+    python3 integrationen/claude-code/claude_sprechen.py nochmal --ganz [N | --kennung ID]
+        die ganze Antwort aus dem Verlauf, zum Hören aufbereitet (hoerbar)
     python3 integrationen/claude-code/claude_sprechen.py verlauf [--json [--anzahl N]] | --loeschen
     python3 integrationen/claude-code/claude_sprechen.py taste-stumm  alle Geräte stumm oder laut
         (stumm mit SPRECHEN_STUMM_DAUER, wenn die Einstellungsdatei sie setzt)
@@ -95,9 +97,13 @@ steht in README.md daneben; hier nur das Nötigste zum Lesen des Codes:
 - taste-stopp und nochmal sind für Tastenkürzel auf dem Gerät, das spielt: Sie wirken auf
   player.lock und LETZTE_PCM daneben, wo der Dienst läuft auch auf dessen eigene Wiedergabe.
 - Stop- und Notification-Hook schreiben den Text jeder Sprechmarke in den Verlauf
-  (VERLAUF_ORDNER), bevor ein Gerät gewählt wird; feste Sätze nicht. Bleibt die Antwort still,
-  vermerkt das der Eintrag. nochmal N und nochmal --kennung vertonen einen Eintrag neu, über die
-  Gerätewahl wie eine Antwort; verlauf listet und löscht. Die Mac-App zeigt ihn im Menü.
+  (VERLAUF_ORDNER), bevor ein Gerät gewählt wird; feste Sätze nicht, außer dem Ersatzsatz des
+  Stop-Hooks. Der Stop-Hook legt die ganze Antwort dazu (Feld antwort), außer im Zug von
+  /sprechen ganz. Bleibt die Antwort still, vermerkt das der Eintrag. nochmal N und nochmal
+  --kennung vertonen einen Eintrag neu, über die Gerätewahl wie eine Antwort, mit --ganz die
+  ganze Antwort (hoerbar); verlauf listet und löscht. Die Mac-App zeigt ihn im Menü.
+- /sprechen ganz geht an Claude (sprechen.md, „Bei ganz“) und ändert den Modus nicht; der
+  Prompt-Hook fängt es ab, wo niemand die Antwort hörte (ganz_sperre).
 - /sprechen stumm und /sprechen laut (oder taste-stumm) legen die Datei STUMM neben player.lock
   auf diesem Gerät, auf den Geräten der Gerätewahl und dem Mac, der rechnet, an oder löschen
   sie. Wo sie liegt, spielt nichts (SPERRE_PY, FERN_PLAYER, abspielen, sprechen_lassen, dazu
@@ -225,7 +231,8 @@ VORSPANN = (START_KENNUNG + " (SessionStart-Hook von Stimmwerk), ohne Bestätigu
 # Ohne START_KENNUNG, sonst läse modus() den Kontext im Transkript als „an“
 DATEI_ABSCHNITT = "## Bei `datei`"
 DATEI_BESTAETIGEN = "Bestätige mit genau dieser Antwort"
-# Der Abschnitt verweist auf die Regeln „Knapp“ und „Natürlich“ weiter unten; die kommen mit
+# Der Abschnitt verweist auf die Regeln „Knapp“, „Natürlich“ und „Wenn es auf dich ankommt“
+# weiter unten; die kommen mit
 KNAPP = "### Knapp"
 WAS_SONST = "### Was sonst gilt"
 VORSPANN_DATEI = ("Der Gesprächsmodus dieser Sitzung steht auf Datei (/sprechen datei, vom "
@@ -462,10 +469,31 @@ DATEI_ALTER = 7 * 24 * 3600  # Sekunden
 # XDG_RUNTIME_DIR, das unter Linux mit dem Abmelden verschwindet. Je Eintrag <kennung>.json
 # mit Rechten 600, die Kennung ist die Zeit in Nanosekunden und die PID
 VERLAUF_ORDNER = Path(".cache") / "stimmwerk" / "verlauf"
-VERLAUF_ALTER = 7 * 24 * 3600  # Sekunden; rund 250 Antworten am Tag sind rund 1 MB je Woche
+VERLAUF_ALTER = 7 * 24 * 3600  # Sekunden; gemessen 877 Einträge in 7 Tagen (05.12.2026)
 VERLAUF_MAX = 5000  # Sicherung, falls an einem Tag ungewöhnlich viel gesprochen wird
 VERLAUF_KENNUNG = re.compile(r"\d+-\d+\Z")
 VERLAUF_ANFANG = 60  # Zeichen des Textanfangs in Menü und Liste
+# Ganze Antwort (last_assistant_message) im Feld antwort, für nochmal --ganz. Gemessen an 1 438
+# Antworten (05.12.2026): Median 1 579 Byte, höchstens 8 199; die Grenze ist nur ein Schutz
+ANTWORT_MAX = 32000  # Zeichen
+# /sprechen ganz: Claude fasst die letzte Antwort als ausführliche Hörfassung in die Marke
+# (sprechen.md, „Bei ganz“). Wie stumm und laut ändert es den Modus nicht, gehört aber nicht zu
+# SCHALTER: Dort schaltete es alle Geräte laut
+GANZ = "ganz"
+# Ein Zug von /sprechen ganz: Der Prompt-Hook vermerkt ihn je Sitzung, der Stop-Zweig schreibt
+# dafür keine ganze Antwort, sonst läse nochmal --ganz nur „Ich lese … vor“
+GANZ_ORDNER = "ganz"
+# hoerbar(): die ganze Antwort für nochmal --ganz zum Hören aufbereitet
+HOERBAR_TABELLE_MAX = 8  # Zeilen ohne Kopf; größere Tabellen nennt sie nur (Setzung)
+HOERBAR_WOERTER_MAX = 600  # rund vier Minuten, unter SPERRE_ALTER (Setzung)
+HOERBAR_DAUER_AB = 300  # Wörter; ab hier sagt ein Satz vorn die Dauer an
+# Geschätzt, nicht gemessen: rund 150 Wörter je Minute bei Tempo 1.2, der Hook spricht mit 1.1
+HOERBAR_WOERTER_JE_MINUTE = 140
+HOERBAR_CODEBLOCK = "Ein Codeblock steht im Text."
+HOERBAR_TABELLE_GROSS = "Eine Tabelle mit {} Zeilen steht im Text."
+HOERBAR_AUSGELASSEN = "Ein Absatz ist ausgelassen."
+HOERBAR_REST = "Der Rest steht im Text."
+HOERBAR_DAUER = "Die ganze Antwort, etwa {} Minuten."
 # Quelle beim Neuvertonen, für Stoppwort und taste-stopp. sprechdienst.py hält denselben Wert und
 # schreibt Aufträge damit auch über ssh nicht in den Verlauf
 VERLAUF_QUELLE = "verlauf"
@@ -812,18 +840,25 @@ def _erstes_wort(argumente: str) -> str:
 
 
 def _modus_wort(argumente: str) -> str | None:
-    """Modus aus den Argumenten von /sprechen: "aus", "datei", sonst "an"; None für stumm und
-    laut, die den Modus der Sitzung nicht ändern."""
+    """Modus aus den Argumenten von /sprechen: "aus", "datei", sonst "an"; None für stumm, laut
+    und ganz, die den Modus der Sitzung nicht ändern."""
     erstes = _erstes_wort(argumente)
-    if erstes in SCHALTER:
+    if erstes in SCHALTER or erstes == GANZ:
         return None
     return erstes if erstes in ("aus", "datei") else "an"
 
 
 def modus_aus_eingabe(prompt: str) -> str | None:
-    """Modus, den eine Eingabe /sprechen [aus | datei] setzt; None bei jeder anderen Eingabe."""
+    """Modus, den eine Eingabe /sprechen [aus | datei] setzt; None bei jeder anderen Eingabe,
+    auch bei /sprechen stumm, laut und ganz."""
     treffer = SPRECHEN_EINGABE.match(prompt or "")
     return _modus_wort(treffer.group(1) or "") if treffer else None
+
+
+def ganz_aus_eingabe(prompt: str) -> bool:
+    """Ob die Eingabe /sprechen ganz (oder $sprechen ganz) ist."""
+    treffer = SPRECHEN_EINGABE.match(prompt or "")
+    return bool(treffer) and _erstes_wort(treffer.group(1) or "") == GANZ
 
 
 def schalter_aus_eingabe(prompt: str) -> str | None:
@@ -2506,13 +2541,15 @@ def mikrofon_befehl(argumente: list[str]) -> int:
     return 0
 
 
-def sprechen_lassen(eingabe: dict, text: str, marke: str = "", vorrang: bool = False) -> None:
+def sprechen_lassen(eingabe: dict, text: str, marke: str = "", vorrang: bool = False,
+                    antwort: str = "") -> None:
     """Text mit Stimme, Sitzung und Ansage an den Dienst. marke ist der Teil des Textes, der aus
-    einer Sprechmarke stammt; nur er kommt in den Verlauf, feste Sätze nicht."""
+    einer Sprechmarke stammt; nur er kommt in den Verlauf, feste Sätze nicht, außer dem
+    Ersatzsatz des Stop-Zweigs. antwort ist dort die ganze Antwort für nochmal --ganz."""
     sitzung = str(eingabe.get("session_id") or "")
     name = ansage(eingabe) if sitzung and os.environ.get("SPRECHEN_ANSAGE") != "0" else ""
     stimme = projekt_stimme(eingabe)
-    kennung = verlauf_merken(eingabe, marke, stimme) if marke else ""
+    kennung = verlauf_merken(eingabe, marke, stimme, antwort=antwort) if marke else ""
     vertonen(text, stimme, sitzung, name, kennung, vorrang)
 
 
@@ -2587,16 +2624,20 @@ def _verlauf_aufraeumen(ordner: Path) -> None:
 
 
 def verlauf_merken(eingabe: dict, text: str, stimme: str, projekt_name: str | None = None,
-                   still: str = "") -> str:
+                   still: str = "", *, antwort: str = "") -> str:
     """Text einer Sprechmarke in den Verlauf, bevor ein Gerät gewählt wird: So steht dort auch,
     was still blieb. Gibt die Kennung zurück, leer, wenn nichts geschrieben wurde. Ein Fehler
     hält die Antwort nicht auf. projekt_name ersetzt das Projekt aus der Eingabe; so ruft es
-    sprechdienst.py für Aufträge anderer Geräte auf (fremden_auftrag_merken). still vermerkt
-    gleich, dass die Antwort still bleibt (STILL_PROJEKT)."""
+    sprechdienst.py für Aufträge anderer Geräte auf (fremden_auftrag_merken), mit Positionen,
+    deshalb steht antwort nur als Schlüsselwort dahinter. still vermerkt gleich, dass die
+    Antwort still bleibt (STILL_PROJEKT). antwort ist die ganze Antwort (nur aus dem
+    Stop-Zweig), ungefiltert wie im Transkript; hoerbar filtert beim Vorlesen je Absatz."""
     kennung = f"{time.time_ns()}-{os.getpid()}"
     name = projekt(eingabe) if projekt_name is None else projekt_name
     eintrag = {"zeit": time.time(), "projekt": name, "stimme": stimme,
                "quelle": str(eingabe.get("session_id") or ""), "text": text, "still": still}
+    if antwort:
+        eintrag["antwort"] = antwort[:ANTWORT_MAX]
     ordner = verlauf_ordner()
     try:
         ordner.mkdir(parents=True, exist_ok=True)
@@ -2623,6 +2664,100 @@ def verlauf_still(kennung: str, grund: str) -> None:
         pass  # inzwischen gelöscht
     except (OSError, ValueError) as e:
         log.error("Verlauf nicht ergänzt: %s", e)
+
+
+def verlauf_ergaenzen(sitzung: str, marke: str, antwort: str) -> None:
+    """Trägt die ganze Antwort in den Eintrag nach, den Notification, frage oder freigabe für
+    dieselbe Marke schrieben: Klang die Marke schon vor der Rückfrage, schreibt der Stop-Zweig
+    keinen eigenen Eintrag. Der neueste Eintrag der Sitzung mit diesem Text, höchstens einen
+    Tag alt; sonst nichts."""
+    if not (sitzung and marke and antwort):
+        return
+    grenze = time.time() - 24 * 3600
+    try:
+        eintraege = verlauf_lesen()
+    except OSError as e:
+        log.error("Verlauf nicht lesbar: %s", e)
+        return
+    for eintrag in eintraege:
+        if eintrag["zeit"] < grenze:
+            return
+        if eintrag.get("quelle") == sitzung and eintrag.get("text") == marke:
+            kennung = eintrag.pop("kennung")
+            eintrag["antwort"] = antwort[:ANTWORT_MAX]
+            try:
+                _verlauf_schreiben(verlauf_ordner() / f"{kennung}.json", eintrag)
+            except OSError as e:
+                log.error("Verlauf nicht ergänzt: %s", e)
+            return
+
+
+def _ganz_pfad(sitzung: str) -> Path:
+    return zustand_ordner() / GANZ_ORDNER / _kennung(sitzung)
+
+
+def ganz_merken(sitzung: str) -> None:
+    """Für den Prompt-Hook: Dieser Zug antwortet auf /sprechen ganz (ganz_einloesen)."""
+    if not sitzung:
+        return
+    ziel = _ganz_pfad(sitzung)
+    try:
+        ziel.parent.mkdir(parents=True, exist_ok=True)
+        _alte_wegraeumen(ziel.parent)
+        ziel.write_text(f"{time.time():.3f}\n", encoding="utf-8")
+    except OSError as e:
+        log.error("/sprechen ganz nicht festgehalten: %s", e)
+
+
+def ganz_vergessen(sitzung: str) -> None:
+    """Für den Prompt-Hook: Eine neue Eingabe beginnt einen neuen Zug."""
+    if not sitzung:
+        return
+    try:
+        _ganz_pfad(sitzung).unlink(missing_ok=True)
+    except OSError as e:
+        log.error("/sprechen ganz nicht vergessen: %s", e)
+
+
+def ganz_sperre(prompt: str, sitzung: str, eingabe: dict) -> str:
+    """Satz, mit dem der Prompt-Hook /sprechen ganz abfängt, statt Claude einen Zug schreiben zu
+    lassen, den niemand hört; leer, wenn die Eingabe an Claude geht. Der Modus kommt wie im
+    Stop-Zweig aus modus_lesen: Ohne Datei spricht der Stop-Hook jede Marke."""
+    if prompt.lstrip().startswith("$"):
+        # Codex lädt sprechen.md nicht als Command und kennt den Abschnitt „Bei ganz“ nicht
+        return ("Gesprächsmodus: In Codex gibt es /sprechen ganz noch nicht, im Terminal liest "
+                "nochmal --ganz die Antwort vor.")
+    modus = modus_lesen(sitzung)
+    if modus == "aus":
+        return "Gesprächsmodus: Er ist in dieser Sitzung aus, /sprechen schaltet ihn ein."
+    if modus == "datei":
+        return ("Gesprächsmodus: Im Datei-Modus gibt es /sprechen ganz nicht, im Terminal liest "
+                "nochmal --ganz die Antwort vor.")
+    if stumm_seit() is not None:
+        return "Gesprächsmodus: Dieses Gerät ist stumm geschaltet, /sprechen laut hebt es auf."
+    name = projekt(eingabe)
+    if name and not os.environ.get("SPRECHEN_ENTFERNT"):
+        bis = projekt_stumm_bis(name)
+        if bis is not None:
+            return (f"Gesprächsmodus: Dieses Projekt ist stumm bis "
+                    f"{time.strftime('%H:%M', time.localtime(bis))}, /sprechen laut projekt hebt "
+                    "es auf.")
+    return ""
+
+
+def ganz_einloesen(sitzung: str) -> bool:
+    """Für den Stop-Zweig: Ob dieser Zug auf /sprechen ganz antwortete; der Vermerk ist danach
+    weg."""
+    if not sitzung:
+        return False
+    try:
+        _ganz_pfad(sitzung).unlink()
+    except FileNotFoundError:
+        return False
+    except OSError as e:
+        log.error("/sprechen ganz nicht lesbar: %s", e)
+        return False
+    return True
 
 
 def verlauf_lesen() -> list[dict]:
@@ -2671,6 +2806,257 @@ def _anfang(text: str) -> str:
     return text[:schnitt].rstrip(" ,;:-") + " …"
 
 
+# --- Ganze Antwort zum Hören (hoerbar) ---------------------------------------------------
+# Markdown ohne Parser, nur Standardbibliothek, ab Python 3.9. Erst Codeblöcke und Inline-Code
+# beiseitelegen, dann die übrigen Regeln, damit Sternchen und Unterstriche in Code nicht als
+# Hervorhebung gelten (Reihenfolge wie strip_markdown von Pipecat). Nicht hoerfassung.py: Dessen
+# speakable() steht beim Import auf Piper und machte aus „Code“ „Kohd“, aus „Art. Danach“
+# „Artikel Danach“ und aus Pfaden „oder“-Ketten (gemessen 05.12.2026)
+_CODEBLOCK = re.compile(r"^[ \t]*(`{3,}|~{3,}).*?(?:^[ \t]*\1[ \t]*$|\Z)", re.M | re.S)
+_INLINE_CODE = re.compile(r"`([^`\n]+)`")
+_PLATZ = "\x01"  # umschließt die Nummer eines beiseitegelegten Inline-Codes
+_CODE_ZEILE = "\x00"  # eine Zeile, die für einen Codeblock steht
+# Maskierte Zeichen (\* \_ \|) bis zum Schluss als Zeichen aus dem privaten Bereich, damit sie
+# weder Hervorhebung noch Tabellenzelle werden
+_MASKIERT = {"*": "", "_": "", "|": ""}
+_TABELLE_TRENNER = re.compile(r"^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$")
+_LISTENPUNKT = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s+(?:\[([ xX])\]\s+)?(.*)$")
+_UEBERSCHRIFT = re.compile(r"^\s*#{1,6}\s+(.*?)\s*#*\s*$")
+_LINIE = re.compile(r"^\s*([-*_])(\s*\1){2,}\s*$")
+# Emoji und Bildzeichen, die nichts sagen; ✅, ❌ und ⚠ in Tabellen sagen ja, nein, Achtung
+_EMOJI = re.compile("[\U0001F000-\U0001FAFF☀-➿⬀-⯿️‍]")
+_ZELLE_ZEICHEN = (("✅", "ja"), ("✔️", "ja"), ("✔", "ja"), ("❌", "nein"), ("✖", "nein"),
+                  ("⚠️", "Achtung"), ("⚠", "Achtung"))
+# Abkürzungen, deren Punkte sonst als Satzende gälten; usw. und etc. stehen oft am Satzende
+_ABKUERZUNGEN = (
+    (r"\bz\.\s?B\.", "zum Beispiel"), (r"\bd\.\s?h\.", "das heißt"),
+    (r"\bu\.\s?a\.", "unter anderem"), (r"\bbzw\.", "beziehungsweise"),
+    (r"\bggf\.", "gegebenenfalls"), (r"\bca\.", "circa"), (r"\bvgl\.", "vergleiche"),
+    (r"\binkl\.", "inklusive"),
+)
+_ABKUERZUNGEN_SATZENDE = ((r"\busw\.", "und so weiter"), (r"\betc\.", "et cetera"))
+_ZAHLWORT = {1: "eine", 2: "zwei", 3: "drei", 4: "vier", 5: "fünf", 6: "sechs"}
+
+
+def _inline_code(code: str) -> str:
+    """Inline-Code zum Hören: Wörter bleiben, von Pfad und Datei:Zeile der letzte Teil ohne Zeile
+    und Endung, Unterstrich und Bindestrich als Leerzeichen; Befehle, Hashes und alles mit
+    Sonderzeichen entfällt."""
+    code = code.strip()
+    if re.fullmatch(r"[0-9a-f]{7,}", code):
+        return ""
+    if re.search(r"\s", code) and re.search(r"(^|\s)--?\w|[|=$<>&;]", code):
+        return ""
+    # Datei:Zeile nur nach einer Endung, sonst träfe es Uhrzeiten wie 17:30
+    code = re.sub(r"(\.[A-Za-z]{1,6}):\d+(?:-\d+)?$", r"\1", code)
+    if "/" in code:
+        teile = [t for t in code.split("/") if t]
+        code = teile[-1] if teile else ""
+    code = code.strip("~.-_")
+    code = re.sub(r"\(\)$", "", code)
+    code = re.sub(r"(?<=[A-Za-z0-9])\.[A-Za-z]{1,6}$", "", code)
+    code = re.sub(r"(?<=\w)[_-]+(?=\w)", " ", code)
+    if re.search(r"[^\w\s.,:äöüÄÖÜß]", code):
+        return ""
+    return code.strip(" _")
+
+
+def _ohne_markup(zeile: str, codes: list[str]) -> str:
+    """Hervorhebung, Links, Bilder, Fußnoten und HTML aus einer Zeile; Inline-Code zurück."""
+    t = re.sub(r"!?\[([^\]]*)\]\([^)]*\)", r"\1", zeile)
+    t = re.sub(r"<https?://[^>]*>", "", t)
+    t = re.sub(r"https?://\S+", "", t)
+    t = re.sub(r"\[\^[^\]]+\]", "", t)
+    t = re.sub(r"<br\s*/?>", ", ", t, flags=re.I)
+    t = re.sub(r"</?[A-Za-z][^>]*>", "", t)
+    t = re.sub(r"\*\*(.+?)\*\*|__(.+?)__", lambda m: m.group(1) or m.group(2), t)
+    t = re.sub(r"(?<![\w*])\*(?!\s)(.+?)(?<!\s)\*(?![\w*])", r"\1", t)
+    t = re.sub(r"(?<![\w_])_(?!\s)(.+?)(?<!\s)_(?![\w_])", r"\1", t)
+    t = re.sub(r"~~(.+?)~~", r"\1", t)
+    t = t.replace("→", ",").replace("⇒", ",")
+    t = re.sub(rf"{_PLATZ}(\d+){_PLATZ}", lambda m: _inline_code(codes[int(m.group(1))]), t)
+    t = re.sub(r"\(\s*\)", "", t)
+    # Fiel der Code vor „-Ordner“ weg, bleibt „Ordner“
+    t = re.sub(r"(?<![\w-])-(?=[^\W\d_])", "", t)
+    t = re.sub(r"\s+([,.;:!?])", r"\1", t)
+    for zeichen, ersatz in _MASKIERT.items():
+        t = t.replace(ersatz, zeichen)
+    return " ".join(t.split())
+
+
+def _satz(text: str) -> str:
+    """Text mit Satzzeichen am Ende; leer bleibt leer. Ein Satzzeichen vor schließendem
+    Anführungszeichen oder Klammer zählt."""
+    text = text.strip(" ,;")
+    kern = text.rstrip("“”\"'’»«)")
+    if kern and kern[-1] not in ".!?:…":
+        text += "."
+    return text
+
+
+def _tabelle(zeilen: list[str], codes: list[str]) -> str:
+    """Tabelle als Sätze: je Zeile die erste Zelle als Bezeichnung, die übrigen als Kopf: Wert;
+    bei zwei Spalten „Bezeichnung: Wert.“ Mehr als HOERBAR_TABELLE_MAX Zeilen nur genannt."""
+    def zellen(zeile: str) -> list[str]:
+        zeile = zeile.strip()
+        if zeile.startswith("|"):
+            zeile = zeile[1:]
+        if zeile.endswith("|"):
+            zeile = zeile[:-1]
+        werte = []
+        for zelle in zeile.split("|"):
+            for zeichen, wort in _ZELLE_ZEICHEN:
+                zelle = zelle.replace(zeichen, f" {wort} ")
+            werte.append(_EMOJI.sub("", _ohne_markup(zelle, codes)).strip(" ,"))
+        return werte
+
+    kopf = zellen(zeilen[0])
+    daten = [zellen(z) for z in zeilen[2:]]
+    if len(daten) > HOERBAR_TABELLE_MAX:
+        return HOERBAR_TABELLE_GROSS.format(len(daten))
+    saetze = []
+    for werte in daten:
+        teile = [(kopf[i] if i < len(kopf) else "", w) for i, w in enumerate(werte) if w]
+        if not teile:
+            continue
+        if len(werte) == 2 and werte[0] and werte[1]:
+            saetze.append(_satz(f"{werte[0]}: {werte[1]}"))
+            continue
+        erste = werte[0] if werte and werte[0] else ""
+        rest = [f"{k}: {w}" if k else w for k, w in (teile[1:] if erste else teile)]
+        saetze.append(" ".join(_satz(t) for t in ([erste] if erste else []) + rest))
+    return " ".join(saetze)
+
+
+def _abkuerzungen(text: str) -> str:
+    for muster, wort in _ABKUERZUNGEN:
+        text = re.sub(muster, wort, text)
+    for muster, wort in _ABKUERZUNGEN_SATZENDE:
+        # Folgt ein neuer Satz oder das Ende, war der Punkt auch das Satzende
+        text = re.sub(muster + r"(?=\s+[A-ZÄÖÜ]|\s*$)", wort + ".", text)
+        text = re.sub(muster, wort, text)
+    return text
+
+
+def _kuerzen(bloecke: list[str]) -> list[str]:
+    """Höchstens HOERBAR_WOERTER_MAX Wörter, an einer Satzgrenze; ab HOERBAR_DAUER_AB vorn die
+    geschätzte Dauer."""
+    woerter = sum(len(b.split()) for b in bloecke)
+    if woerter > HOERBAR_WOERTER_MAX:
+        gekuerzt, zahl = [], 0
+        for block in bloecke:
+            saetze = re.split(r"(?<=[.!?:])\s+", block)
+            behalten = []
+            for satz in saetze:
+                if zahl + len(satz.split()) > HOERBAR_WOERTER_MAX:
+                    break
+                behalten.append(satz)
+                zahl += len(satz.split())
+            if behalten:
+                gekuerzt.append(" ".join(behalten))
+            if len(behalten) < len(saetze):
+                break
+        bloecke = [*gekuerzt, HOERBAR_REST]
+        woerter = zahl
+    if woerter >= HOERBAR_DAUER_AB:
+        minuten = max(2, round(woerter / HOERBAR_WOERTER_JE_MINUTE))
+        bloecke = [HOERBAR_DAUER.format(_ZAHLWORT.get(minuten, str(minuten))), *bloecke]
+    return bloecke
+
+
+def hoerbar(antwort: str) -> str:
+    """Ganze Antwort (Markdown) zum Hören: ohne Sprechmarke und Codeblöcke, Tabellen und Listen
+    als Sätze, Inline-Code nach _inline_code, Absätze mit Verdacht auf Zugangsdaten ausgelassen,
+    höchstens HOERBAR_WOERTER_MAX Wörter. Absätze durch Leerzeilen getrennt, wie der Dienst
+    sie liest (qwen.read_paragraphs)."""
+    text = re.sub(r"<!--.*?(?:-->|\Z)", "", antwort.replace("\r\n", "\n"), flags=re.S)
+    text = _CODEBLOCK.sub(f"\n\n{_CODE_ZEILE}\n\n", text)
+    codes: list[str] = []
+
+    def beiseite(treffer: re.Match) -> str:
+        codes.append(treffer.group(1))
+        return f"{_PLATZ}{len(codes) - 1}{_PLATZ}"
+
+    text = _INLINE_CODE.sub(beiseite, text)
+    text = re.sub(r"\\([\\`*_{}\[\]()#+\-.!|>~])",
+                  lambda m: _MASKIERT.get(m.group(1), m.group(1)), text)
+    zeilen = text.split("\n")
+    bloecke: list[str] = []
+    absatz: list[str] = []
+    liste: list[str] = []
+
+    def absatz_abschliessen() -> None:
+        if absatz:
+            roh = " ".join(absatz)
+            if geheimnis_verdacht(roh):
+                bloecke.append(HOERBAR_AUSGELASSEN)
+            else:
+                satz = _satz(_EMOJI.sub("", _ohne_markup(roh, codes)))
+                if satz:
+                    bloecke.append(satz)
+            absatz.clear()
+        if liste:
+            if geheimnis_verdacht(" ".join(liste)):
+                bloecke.append(HOERBAR_AUSGELASSEN)
+            else:
+                saetze = []
+                for punkt in liste:
+                    treffer = _LISTENPUNKT.match(punkt)
+                    haken, inhalt = (treffer.group(1), treffer.group(2)) if treffer else (None,
+                                                                                         punkt)
+                    satz = _satz(_EMOJI.sub("", _ohne_markup(inhalt, codes)))
+                    if satz and haken is not None:
+                        satz = ("erledigt: " if haken.strip() else "offen: ") + satz
+                    if satz:
+                        saetze.append(satz)
+                if saetze:
+                    bloecke.append(" ".join(saetze))
+            liste.clear()
+
+    i = 0
+    while i < len(zeilen):
+        zeile = re.sub(r"^\s*(>\s?)+", "", zeilen[i])
+        if zeile.strip() == _CODE_ZEILE:
+            absatz_abschliessen()
+            if not bloecke or bloecke[-1] != HOERBAR_CODEBLOCK:
+                bloecke.append(HOERBAR_CODEBLOCK)
+        elif (zeile.strip().startswith("|") and i + 1 < len(zeilen)
+              and _TABELLE_TRENNER.match(zeilen[i + 1])):
+            absatz_abschliessen()
+            tabelle = [zeile, zeilen[i + 1]]
+            i += 2
+            while i < len(zeilen) and zeilen[i].strip().startswith("|"):
+                tabelle.append(zeilen[i])
+                i += 1
+            if geheimnis_verdacht("\n".join(tabelle)):
+                bloecke.append(HOERBAR_AUSGELASSEN)
+            else:
+                saetze = _tabelle(tabelle, codes)
+                if saetze:
+                    bloecke.append(saetze)
+            continue
+        elif _UEBERSCHRIFT.match(zeile):
+            absatz_abschliessen()
+            titel = _satz(_EMOJI.sub("", _ohne_markup(_UEBERSCHRIFT.match(zeile).group(1),
+                                                      codes)))
+            if titel:
+                bloecke.append(titel)
+        elif _LINIE.match(zeile) or not zeile.strip():
+            absatz_abschliessen()
+        elif _LISTENPUNKT.match(zeile):
+            if absatz:
+                absatz_abschliessen()
+            liste.append(zeile)
+        elif liste:
+            liste[-1] += " " + zeile.strip()  # Fortsetzung des Listenpunkts
+        else:
+            absatz.append(zeile.strip())
+        i += 1
+    absatz_abschliessen()
+    bloecke = [_abkuerzungen(b) for b in bloecke]
+    return "\n\n".join(_kuerzen(bloecke))
+
+
 def verlauf_befehl(argumente: list[str]) -> int:
     """verlauf: Liste der gesprochenen Antworten, neueste zuerst; --loeschen löscht sie.
     Exit 0, 1 bei nicht lesbarem Verlauf, 2 bei falschem Aufruf. Mit --json immer eine Zeile
@@ -2715,7 +3101,8 @@ def verlauf_befehl(argumente: list[str]) -> int:
         print(json.dumps({"ok": True, "weitere": len(eintraege) - len(gezeigt), "eintraege": [
             {"kennung": e["kennung"], "wann": _wann(e["zeit"], jetzt),
              "projekt": str(e.get("projekt") or ""), "anfang": _anfang(e["text"]),
-             "text": e["text"], "still": str(e.get("still") or "")} for e in gezeigt]},
+             "text": e["text"], "still": str(e.get("still") or ""),
+             "ganz": bool(e.get("antwort"))} for e in gezeigt]},
             ensure_ascii=False))
         return 0
     if not gezeigt:
@@ -2725,15 +3112,19 @@ def verlauf_befehl(argumente: list[str]) -> int:
     for nummer, e in enumerate(gezeigt, 1):
         projekt_name = str(e.get("projekt") or "")
         still = "(nicht gespielt) " if e.get("still") else ""
-        print(f"{nummer:>3}  {_wann(e['zeit'], jetzt):>12}  "
+        ganz = "+" if e.get("antwort") else " "
+        print(f"{nummer:>3}{ganz} {_wann(e['zeit'], jetzt):>12}  "
               f"{projekt_name:<{breite}}  {still}{_anfang(e['text'])}")
+    if any(e.get("antwort") for e in gezeigt):
+        print("\n+ ganze Antwort im Verlauf, nochmal --ganz N liest sie vor")
     return 0
 
 
-def verlauf_spielen(eintrag: dict) -> int:
+def verlauf_spielen(eintrag: dict, text: str | None = None) -> int:
     """Eintrag neu vertonen, über die Gerätewahl wie eine Antwort: Wer im Menü klickt, hat das
     Gerät gerade benutzt. Stimme aus dem Eintrag, Tempo und Lautstärke wie eingestellt, Quelle
-    VERLAUF_QUELLE (Stoppwort und taste-stopp treffen sie), keine Ansage, kein neuer Eintrag."""
+    VERLAUF_QUELLE (Stoppwort und taste-stopp treffen sie), keine Ansage, kein neuer Eintrag.
+    text ersetzt den Text des Eintrags (die ganze Antwort aus hoerbar)."""
     if stumm_seit() is not None:
         log.error("Dieses Gerät ist stumm geschaltet, /sprechen laut hebt es auf")
         return 1
@@ -2742,21 +3133,27 @@ def verlauf_spielen(eintrag: dict) -> int:
     vorhanden = vorhandene_stimmen()
     if vorhanden and stimme not in vorhanden:
         stimme = standard
-    return vertonen(eintrag["text"], stimme, VERLAUF_QUELLE)
+    return vertonen(eintrag["text"] if text is None else text, stimme, VERLAUF_QUELLE)
 
 
 def nochmal_befehl(argumente: list[str]) -> int:
     """nochmal: ohne Argument die letzte Ausgabe dieses Geräts (letzte.pcm), mit N oder
-    --kennung einen Eintrag des Verlaufs, neu vertont. Exit 0, 1 Fehler, 2 falscher Aufruf."""
+    --kennung einen Eintrag des Verlaufs, neu vertont; mit --ganz die ganze Antwort des Eintrags
+    (ohne N der neueste), aufbereitet mit hoerbar. Exit 0, 1 Fehler, 2 falscher Aufruf."""
     parser = argparse.ArgumentParser(prog="claude_sprechen.py nochmal",
                                      description="eine frühere Antwort noch einmal")
     gruppe = parser.add_mutually_exclusive_group()
     gruppe.add_argument("nummer", nargs="?", type=int,
                         help="Eintrag des Verlaufs, 1 ist der neueste")
     gruppe.add_argument("--kennung", help="Eintrag des Verlaufs mit dieser Kennung")
+    parser.add_argument("--ganz", action="store_true",
+                        help="die ganze Antwort statt der Sprechmarke, ohne Code, höchstens "
+                             f"rund {HOERBAR_WOERTER_MAX} Wörter")
     args = parser.parse_args(argumente)
     if args.nummer is None and args.kennung is None:
-        return nochmal()
+        if not args.ganz:
+            return nochmal()
+        args.nummer = 1
     if args.kennung is not None and not VERLAUF_KENNUNG.match(args.kennung):
         log.error("Keine gültige Kennung: %s", args.kennung)
         return 1
@@ -2772,9 +3169,21 @@ def nochmal_befehl(argumente: list[str]) -> int:
     else:
         eintrag = eintraege[args.nummer - 1] if args.nummer <= len(eintraege) else None
     if eintrag is None:
-        log.error("Diesen Eintrag gibt es im Verlauf nicht (mehr)")
+        log.error("Der Verlauf ist leer" if not eintraege
+                  else "Diesen Eintrag gibt es im Verlauf nicht (mehr)")
         return 1
-    return verlauf_spielen(eintrag)
+    if not args.ganz:
+        return verlauf_spielen(eintrag)
+    antwort = eintrag.get("antwort")
+    if not isinstance(antwort, str) or not antwort.strip():
+        # Ältere Einträge, Aufträge anderer Geräte und der Zug von /sprechen ganz
+        log.error("Für diesen Eintrag steht nur die Kurzfassung im Verlauf")
+        return 1
+    text = hoerbar(antwort)
+    if not text.strip():
+        log.error("In dieser Antwort steht nichts zum Vorlesen")
+        return 1
+    return verlauf_spielen(eintrag, text)
 
 
 def hinweis(eingabe: dict) -> str:
@@ -4591,9 +5000,18 @@ def main() -> int:
                               "reason": stumm_schalten(schalter == "stumm", frist, unverstanden)},
                              ensure_ascii=False))
             return 0
+        # /sprechen ganz geht an Claude (sprechen.md, „Bei ganz“), außer niemand hörte die Antwort
+        ganz = ganz_aus_eingabe(prompt)
+        satz = ganz_sperre(prompt, sitzung, eingabe) if ganz else ""
+        if satz:
+            print(json.dumps({"decision": "block", "reason": satz}, ensure_ascii=False))
+            return 0
         gesprochen_vergessen(sitzung)
         angesagt_vergessen(sitzung)
         abgebrochen_vergessen(sitzung)
+        ganz_vergessen(sitzung)
+        if ganz:
+            ganz_merken(sitzung)
         neu = modus_aus_eingabe(prompt)
         if neu and sitzung:
             try:
@@ -4621,6 +5039,8 @@ def main() -> int:
     # wartende Antworten anderer Sitzungen. Nur mit festem Satz, eine Marke allein ist eine
     # gewöhnliche Antwort
     vorrang = False
+    # Ganze Antwort für den Verlauf (nochmal --ganz), nur aus dem Stop-Zweig
+    fuer_verlauf = ""
     if args.ereignis == "notification":
         text = hinweis(eingabe)
         # Erst die Antwort, dann der Satz, warum Claude wartet; hinweis prüft den Modus
@@ -4657,13 +5077,19 @@ def main() -> int:
         text = ""
     else:
         antwort = str(eingabe.get("last_assistant_message", ""))
+        # Die Antwort auf /sprechen ganz ist nur der Satz „Ich lese … vor“; nochmal --ganz soll
+        # danach weiter die Antwort davor finden
+        if not ganz_einloesen(sitzung):
+            fuer_verlauf = antwort
         gefunden = marke_finden(antwort)
         text = gefunden or ""
         if text and gesprochen_von(sitzung, text) == GESPROCHEN_HINWEIS:
             # Die Marke stand vor einer Rückfrage und klang schon; danach kam kein neuer Text.
-            # Kein Ersatzsatz: Er sagte „Fertig“, obwohl die Antwort schon gesprochen ist
+            # Kein Ersatzsatz: Er sagte „Fertig“, obwohl die Antwort schon gesprochen ist. Den
+            # Eintrag schrieb der Hook der Rückfrage, die ganze Antwort kommt erst jetzt
             log.info("Marke schon vor der Rückfrage gesprochen")
             gesprochen_merken(sitzung, text, GESPROCHEN_STOP)
+            verlauf_ergaenzen(sitzung, text, fuer_verlauf)
             return 0
         if text:
             gesprochen_merken(sitzung, text, GESPROCHEN_STOP)
@@ -4679,7 +5105,8 @@ def main() -> int:
             # sie sich nachhören lässt, ein Ersatzsatz klingt auch nicht. Im Fernbetrieb prüft
             # der Rechner dort (PROJEKT_VARIABLE)
             if marke:
-                verlauf_merken(eingabe, marke, projekt_stimme(eingabe), still=STILL_PROJEKT)
+                verlauf_merken(eingabe, marke, projekt_stimme(eingabe), still=STILL_PROJEKT,
+                               antwort=fuer_verlauf)
             log.info("Projekt %s ist stumm, die Antwort bleibt still", projekt_name)
             return 0
         if projekt_name:
@@ -4695,8 +5122,10 @@ def main() -> int:
                 grund = "Antwort ohne Sprechmarke"
             protokollieren(f"{grund}, Ersatzsatz ({_kennung(sitzung)})")
             text = ERSATZ
+            # Mit Eintrag, damit sich gerade diese Antwort ganz vorlesen lässt
+            marke = ERSATZ if fuer_verlauf else ""
     if text:
-        sprechen_lassen(eingabe, text, marke, vorrang)
+        sprechen_lassen(eingabe, text, marke, vorrang, antwort=fuer_verlauf)
     return 0
 
 
