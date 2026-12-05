@@ -702,6 +702,9 @@ class SperreDesPlayers(unittest.TestCase):
         self.assertNotEqual(self.gespielt, [])
         # Ein Wort statt einer PID: Das Stoppwort schickt SIGTERM an die PID dort
         self.assertEqual(self.beim_spielen[0].split()[0], self.s.SPERRE_HALTER)
+        # Liegt der erste Ton beim Player, dämpft die Wache sofort (daempfen.py, SPIELT)
+        self.assertEqual(self.beim_spielen[0].split()[2:], [str(os.getpid()),
+                                                             self.s.SPERRE_SPIELT])
         self.assertEqual(self.beim_spielen[1], "belegt")
         self.assertFalse(self._belegt())
         self.assertFalse(auftrag.ergebnis["abgebrochen"])

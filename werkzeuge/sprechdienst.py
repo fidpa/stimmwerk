@@ -359,9 +359,14 @@ def mit_lautstaerke(basis):
 # der Pause bei belegtem Mikrofon, auch ohne eigene Wiedergabe (Geraetesperre), damit dann auch
 # kein anderer Rechner hier spielt. Statt einer PID steht SPERRE_HALTER in der Datei: Das
 # Stoppwort schickt SIGTERM an die PID dort und beendete sonst den ganzen Dienst. Was der Dienst
-# spielt, stoppt der Hook über den Socket (--sonst-aktuell)
+# spielt, stoppt der Hook über den Socket (--sonst-aktuell). Die eigene PID steht als drittes
+# Feld dahinter, für die Wache des Dämpfens (daempfen.py), die den Dienst vom Dämpfen ausnimmt;
+# alle Leser nehmen nur die ersten zwei Felder. Liegt der erste Ton eines Auftrags beim Player,
+# kommt SPERRE_SPIELT als viertes Feld dazu: Die Wache dämpft dann sofort statt erst eine Weile
+# nach dem Sperren, denn gesperrt wird schon vor dem Rechnen des ersten Satzes
 SPERRE = "player.lock"
 SPERRE_HALTER = "dienst"
+SPERRE_SPIELT = "spielt"
 SPERRE_ALTER = 600  # Sekunden; ein älterer Halter mit PID gilt als hängend, wie in SPERRE_PY
 SPERRE_RUNDE = 0.2  # Sekunden zwischen zwei Versuchen
 # Reihenfolge der Warteschlange (Warteschlange): erst Aufträge mit Vorrang samt den wartenden
@@ -1856,6 +1861,9 @@ class Dienst:
                         break
                     pausiert = self.pause
                     if not pausiert:
+                        if not eingereiht:
+                            # Erster Ton: Die Wache des Dämpfens wartet nicht länger
+                            self.geraetesperre.spielt()
                         self.player.queue_audio(audio)
                         eingereiht.append([audio, satz, absatzende, False, False])
                 if pausiert:
@@ -2069,6 +2077,7 @@ class Geraetesperre:
     def __init__(self):
         self._lock = threading.Lock()
         self._datei = None
+        self._spielt = False  # SPERRE_SPIELT steht schon in der Datei
         self.halter: set[str] = set()
 
     def nehmen(self, halter: str) -> tuple[bool | None, str]:
@@ -2093,14 +2102,29 @@ class Geraetesperre:
                     return False, inhalt
                 datei.seek(0)
                 datei.truncate()
-                datei.write(f"{SPERRE_HALTER} {int(time.time())}")
+                datei.write(f"{SPERRE_HALTER} {int(time.time())} {os.getpid()}")
                 datei.flush()
             except OSError as e:
                 datei.close()
                 return None, str(e)
             self._datei = datei
+            self._spielt = False
             self.halter.add(halter)
             return True, ""
+
+    def spielt(self) -> None:
+        """SPERRE_SPIELT einmal hinter den Inhalt der Sperrdatei, solange der Dienst sie hält
+        (die Datei ist zum Anhängen geöffnet). Ein Fehler beim Schreiben ändert nur, wann die
+        Wache dämpft."""
+        with self._lock:
+            if self._datei is None or self._spielt:
+                return
+            try:
+                self._datei.write(f" {SPERRE_SPIELT}")
+                self._datei.flush()
+            except OSError as e:
+                log.info("Sperrdatei nicht ergänzt: %s", e)
+            self._spielt = True
 
     def freigeben(self, halter: str) -> None:
         with self._lock:

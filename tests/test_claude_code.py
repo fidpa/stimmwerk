@@ -4216,6 +4216,186 @@ class Mikrofon(unittest.TestCase):
             self.assertIn("nur unter macOS", self.c._mikrofon_pruefen("", None)[0])
 
 
+class Shortcuts:
+    """Steht für `shortcuts` samt SoundSource: list und run von „lesen“ und „setzen“ der
+    Kurzbefehle aus daempfen.py. Kein Test startet ein echtes `shortcuts`."""
+
+    def __init__(self, modul, quellen=None, da=True):
+        self.modul = modul
+        self.quellen = dict(quellen or {})
+        self.da = da
+
+    def __call__(self, argv, eingabe, frist):
+        if argv[:2] == ["shortcuts", "list"]:
+            return 0, (f"{self.modul.KURZBEFEHL_LESEN} (L)\n{self.modul.KURZBEFEHL_SETZEN} (S)\n"
+                       if self.da else "")
+        if argv[:2] == ["shortcuts", "run"] and argv[2] == "L":
+            ziel = Path(argv[argv.index("-o") + 1])
+            ziel.write_text(self.modul.KOPFZEILE + "\n" + "".join(
+                f"{n}\t{v}\n" for n, v in self.quellen.items()), encoding="utf-8")
+            return 0, ""
+        if argv[:2] == ["shortcuts", "run"] and argv[2] == "S":
+            for name, wert in json.loads(eingabe).items():
+                name = name.replace(self.modul.PUNKT, ".")
+                if name in self.quellen:
+                    self.quellen[name] = wert
+            return 1, ""
+        raise AssertionError(f"unerwarteter Aufruf {argv}")
+
+
+class Daempfen(unittest.TestCase):
+    """daempfen [an|aus|wache|kurzbefehle] und daempfung [PROZENT]: Schalter und Stärke neben
+    player.lock, Zurückstellen über SoundSource, die Zeilen in pruefen und die Namen, die App
+    und daempfen.py ebenso nennen."""
+
+    def setUp(self):
+        import claude_sprechen
+        self.c = claude_sprechen
+        self.tmp = Path(tempfile.mkdtemp(prefix="daempfen"))
+        self.addCleanup(shutil.rmtree, self.tmp)
+        self.ordner = self.tmp / "stimmwerk"
+        patch = mock.patch.object(claude_sprechen, "player_sperre",
+                                  return_value=self.ordner / "player.lock")
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def _aufruf(self, befehl, *argumente: str) -> tuple[int, str]:
+        aus = io.StringIO()
+        with mock.patch("sys.stdout", aus), mock.patch("sys.stderr", io.StringIO()):
+            try:
+                rc = befehl(list(argumente))
+            except SystemExit as e:
+                rc = e.code
+        return rc, aus.getvalue()
+
+    def test_an_aus_und_lesen(self):
+        befehl = self.c.daempfen_befehl
+        with mock.patch.object(self.c.sys, "platform", "darwin"):
+            self.assertEqual(self._aufruf(befehl, "--json"), (0, '{"daempfen": false}\n'))
+            self.assertEqual(self._aufruf(befehl, "an", "--json"), (0, '{"daempfen": true}\n'))
+            self.assertTrue((self.ordner / "daempfen").exists())
+            self.assertEqual(self._aufruf(befehl), (0, "Andere Töne dämpfen an\n"))
+            self.assertEqual(self._aufruf(befehl, "aus"), (0, "Andere Töne dämpfen aus\n"))
+        self.assertFalse((self.ordner / "daempfen").exists())
+        self.assertEqual(self._aufruf(befehl, "laut"), (2, ""))
+
+    def test_nur_unter_macos(self):
+        with mock.patch.object(self.c.sys, "platform", "linux"), \
+                self.assertLogs("claude_sprechen", "ERROR"):
+            self.assertEqual(self._aufruf(self.c.daempfen_befehl, "an"), (1, ""))
+            self.assertEqual(self._aufruf(self.c.daempfen_befehl, "wache"), (1, ""))
+        self.assertFalse((self.ordner / "daempfen").exists())
+        # aus räumt überall auf
+        self.assertEqual(self._aufruf(self.c.daempfen_befehl, "aus", "--json"),
+                         (0, '{"daempfen": false}\n'))
+
+    def test_staerke_setzen_und_lesen(self):
+        befehl = self.c.daempfung_befehl
+        self.assertEqual(self._aufruf(befehl, "--json"), (0, '{"daempfung": 50}\n'))
+        self.assertEqual(self._aufruf(befehl, "30%", "--json"), (0, '{"daempfung": 30}\n'))
+        self.assertEqual((self.ordner / "daempfung").read_text(), "30\n")
+        self.assertEqual(self._aufruf(befehl, "0"), (0, "Andere Töne beim Sprechen mit 0 %\n"))
+        for falsch in ("101", "-1", "viel"):
+            self.assertEqual(self._aufruf(befehl, falsch)[0], 2)
+        (self.ordner / "daempfung").write_text("kaputt\n")
+        self.assertEqual(self.c.daempfung_lesen(), self.c.DAEMPFUNG_VORGABE)
+
+    def test_gleiche_lesart_wie_daempfen_py(self):
+        modul = self.c.daempfen_modul()
+        self.ordner.mkdir(parents=True)
+        for inhalt in ("", "75\n", "300\n", "x\n", " 12 \n"):
+            (self.ordner / "daempfung").write_text(inhalt)
+            self.assertEqual(self.c.daempfung_lesen(), modul.staerke_lesen(self.ordner), inhalt)
+        self.assertEqual((self.c.DAEMPFEN, self.c.DAEMPFUNG, self.c.DAEMPFUNG_VORGABE),
+                         (modul.SCHALTER, modul.DAEMPFUNG, modul.STAERKE_VORGABE))
+
+    def test_pruefen(self):
+        with mock.patch.object(self.c.sys, "platform", "linux"):
+            self.assertIn("nur unter macOS", self.c._daempfen_pruefen())
+        modul = self.c.daempfen_modul()
+        echt = modul.Kurzbefehle
+        for wache, soundsource, da, erwartet in (
+                (False, False, False, "keine Wache läuft"),
+                (True, False, False, "mit 50 %; die Mac-App dämpft"),
+                (True, True, False, "die Kurzbefehle dafür fehlen"),
+                (True, True, True, "die Mac-App dämpft über SoundSource")):
+            attrappe = Shortcuts(modul, da=da)
+            with mock.patch.object(self.c.sys, "platform", "darwin"), \
+                    mock.patch.object(self.c, "daempfen_modul", return_value=modul), \
+                    mock.patch.object(modul, "sperre_pruefen", return_value=(wache, "")), \
+                    mock.patch.object(modul, "soundsource_laeuft", return_value=soundsource), \
+                    mock.patch.object(modul, "Kurzbefehle", lambda a=attrappe: echt(a)):
+                self.assertIn(erwartet, self.c._daempfen_pruefen())
+
+    def mit_sicherung(self, modul):
+        self.ordner.mkdir(parents=True, exist_ok=True)
+        modul.sicherung_schreiben(self.ordner, {"seit": 1_000_000, "gedaempft": {
+            "Safari": {"normal": 100, "ziel": 25}}})
+
+    def test_aus_stellt_zurueck_wenn_keine_wache_laeuft(self):
+        modul = self.c.daempfen_modul()
+        echt = modul.Kurzbefehle
+        for wache, soundsource, erwartet in ((True, True, 25), (False, False, 25),
+                                             (False, True, 100)):
+            self.mit_sicherung(modul)
+            attrappe = Shortcuts(modul, {"Safari": 25})
+            with mock.patch.object(self.c.sys, "platform", "darwin"), \
+                    mock.patch.object(self.c, "daempfen_modul", return_value=modul), \
+                    mock.patch.object(modul, "sperre_pruefen", return_value=(wache, "")), \
+                    mock.patch.object(modul, "soundsource_laeuft", return_value=soundsource), \
+                    mock.patch.object(modul, "Kurzbefehle", lambda a=attrappe: echt(a)):
+                self.assertEqual(self._aufruf(self.c.daempfen_befehl, "aus", "--json"),
+                                 (0, '{"daempfen": false}\n'))
+            self.assertEqual(attrappe.quellen["Safari"], erwartet, (wache, soundsource))
+        self.assertFalse((self.ordner / modul.SICHERUNG).exists())
+
+    def test_kurzbefehle(self):
+        modul = self.c.daempfen_modul()
+        with mock.patch.object(self.c.sys, "platform", "darwin"), \
+                mock.patch.object(self.c, "daempfen_modul", return_value=modul), \
+                mock.patch.object(modul, "soundsource_laeuft", return_value=False):
+            rc, aus = self._aufruf(self.c.daempfen_befehl, "kurzbefehle", "--json")
+        self.assertEqual(rc, 1)
+        self.assertIn("SoundSource läuft nicht", json.loads(aus)["meldung"])
+        aufrufe = []
+
+        def einrichten(kb, ordner, melden):
+            aufrufe.append(ordner)
+            return True, "eingerichtet"
+
+        with mock.patch.object(self.c.sys, "platform", "darwin"), \
+                mock.patch.object(self.c, "daempfen_modul", return_value=modul), \
+                mock.patch.object(modul, "soundsource_laeuft", return_value=True), \
+                mock.patch.object(modul, "einrichten", einrichten), \
+                mock.patch.dict(os.environ, {"SPRECHDIENST_SOCKET": str(self.tmp / "d.sock")}):
+            self.assertEqual(self._aufruf(self.c.daempfen_befehl, "kurzbefehle", "--json"),
+                             (0, '{"kurzbefehle": true, "meldung": "eingerichtet"}\n'))
+        self.assertEqual(aufrufe, [self.tmp / "kurzbefehle"])
+        with mock.patch.object(self.c.sys, "platform", "linux"), \
+                self.assertLogs("claude_sprechen", "ERROR"):
+            self.assertEqual(self._aufruf(self.c.daempfen_befehl, "kurzbefehle"), (1, ""))
+
+    def test_sicherung_in_pruefen_auch_ohne_schalter(self):
+        modul = self.c.daempfen_modul()
+        with mock.patch.object(self.c.sys, "platform", "darwin"), \
+                mock.patch.object(self.c, "daempfen_modul", return_value=modul):
+            self.assertIsNone(self.c._soundsource_pruefen())
+            self.mit_sicherung(modul)
+            self.assertIn("in SoundSource gedämpft", self.c._soundsource_pruefen())
+        with mock.patch.object(self.c.sys, "platform", "linux"):
+            self.assertIsNone(self.c._soundsource_pruefen())
+
+    def test_app_nennt_dieselben_dateien(self):
+        import re
+        kennung = (SKRIPT.parent.parent.parent / "app" / "Quellen" / "Stimmwerk"
+                   / "Kennung.swift").read_text(encoding="utf-8")
+        werte = dict(re.findall(r'static let (\w+) = "([^"]*)"', kennung))
+        self.assertEqual((werte.get("daempfenDatei"), werte.get("daempfungDatei")),
+                         (self.c.DAEMPFEN, self.c.DAEMPFUNG))
+        vorgabe = re.search(r"static let daempfungVorgabe = (\d+)", kennung)
+        self.assertEqual(int(vorgabe.group(1)), self.c.DAEMPFUNG_VORGABE)
+
+
 class ProjektStumm(unittest.TestCase):
     """Projekte auf Zeit stumm: Datei, Merkmal SPRECHEN_PROJEKT, Prüfung im Stop-Zweig,
     Unterbefehle und Prompt-Hook. Ein falsches sprechen.sh schreibt das Merkmal und seine

@@ -46,6 +46,11 @@ Usage (als Hook, Eingabe ist das Hook-JSON auf stdin; Einrichtung: README.md dan
     python3 integrationen/claude-code/claude_sprechen.py mikrofon [an|aus] [--json]
         Pause, solange ein anderes Programm das Mikrofon benutzt, nur macOS; Exit 1, wenn das
         hier nicht geht
+    python3 integrationen/claude-code/claude_sprechen.py daempfen [an|aus|wache|kurzbefehle]
+        [--json]   andere Töne leiser, solange hier Stimmwerk klingt, nur macOS und nur mit der
+        Mac-App; kurzbefehle richtet die Kurzbefehle für SoundSource ein
+    python3 integrationen/claude-code/claude_sprechen.py daempfung [PROZENT] [--json]
+        wie laut andere Töne dabei bleiben, 0 bis 100 (Vorgabe 50)
     python3 integrationen/claude-code/claude_sprechen.py datei TEXT   Datei ohne .venv, Ton über ssh
 
 Was die Hooks tun, wann sie stumm bleiben und wie Fernbetrieb und Gerätewahl zusammenspielen,
@@ -128,6 +133,13 @@ steht in README.md daneben; hier nur das Nötigste zum Lesen des Codes:
   Solange sie liegt, hält der Dienst hier an, wenn ein anderes Programm das Mikrofon benutzt
   (sprechdienst.py, _mikrofon_wache, über mikrofon.py), und hält dabei auch player.lock, damit
   kein anderer Rechner hier spielt. Ein Gerät ohne eigenen Dienst pausiert nicht.
+- daempfen an (Menü der App) legt die Datei DAEMPFEN neben player.lock nur auf diesem Gerät an,
+  daempfung (Regler der App) die Stärke daneben. Die App startet daempfen wache
+  (werkzeuge/daempfen.py), die player.lock beobachtet, ohne die Sperre zu nehmen. Solange hier
+  etwas klingt, nimmt die App mit einem Process-Tap von Core Audio allen anderen Programmen den
+  Ton ab; läuft SoundSource, stellt die Wache stattdessen dessen Regler über zwei Kurzbefehle
+  leiser (daempfen kurzbefehle richtet sie ein) und sichert die Werte in daempfen.soundsource.
+  Ohne App, unter Linux und unter Windows dämpft nichts.
 - Unter Windows (WINDOWS) ohne SPERRE_PY: Gespielt wird immer im Hintergrundprozess mit ffplay,
   ob der Ton aus dem Fernbetrieb kommt oder vom Dienst hier (nach einrichten.sh, Vulkan-Karte;
   er liefert nur, kern_befehl). Der Hintergrundprozess sperrt mit msvcrt, nennt sich in
@@ -547,6 +559,8 @@ SPIELER_WAHL = (
 # zu Beginn der Pause hält, beendet er dann.
 # Statt einer PID steht dann ein Wort in der Datei: int() scheitert daran, und weder das Warten
 # hier noch STOPP_PY beenden den Dienst. Was er spielt, stoppt der Hook über dessen Socket.
+# Nach Wort und Zeit folgt die PID des Dienstes, für die Wache des Dämpfens (daempfen.py): Sie
+# nimmt ihn vom Dämpfen aus. Sie liest die Sperre mit F_GETLK, ohne sie zu nehmen.
 # Mit Sperre ist der Player ein Kind, und der Halter schreibt den Ton neben der Sperrdatei mit
 # (LETZTE_PCM, auch abgebrochen): „Nochmal“ spielt ihn auf dem Gerät, das ihn gespielt hat.
 # Liest der Halter eine Datei, ist das „Nochmal“, und er schreibt nicht mit: Ein Stopp
@@ -569,6 +583,11 @@ LETZTE_PCM = "letzte.pcm"
 STUMM = "stumm"
 LAUTSTAERKE = "lautstaerke"
 MIKROFON = "mikrofon"  # Schalter der Pause bei belegtem Mikrofon (mikrofon_befehl)
+# Andere Töne dämpfen, solange hier etwas klingt (daempfen_befehl, werkzeuge/daempfen.py): der
+# Schalter und die Stärke in Prozent (Regler der App), wie SCHALTER und DAEMPFUNG dort
+DAEMPFEN = "daempfen"
+DAEMPFUNG = "daempfung"
+DAEMPFUNG_VORGABE = 50  # Prozent, wie STAERKE_VORGABE in daempfen.py
 STUMM_RC = 75  # kein Fehler des Players, abspielen meldet es als stumm
 SPERRE_ALTER = 600  # Sekunden; eine gesprochene Antwort dauert selten eine Minute
 SPERRE_PY = (
@@ -2541,6 +2560,151 @@ def mikrofon_befehl(argumente: list[str]) -> int:
     return 0
 
 
+def daempfen_an() -> bool:
+    return player_sperre().with_name(DAEMPFEN).exists()
+
+
+def daempfen_skript() -> Path:
+    """werkzeuge/daempfen.py neben sprechen.sh, im Klon wie im Bundle der App."""
+    return sprechen_sh().parent / "werkzeuge" / "daempfen.py"
+
+
+def daempfen_modul():
+    """daempfen.py, geladen erst im Befehl, damit kein Hook es lädt."""
+    spec = importlib.util.spec_from_file_location("daempfen", daempfen_skript())
+    modul = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(modul)
+    return modul
+
+
+def daempfung_lesen() -> int:
+    """Stärke in Prozent aus DAEMPFUNG neben player.lock, nach denselben Regeln wie
+    staerke_lesen in daempfen.py: ohne Datei oder ohne Zahl 50, über 100 gilt 100."""
+    try:
+        inhalt = player_sperre().with_name(DAEMPFUNG).read_text(encoding="utf-8",
+                                                                errors="replace")
+    except OSError:
+        return DAEMPFUNG_VORGABE
+    zeile = (inhalt.splitlines()[:1] or [""])[0].strip()
+    if not zeile or zeile.strip("0123456789"):
+        return DAEMPFUNG_VORGABE
+    return min(int(zeile), 100)
+
+
+
+def daempfen_befehl(argumente: list[str]) -> int:
+    """daempfen [an|aus|wache|kurzbefehle] [--json]: andere Töne leiser, solange hier Stimmwerk
+    klingt. an und aus schalten auf diesem Gerät (Datei DAEMPFEN neben player.lock), ohne Angabe
+    nur lesen; mit --json als {"daempfen": true|false}. Dämpfen tut die Mac-App: Sie startet
+    daempfen wache, solange der Schalter an ist, und legt den Tap an (Daempfer.swift); läuft
+    SoundSource, dämpft die Wache über dessen Kurzbefehle. Ohne App wirkt der Schalter nicht.
+    wache läuft, bis der Schalter fehlt oder SIGTERM kommt, Exit 3, wenn nach 40 s noch eine
+    andere läuft. aus stellt in SoundSource gedämpfte Quellen zurück, wenn keine Wache läuft
+    (sonst tut die es beim Beenden). kurzbefehle erzeugt die beiden Kurzbefehle, öffnet sie zum
+    Import und ruft sie einmal auf, mit --json als {"kurzbefehle": true|false, "meldung": …};
+    Exit 1, wenn das nicht gelang. Nur macOS: an, wache und kurzbefehle enden sonst mit Exit 1."""
+    parser = argparse.ArgumentParser(prog="claude_sprechen.py daempfen",
+                                     description="Andere Töne dämpfen, solange Stimmwerk spricht")
+    parser.add_argument("schalter", nargs="?", choices=("an", "aus", "wache", "kurzbefehle"),
+                        help="ohne Angabe nur lesen")
+    parser.add_argument("--json", action="store_true", help="Ergebnis als JSON")
+    args = parser.parse_args(argumente)
+    if args.schalter in ("an", "wache", "kurzbefehle") and sys.platform != "darwin":
+        log.error("Andere Töne dämpfen geht nur unter macOS")
+        return 1
+    if args.schalter in ("wache", "kurzbefehle"):
+        try:
+            modul = daempfen_modul()
+        # Breit: ein fehlendes oder kaputtes daempfen.py soll melden, nicht mit Traceback enden
+        except Exception as e:
+            log.error("daempfen.py nicht ladbar: %s", e)
+            return 1
+        if args.schalter == "kurzbefehle":
+            return _kurzbefehle_einrichten(modul, args.json)
+        sperre = player_sperre()
+        zustand = Path(os.environ.get("SPRECHDIENST_SOCKET") or DIENST_SOCKET)
+        return modul.wache_laufen(sperre.parent, sperre, zustand.with_suffix(".zustand"))
+    datei = player_sperre().with_name(DAEMPFEN)
+    try:
+        if args.schalter == "an":
+            _ersetzen(datei, b"")
+        elif args.schalter == "aus":
+            datei.unlink(missing_ok=True)
+    except OSError as e:
+        log.error("Schalter des Dämpfens nicht schreibbar: %s", e)
+        return 1
+    if args.schalter == "aus" and sys.platform == "darwin":
+        _soundsource_zurueckstellen()
+    an = daempfen_an()
+    print(json.dumps({"daempfen": an}) if args.json
+          else f"Andere Töne dämpfen {'an' if an else 'aus'}")
+    return 0
+
+
+def _kurzbefehle_einrichten(modul, als_json: bool) -> int:
+    """daempfen kurzbefehle: einrichten() aus daempfen.py, nur mit laufendem SoundSource. Die
+    signierten Dateien liegen nur bis zum Import unter dem Cache des Dienstes."""
+    if not modul.soundsource_laeuft():
+        ok, meldung = False, ("SoundSource läuft nicht. Die Kurzbefehle bedienen SoundSource; "
+                              "ohne SoundSource dämpft die App ohne sie")
+    else:
+        ordner = Path(os.environ.get("SPRECHDIENST_SOCKET") or DIENST_SOCKET).parent
+        ok, meldung = modul.einrichten(modul.Kurzbefehle(), ordner / "kurzbefehle",
+                                       melden=log.info)
+    if als_json:
+        print(json.dumps({"kurzbefehle": ok, "meldung": meldung}, ensure_ascii=False))
+    else:
+        print(meldung)
+    return 0 if ok else 1
+
+
+def _soundsource_zurueckstellen() -> None:
+    """Nach daempfen aus: Quellen, die in SoundSource gedämpft sind, zurückstellen, aber nur,
+    wenn keine Wache läuft (sonst tut die es beim Beenden) und SoundSource läuft. Meldet nur."""
+    try:
+        modul = daempfen_modul()
+        ordner = player_sperre().parent
+        if not modul.sicherung_lesen(ordner).get("gedaempft"):
+            return
+        laeuft, _ = modul.sperre_pruefen(ordner / modul.WACHE_SPERRE)
+        if laeuft or not modul.soundsource_laeuft():
+            return
+        _, rest = modul.zurueckstellen(modul.Kurzbefehle(), ordner)
+    # Breit: Das Ausschalten selbst ist schon geschehen und soll nicht mit Traceback enden
+    except Exception as e:
+        log.error("Zurückstellen in SoundSource ging nicht: %s", e)
+        return
+    if rest:
+        log.info("%s Quelle(n) in SoundSource noch gedämpft, weil sie gerade nicht spielen; "
+                 "daempfen aus stellt sie zurück, sobald sie wieder spielen", rest)
+
+
+def daempfung_befehl(argumente: list[str]) -> int:
+    """daempfung [PROZENT] [--json]: wie laut andere Töne bleiben, während Stimmwerk spricht,
+    0 (stumm) bis 100 (unverändert), Vorgabe 50; Regler der App. Gilt nur, wenn daempfen an ist,
+    und nur auf diesem Gerät. Gibt den Wert aus, mit --json als {"daempfung": N}; Exit 2 bei
+    falschem Aufruf, 1, wenn die Datei nicht schreibbar ist."""
+    parser = argparse.ArgumentParser(prog="claude_sprechen.py daempfung",
+                                     description="Stärke des Dämpfens lesen oder setzen")
+    parser.add_argument("prozent", nargs="?", help="0 bis 100; ohne Angabe nur lesen")
+    parser.add_argument("--json", action="store_true", help="Ergebnis als JSON")
+    args = parser.parse_args(argumente)
+    if args.prozent is not None:
+        wert = args.prozent.strip()
+        wert = wert[:-1].strip() if wert.endswith("%") else wert
+        if not wert or wert.strip("0123456789") or int(wert) > 100:
+            parser.error(f"„{args.prozent}“ ist keine Zahl von 0 bis 100")
+        try:
+            _ersetzen(player_sperre().with_name(DAEMPFUNG), f"{int(wert)}\n".encode())
+        except OSError as e:
+            log.error("Stärke des Dämpfens nicht schreibbar: %s", e)
+            return 1
+    wert = daempfung_lesen()
+    print(json.dumps({"daempfung": wert}) if args.json
+          else f"Andere Töne beim Sprechen mit {wert} %")
+    return 0
+
+
 def sprechen_lassen(eingabe: dict, text: str, marke: str = "", vorrang: bool = False,
                     antwort: str = "") -> None:
     """Text mit Stimme, Sitzung und Ansage an den Dienst. marke ist der Teil des Textes, der aus
@@ -3804,6 +3968,46 @@ MIKROFON_AUSNEHMEN = (f"ein Programm, das es dauerhaft hält, nimmt einstellen "
                       f"{MIKROFON_IGNORIEREN}=… mit seiner Bundle-ID aus")
 
 
+def _daempfen_pruefen() -> str:
+    """Zeile Dämpfen in pruefen, wenn der Schalter liegt. Ob eine Wache läuft, fragt F_GETLK auf
+    ihre Sperre, ohne sie zu nehmen: Eine Wache, die gerade startet, endete sonst mit Exit 3."""
+    if sys.platform != "darwin":
+        return "andere Töne dämpfen geht nur unter macOS; daempfen aus räumt auf"
+    staerke = f"andere Töne beim Sprechen mit {daempfung_lesen()} %"
+    try:
+        modul = daempfen_modul()
+        laeuft, _ = modul.sperre_pruefen(player_sperre().with_name(modul.WACHE_SPERRE))
+        soundsource = modul.soundsource_laeuft()
+        kurzbefehle = soundsource and modul.Kurzbefehle().da()
+    # Breit: ein fehlendes oder kaputtes daempfen.py soll nur die Zeile ändern
+    except Exception as e:
+        return f"{staerke}, aber daempfen.py ist nicht ladbar ({e})"
+    if soundsource and not kurzbefehle:
+        return (f"{staerke}, aber SoundSource läuft, und die Kurzbefehle dafür fehlen: Ohne sie "
+                "dämpft Stimmwerk nicht, solange SoundSource läuft. daempfen kurzbefehle "
+                "richtet sie ein, in der App der Eintrag „Kurzbefehle für SoundSource "
+                "einrichten“")
+    if laeuft:
+        return f"{staerke}; die Mac-App dämpft" + (" über SoundSource" if soundsource else "")
+    return (f"{staerke}, aber keine Wache läuft: Das Dämpfen wirkt nur, solange die Mac-App "
+            "läuft" + ("" if soundsource else " und Zugriff auf Systemaudio hat"))
+
+
+def _soundsource_pruefen() -> str | None:
+    """Zeile SoundSource in pruefen, wenn Quellen dort gedämpft gesichert sind, auch bei
+    ausgeschaltetem Dämpfen; sonst None."""
+    if sys.platform != "darwin":
+        return None
+    try:
+        modul = daempfen_modul()
+        ordner = player_sperre().parent
+        laeuft, _ = modul.sperre_pruefen(ordner / modul.WACHE_SPERRE)
+        return modul.sicherung_beschreiben(ordner, laeuft)
+    # Breit: ein fehlendes oder kaputtes daempfen.py zeigt schon die Zeile Dämpfen
+    except Exception:
+        return None
+
+
 def _mikrofon_pruefen(ziel: str, status: dict | None) -> tuple[str, bool, bool]:
     """Zeile Mikrofon in pruefen, wenn der Schalter liegt: (Text, Problem, Hinweis). Läuft der
     Dienst hier, gilt sein Status; sonst fragt mikrofon.py mit dem Python des Kerns."""
@@ -4087,6 +4291,11 @@ def pruefen(als_json: bool = False) -> int:
     if mikrofon_an():
         text, problem, hinweis = _mikrofon_pruefen(ziel, status_hier)
         melden("Mikrofon", text, problem, hinweis)
+    if daempfen_an():
+        melden("Dämpfen", _daempfen_pruefen(), hinweis=True)
+    soundsource = _soundsource_pruefen()
+    if soundsource:
+        melden("SoundSource", soundsource, hinweis=True)
 
     if als_json:
         # hooks_kern: die Hook-Skripte, die settings.json aufruft. Die App ruft für Probe,
@@ -4861,6 +5070,11 @@ def main() -> int:
     if sys.argv[1:2] == ["mikrofon"]:
         logging.basicConfig(stream=sys.stderr, level=logging.INFO, format="%(message)s")
         return mikrofon_befehl(sys.argv[2:])
+    if sys.argv[1:2] in (["daempfen"], ["daempfung"]):
+        logging.basicConfig(stream=sys.stderr, level=logging.INFO, format="%(message)s")
+        if sys.argv[1] == "daempfen":
+            return daempfen_befehl(sys.argv[2:])
+        return daempfung_befehl(sys.argv[2:])
     # Verlauf und Nochmal: Die Einstellungsdatei gilt, weil Gerätewahl und Player daraus kommen
     if sys.argv[1:2] in (["verlauf"], ["nochmal"]):
         logging.basicConfig(stream=sys.stderr, level=logging.INFO, format="%(message)s")

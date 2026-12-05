@@ -159,6 +159,37 @@ enum Texte {
     static let mikrofon = "Pause bei Mikrofon"
     static let mikrofonKernZuAlt = "Die eingetragene Installation kennt die Pause bei belegtem "
         + "Mikrofon noch nicht. Aktualisiere sie oder stelle im Gesprächsmodus auf die App um."
+    static let daempfen = "Andere Töne dämpfen"
+    /// Neben dem Regler der Stärke und als Tooltip
+    static let daempfung = "Andere Töne"
+    static let daempfungHilfe = "Wie laut andere Programme bleiben, während Stimmwerk spricht"
+    static let daempfenKernZuAlt = "Die eingetragene Installation kennt das Dämpfen anderer Töne "
+        + "noch nicht. Aktualisiere sie oder stelle im Gesprächsmodus auf die App um."
+    /// Hinweis am Eintrag, wenn die Wache wiederholt endet oder Core Audio nicht antwortet
+    static let daempfenGestoert = "Dämpfen gestört, siehe Protokoll"
+    static let daempfenGestoertHilfe = "Die Wache endete mehrmals, Core Audio antwortet nicht, "
+        + "oder die Kurzbefehle für SoundSource scheitern wiederholt. Das Protokoll steht in "
+        + "~/Library/Logs/stimmwerk/daempfen.log; Aus- und wieder Einschalten startet neu."
+    /// Hinweis am Eintrag, solange SoundSource läuft und ein älterer Kern die Kurzbefehle nicht
+    /// kennt (die Wache dämpft dann nicht)
+    static let daempfenSoundSource = "Andere Töne dämpfen: ruht, SoundSource läuft"
+    static let daempfenSoundSourceHilfe = "SoundSource spielt den Ton aller Programme selbst aus, "
+        + "auch die Stimme von Stimmwerk. Gedämpft würde sie mit, deshalb ruht das Dämpfen, "
+        + "solange SoundSource läuft."
+    /// Solange SoundSource läuft: Ohne die beiden Kurzbefehle ruht das Dämpfen, mit ihnen stellt
+    /// die Wache die Regler von SoundSource leiser
+    static let daempfenKurzbefehleFehlen = "Andere Töne dämpfen: ruht, Kurzbefehle fehlen"
+    static let daempfenKurzbefehleFehlenHilfe = "SoundSource spielt den Ton aller Programme "
+        + "selbst aus. Gedämpft wird dann über SoundSource, dafür braucht Stimmwerk zwei "
+        + "Kurzbefehle. Der Eintrag darunter richtet sie ein."
+    static let daempfenUeberSoundSourceHilfe = "SoundSource läuft: Beim Sprechen stellt Stimmwerk "
+        + "die Regler anderer Programme in SoundSource leiser und danach zurück."
+    static let kurzbefehleEinrichten = "Kurzbefehle für SoundSource einrichten"
+    static let kurzbefehleLaeuft = "Kurzbefehle für SoundSource werden eingerichtet …"
+    static let kurzbefehleTitel = "Kurzbefehle für SoundSource"
+    static let kurzbefehleImport = "Kurzbefehle öffnet gleich zwei Kurzbefehle zum Import. "
+        + "Klicke bei beiden auf „Kurzbefehl hinzufügen“. Danach ruft Stimmwerk sie einmal auf; "
+        + "fragt Kurzbefehle, ob es Inhalte an SoundSource geben darf, erlaube es immer."
     static let pruefenTitel = "Prüfung des Gesprächsmodus"
     static let pruefenAllesDa = "Alles da."
     static func pruefenProbleme(_ n: Int) -> String { "\(n) Problem(e) gefunden." }

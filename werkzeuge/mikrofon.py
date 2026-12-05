@@ -37,8 +37,10 @@ from typing import NamedTuple
 
 # Prozesse, die das Mikrofon dauerhaft halten, ohne dass jemand spricht. arkaudiod (Audio
 # Routing Kit von Rogue Amoeba, kommt mit Audio Hijack, Loopback, SoundSource) meldet ständig
-# Eingang ohne Gerät
-IGNORIEREN_VORGABE = frozenset({"com.rogueamoeba.arkaudiod"})
+# Eingang ohne Gerät. Die Mac-App meldet Eingang, solange sie andere Töne dämpft (sie liest dann
+# einen Process-Tap, daempfen.py); ohne Ausnahme hielte die Pause an, das Dämpfen endete, der
+# Dienst spräche weiter, und alles begänne von vorn (gemessen 05.12.2026)
+IGNORIEREN_VORGABE = frozenset({"com.rogueamoeba.arkaudiod", "io.github.fidpa.stimmwerk"})
 
 _COREAUDIO = "/System/Library/Frameworks/CoreAudio.framework/CoreAudio"
 _COREFOUNDATION = "/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation"

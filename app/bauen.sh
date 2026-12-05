@@ -108,7 +108,7 @@ readonly ZIEL="${RES}/${KERN}"
 # müsste einzeln signiert werden
 CODE="$(git -C "${REPO}" ls-files --cached --others --exclude-standard -- sprechen.sh LICENSE \
     THIRD_PARTY_LICENSES.md werkzeuge/sprechdienst.py werkzeuge/qwen.py werkzeuge/atem.py \
-    werkzeuge/modelle.py werkzeuge/sperre.py werkzeuge/mikrofon.py \
+    werkzeuge/modelle.py werkzeuge/sperre.py werkzeuge/mikrofon.py werkzeuge/daempfen.py \
     integrationen/claude-code/claude_sprechen.py \
     integrationen/claude-code/sprechen.md integrationen/claude-code/README.md)" \
     || fehler "git ls-files scheiterte"
@@ -118,6 +118,7 @@ KERN_DATEIEN="${CODE}"$'\n'"${STIMMEN}"
 [[ "${KERN_DATEIEN}" == *werkzeuge/sprechdienst.py* ]] || fehler "Kern unvollständig: ${KERN_DATEIEN}"
 [[ "${KERN_DATEIEN}" == *werkzeuge/sperre.py* ]] || fehler "Kern unvollständig: ${KERN_DATEIEN}"
 [[ "${KERN_DATEIEN}" == *werkzeuge/mikrofon.py* ]] || fehler "Kern unvollständig: ${KERN_DATEIEN}"
+[[ "${KERN_DATEIEN}" == *werkzeuge/daempfen.py* ]] || fehler "Kern unvollständig: ${KERN_DATEIEN}"
 while read -r datei; do
     mkdir -p "${ZIEL}/$(dirname "${datei}")" && cp "${REPO}/${datei}" "${ZIEL}/${datei}" \
         || fehler "nicht kopierbar: ${datei}"

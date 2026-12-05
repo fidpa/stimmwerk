@@ -105,6 +105,26 @@ final class Zustand {
             atPath: Kennung.stummOrdner.appendingPathComponent(Kennung.mikrofonDatei).path)
     }
 
+    /// Andere Töne dämpfen an: Die Datei liegt (daempfen_an im Hook-Skript)
+    static func daempfenAn() -> Bool {
+        FileManager.default.fileExists(
+            atPath: Kennung.stummOrdner.appendingPathComponent(Kennung.daempfenDatei).path)
+    }
+
+    /// Stärke in Prozent wie daempfung_lesen im Hook-Skript: ohne Datei oder ohne Zahl in der
+    /// ersten Zeile Kennung.daempfungVorgabe, über 100 gilt 100
+    static func daempfungLesen() -> Int {
+        let pfad = Kennung.stummOrdner.appendingPathComponent(Kennung.daempfungDatei).path
+        guard let daten = FileManager.default.contents(atPath: pfad),
+              let text = String(data: daten, encoding: .utf8) else { return Kennung.daempfungVorgabe }
+        let zeile = text.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false)
+            .first.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) } ?? ""
+        guard !zeile.isEmpty, zeile.allSatisfy({ $0 >= "0" && $0 <= "9" }) else {
+            return Kennung.daempfungVorgabe
+        }
+        return min(Int(zeile) ?? 100, 100)
+    }
+
     /// Einmal zur Frist neu lesen, nicht selbst auf laut stellen: Ein Hook vor v0.34.0 kann die
     /// Datei inzwischen an Ort und Stelle überschrieben haben, und das meldet der Ordner nicht.
     /// Die Wanduhr läuft im Ruhezustand weiter; eine Sekunde Zugabe, damit die Frist sicher vorbei

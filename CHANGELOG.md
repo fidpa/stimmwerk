@@ -6,6 +6,53 @@ dokumentiert.
 Das Format orientiert sich an [Keep a Changelog](https://keepachangelog.com/de/1.1.0/),
 und dieses Projekt folgt [Semantic Versioning](https://semver.org/lang/de/).
 
+## [0.40.0] - 2026-12-06: Andere Töne leiser, solange Stimmwerk spricht
+
+### Hinzugefügt
+
+- **Mac-App: „Andere Töne dämpfen“.** Solange Stimmwerk auf diesem Mac spricht, spielen Musik,
+  Videos und jeder andere Ton leiser, auch bei Antworten anderer Rechner, die hier klingen. Ein
+  Regler „Andere Töne“ darunter sagt, wie laut sie bleiben: 0 stumm, 100 unverändert, Vorgabe 50
+  (quadratisch wie der Regler der Lautstärke, rund 12 dB leiser); ein neuer Wert gilt auch beim
+  Sprechen. Standardmäßig aus. Im Hook-Skript `daempfen an|aus` und `daempfung PROZENT`, in
+  `pruefen` die Zeile `Dämpfen`. Nur macOS und nur mit laufender App.
+- **So dämpft die App:** Eine Wache in Python (`werkzeuge/daempfen.py`) erkennt an
+  `player.lock`, ob hier Stimmwerk klingt, ohne die Sperre zu nehmen. Die App legt dann einen
+  Process-Tap von Core Audio über alle anderen Programme und gibt deren Ton leiser wieder aus.
+  Beim ersten Mal fragt macOS nach der Berechtigung „Bildschirm- und Systemaudioaufnahme“ (nur
+  Systemaudio). Endet die App, endet der Tap mit ihr. Protokoll in
+  `~/Library/Logs/stimmwerk/daempfen.log`.
+- **Mit SoundSource dämpft Stimmwerk über dessen Regler.** SoundSource spielt den Ton aller
+  Programme selbst aus, auch die Stimme, deshalb geht dort kein Tap. Stattdessen stellt die Wache
+  die Regler anderer Programme in SoundSource leiser und danach zurück, über zwei Kurzbefehle
+  („Stimmwerk lesen“, „Stimmwerk setzen“). Der Menüeintrag „Kurzbefehle für SoundSource
+  einrichten“ (`daempfen kurzbefehle`) erzeugt und signiert sie auf deinem Mac, die
+  Kurzbefehle-App zeigt sie zum Import. Die Werte davor sichert die Wache in
+  `~/.cache/stimmwerk/daempfen.soundsource`; jeder geordnete Weg stellt zurück, auch das Beenden
+  der App. Ein Programm, das beim Sprechen pausiert, kommt zurück, sobald es wieder spielt. Nur
+  nach einem Absturz bleiben Programme leise, bis die App wieder läuft; `pruefen` nennt sie dann
+  in der Zeile `SoundSource` samt Wert davor, und `daempfen aus` stellt zurück.
+- **Grenzen mit SoundSource:** Die Stimme erkennt Stimmwerk an ihrem Namen dort („python3.12“,
+  „ffmpeg“, „sshd-session“ oder die App, die den Dienst startete); fremde Programme gleichen
+  Namens bleiben laut. Ein Programm, das erst beim Sprechen anfängt, bleibt laut. Bis die Musik
+  leiser ist, vergehen rund 0,6 s statt 0,3 s beim Tap. Programme über 100 % bleiben unberührt,
+  und 0 heißt dort 1 %, weil 0 stumm schaltet.
+
+### Geändert
+
+- **Der Dienst markiert den ersten Ton in `player.lock`** (viertes Feld `spielt`). Er sperrt
+  schon vor dem Rechnen des ersten Satzes; die Wache dämpft deshalb eine Sekunde nach dem
+  Sperren oder bei dieser Marke, statt rund 2,5 s vor dem ersten Wort. Alle anderen Leser der
+  Sperrdatei nehmen weiter nur die ersten Felder.
+- **Die Pause bei belegtem Mikrofon nimmt die Mac-App aus**, damit ihr Tap nicht als Aufnahme
+  zählt.
+
+### Gemessen
+
+- **Mit SoundSource 6.2.0 auf einem Mac mini M4 Pro mit macOS 27.2:** Musik rund 0,6 s nach
+  Beginn des Dämpfens leiser, 1,2 bis 1,9 s nach dem letzten Ton zurück; hartes Beenden der App
+  beim Dämpfen stellte in 2,1 s zurück. Auf macOS 15 ist das Dämpfen noch nicht geprüft.
+
 ## [0.39.0] - 2026-12-05: Die ganze Antwort auf Zuruf
 
 ### Hinzugefügt
@@ -1294,6 +1341,7 @@ es die Referenz bei jedem Satz neu kodiert.
 - **Test der Hörfassung** mit einem selbst erzeugten Test-PDF und erwarteter Ausgabe von
   `hoerfassung.py` und `pruefen.py`, als eigener Job in der CI
 
+[0.40.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.40.0
 [0.39.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.39.0
 [0.38.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.38.0
 [0.37.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.37.0

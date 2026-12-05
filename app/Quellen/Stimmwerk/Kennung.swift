@@ -48,6 +48,7 @@ enum Kennung {
     static let symbolStummFuer = "timer"
     static let symbolProjekte = "folder.badge.minus"
     static let symbolMikrofon = "mic.slash"
+    static let symbolDaempfen = "music.note"
     static let symbolStopp = "stop"
     static let symbolNochmal = "arrow.counterclockwise"
     static let symbolVerlauf = "clock.arrow.circlepath"
@@ -78,6 +79,25 @@ enum Kennung {
     /// Schalter der Pause bei belegtem Mikrofon, im selben Ordner (MIKROFON in
     /// claude_sprechen.py und sprechdienst.py)
     static let mikrofonDatei = "mikrofon"
+    /// Schalter und Stärke des Dämpfens anderer Töne, im selben Ordner (DAEMPFEN, DAEMPFUNG und
+    /// DAEMPFUNG_VORGABE in claude_sprechen.py, SCHALTER und DAEMPFUNG in werkzeuge/daempfen.py)
+    static let daempfenDatei = "daempfen"
+    static let daempfungDatei = "daempfung"
+    static let daempfungVorgabe = 50
+    /// Protokoll der Wache (stderr) und des Dämpfers, neben dem des Dienstes
+    static let daempfenProtokoll = home.appendingPathComponent("Library/Logs/stimmwerk/daempfen.log")
+    /// Ohne Lebenszeichen der Wache so lange löst der Dämpfer den Tap auf (LEBT in daempfen.py
+    /// ist 1 s); neu gestartet wird nach daempfenNeustart, höchstens daempfenVersuche Mal je
+    /// Start der App; RC_LAEUFT_SCHON in daempfen.py heißt: eine andere Wache läuft
+    static let daempfenStill: TimeInterval = 3
+    static let daempfenNeustart: TimeInterval = 5
+    static let daempfenVersuche = 3
+    static let daempfenLaeuftSchon: Int32 = 3
+    /// So oft schaut der Dämpfer nach dem Schalter, der auch im Terminal wechseln kann
+    static let daempfenSchalterRunde: TimeInterval = 2
+    /// Rampe des Pegels hinunter und hinauf, in Sekunden
+    static let daempfenAbwaerts: Float = 0.3
+    static let daempfenAufwaerts: Float = 0.6
     static let protokoll = home.appendingPathComponent("Library/Logs/stimmwerk/sprechdienst.log")
     static let claudeOrdner = home.appendingPathComponent(".claude")
     /// Wo der Befehl claude üblicherweise liegt

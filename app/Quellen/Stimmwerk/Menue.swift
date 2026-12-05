@@ -39,6 +39,21 @@ final class Menue: NSObject, NSMenuDelegate {
     private let stummFuerMenue = NSMenu()
     private lazy var mikrofonEintrag = eintrag(Texte.mikrofon, #selector(mikrofonSchalten),
                                                Kennung.symbolMikrofon)
+    /// Andere Töne dämpfen: Schalter, Regler der Stärke (nur sichtbar, wenn an) und der Dämpfer,
+    /// der die Wache startet und den Tap hält (Daempfer.swift)
+    private let daempfer = Daempfer()
+    private lazy var daempfenEintrag = eintrag(Texte.daempfen, #selector(daempfenSchalten),
+                                               Kennung.symbolDaempfen)
+    private let daempfungRegler = NSSlider(value: Double(Kennung.daempfungVorgabe), minValue: 0,
+                                           maxValue: 100, target: nil, action: nil)
+    private var daempfungZeile: NSMenuItem?
+    private var daempfungLaeuft = false
+    private var daempfungOffen: Int?
+    /// Nur sichtbar, solange SoundSource läuft und die Wache meldet, dass die Kurzbefehle fehlen
+    private lazy var kurzbefehleEintrag = eintrag(Texte.kurzbefehleEinrichten,
+                                                  #selector(kurzbefehleEinrichten),
+                                                  Kennung.symbolEinrichten)
+    private var kurzbefehleLaeuft = false
     private let stimmenMenue = NSMenu()
     private let tempoMenue = NSMenu()
     /// Einträge, deren Titel den geltenden Wert zeigt („Stimme: kollegin“)
@@ -76,6 +91,8 @@ final class Menue: NSObject, NSMenuDelegate {
         zustand.beobachten()
         symbolSetzen()
         item.menu = menueBauen()
+        daempfer.geaendert = { [weak self] in self?.daempfenAnzeigen() }
+        daempfer.abgleichen()
         kernBestimmen { hooks in
             // Beim ersten Start ohne eingetragene Hooks: gleich einrichten
             if hooks.isEmpty && !UserDefaults.standard.bool(forKey: Kennung.einrichtungGezeigt) {
@@ -132,6 +149,11 @@ final class Menue: NSObject, NSMenuDelegate {
         menue.addItem(untermenue(projekteEintrag, projekteMenue, Kennung.symbolProjekte))
         projekteFuellen()
         menue.addItem(mikrofonEintrag)
+        menue.addItem(daempfenEintrag)
+        let zeile = daempfungEintrag()
+        daempfungZeile = zeile
+        menue.addItem(zeile)
+        menue.addItem(kurzbefehleEintrag)
         menue.addItem(eintrag(Texte.stopp, #selector(stopp), Kennung.symbolStopp))
         menue.addItem(eintrag(Texte.nochmal, #selector(nochmal), Kennung.symbolNochmal))
         menue.addItem(untermenue(NSMenuItem(title: Texte.verlauf, action: nil, keyEquivalent: ""),
@@ -192,6 +214,70 @@ final class Menue: NSObject, NSMenuDelegate {
         return e
     }
 
+    /// Regler der Stärke unter „Andere Töne dämpfen“: links der Name, damit er sich vom Regler
+    /// der Lautstärke unterscheidet. 0 heißt stumm, 100 unverändert
+    private func daempfungEintrag() -> NSMenuItem {
+        daempfungRegler.target = self
+        daempfungRegler.action = #selector(daempfungGewaehlt(_:))
+        daempfungRegler.isContinuous = true
+        daempfungRegler.setAccessibilityLabel(Texte.daempfungHilfe)
+        daempfungRegler.toolTip = Texte.daempfungHilfe
+        daempfungRegler.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        daempfungRegler.widthAnchor.constraint(greaterThanOrEqualToConstant: 110).isActive = true
+        let name = NSTextField(labelWithString: Texte.daempfung)
+        name.textColor = .secondaryLabelColor
+        name.font = .menuFont(ofSize: 0)
+        name.setAccessibilityElement(false)
+        name.setContentHuggingPriority(.required, for: .horizontal)
+        let zeile = NSStackView(views: [name, daempfungRegler])
+        zeile.orientation = .horizontal
+        zeile.spacing = 8
+        zeile.edgeInsets = NSEdgeInsets(top: 2, left: 38, bottom: 2, right: 14)
+        zeile.frame = NSRect(x: 0, y: 0, width: 240, height: 26)
+        zeile.autoresizingMask = [.width]
+        let e = NSMenuItem()
+        e.view = zeile
+        return e
+    }
+
+    /// Häkchen, Regler und Hinweis des Dämpfens aus den Dateien und dem Zustand des Dämpfers
+    private func daempfenAnzeigen() {
+        let an = Zustand.daempfenAn()
+        daempfenEintrag.state = an ? .on : .off
+        let soundsource = an && daempfer.soundsource
+        if an && daempfer.gestoert {
+            daempfenEintrag.title = Texte.daempfenGestoert
+            daempfenEintrag.toolTip = Texte.daempfenGestoertHilfe
+        } else if soundsource && daempfer.kurzbefehle == true {
+            daempfenEintrag.title = Texte.daempfen
+            daempfenEintrag.toolTip = Texte.daempfenUeberSoundSourceHilfe
+        } else if soundsource && daempfer.kurzbefehle == false {
+            daempfenEintrag.title = Texte.daempfenKurzbefehleFehlen
+            daempfenEintrag.toolTip = Texte.daempfenKurzbefehleFehlenHilfe
+        } else if soundsource {
+            // Ein älterer Kern meldet die Kurzbefehle nicht und dämpft mit SoundSource nicht
+            daempfenEintrag.title = Texte.daempfenSoundSource
+            daempfenEintrag.toolTip = Texte.daempfenSoundSourceHilfe
+        } else {
+            daempfenEintrag.title = Texte.daempfen
+            daempfenEintrag.toolTip = nil
+        }
+        kurzbefehleEintrag.isHidden = !(soundsource && daempfer.kurzbefehle == false)
+            && !kurzbefehleLaeuft
+        kurzbefehleEintrag.title = kurzbefehleLaeuft ? Texte.kurzbefehleLaeuft
+            : Texte.kurzbefehleEinrichten
+        kurzbefehleEintrag.isEnabled = !kurzbefehleLaeuft
+        daempfungZeile?.isHidden = !an
+        if !daempfungLaeuft {
+            daempfungRegler.integerValue = Zustand.daempfungLesen()
+        }
+    }
+
+    /// Für das Ende der App: Wache beenden und den Tap auflösen
+    func vorEnde() {
+        daempfer.beendenVorEnde()
+    }
+
     private func symbolSetzen() {
         item.button?.image = Symbol.orgelpfeifen(zustand.lage, stumm: zustand.stumm)
     }
@@ -207,6 +293,9 @@ final class Menue: NSObject, NSMenuDelegate {
         stummEintrag.state = zustand.stumm ? .on : .off
         stummEintrag.title = zustand.stummBis.map(Texte.stummBis) ?? Texte.stumm
         mikrofonEintrag.state = Zustand.mikrofonAn() ? .on : .off
+        // Der Schalter kann auch im Terminal gewechselt haben
+        daempfer.abgleichen()
+        daempfenAnzeigen()
         anmeldeEintrag.state = SMAppService.mainApp.status == .enabled ? .on : .off
         let wahltaste = NSEvent.modifierFlags.contains(.option)
         dienstBeendenEintrag.isHidden = !wahltaste
@@ -693,6 +782,64 @@ final class Menue: NSObject, NSMenuDelegate {
         hook(["mikrofon", Zustand.mikrofonAn() ? "aus" : "an", "--json"]) { lauf in
             if lauf.json["mikrofon"] is Bool { return }
             self.melden(Texte.fehlerTitel, lauf.rc != 0 ? lauf.meldung : Texte.mikrofonKernZuAlt)
+        }
+    }
+
+    /// Andere Töne dämpfen ein oder aus; danach startet oder beendet der Dämpfer die Wache. Ein
+    /// Kern ohne den Befehl endet still mit 0 und ohne JSON
+    @objc private func daempfenSchalten() {
+        hook(["daempfen", Zustand.daempfenAn() ? "aus" : "an", "--json"]) { lauf in
+            self.daempfer.abgleichen()
+            self.daempfenAnzeigen()
+            if lauf.json["daempfen"] is Bool { return }
+            self.melden(Texte.fehlerTitel, lauf.rc != 0 ? lauf.meldung : Texte.daempfenKernZuAlt)
+        }
+    }
+
+    /// Kurzbefehle für SoundSource einrichten: Der Kern erzeugt und signiert sie, Kurzbefehle
+    /// zeigt den Import, danach ruft der Kern sie einmal auf. Das dauert, bis der Nutzer beide
+    /// Importe bestätigt hat; solange ist der Eintrag gesperrt. Die Wache sieht die Kurzbefehle
+    /// binnen KURZBEFEHLE_RUNDE (daempfen.py) und meldet sie, dann verschwindet der Eintrag
+    @objc private func kurzbefehleEinrichten() {
+        guard !kurzbefehleLaeuft else { return }
+        melden(Texte.kurzbefehleTitel, Texte.kurzbefehleImport)
+        kurzbefehleLaeuft = true
+        daempfenAnzeigen()
+        hook(["daempfen", "kurzbefehle", "--json"]) { lauf in
+            self.kurzbefehleLaeuft = false
+            self.daempfenAnzeigen()
+            if lauf.json["kurzbefehle"] is Bool {
+                self.melden(Texte.kurzbefehleTitel, lauf.meldung)
+            } else {
+                self.melden(Texte.fehlerTitel,
+                            lauf.rc == 2 ? Texte.daempfenKernZuAlt : lauf.meldung)
+            }
+        }
+    }
+
+    @objc private func daempfungGewaehlt(_ sender: NSSlider) {
+        daempfungSchreiben(sender.integerValue)
+    }
+
+    /// Wie lautstaerkeSchreiben: höchstens ein Aufruf zugleich, der letzte Wert wartet. Die Wache
+    /// liest die Datei je Runde, ein neuer Wert gilt also binnen 0,2 s, auch beim Sprechen
+    private func daempfungSchreiben(_ wert: Int) {
+        guard !daempfungLaeuft else {
+            daempfungOffen = wert
+            return
+        }
+        daempfungLaeuft = true
+        hook(["daempfung", String(wert), "--json"]) { lauf in
+            self.daempfungLaeuft = false
+            if let offen = self.daempfungOffen {
+                self.daempfungOffen = nil
+                return self.daempfungSchreiben(offen)
+            }
+            if lauf.json["daempfung"] is Int { return }
+            self.daempfungRegler.integerValue = Zustand.daempfungLesen()
+            self.item.menu?.cancelTracking()
+            let text = lauf.rc != 0 ? lauf.meldung : Texte.daempfenKernZuAlt
+            DispatchQueue.main.async { self.melden(Texte.fehlerTitel, text) }
         }
     }
 

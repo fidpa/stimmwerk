@@ -5,7 +5,7 @@
 // ~/Library/Caches/stimmwerk/sprechdienst.sock, den auch ein Klon und die Hooks nutzen. Gebaut
 // von app/bauen.sh mit xcrun swiftc, ohne Xcode-Projekt. Texte stehen in Texte.swift, Namen und
 // Pfade in Kennung.swift, das Symbol in Symbol.swift, das Menü in Menue.swift, das
-// Einrichtungsfenster in Einrichtung.swift.
+// Einrichtungsfenster in Einrichtung.swift, das Dämpfen anderer Töne in Daempfer.swift.
 import AppKit
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
@@ -13,6 +13,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         menue.starten()
+    }
+
+    /// Wache des Dämpfens beenden und einen Tap auflösen; endete die App ohne das, endet der Tap
+    /// mit ihr, die Wache merkt es am Elternprozess
+    func applicationWillTerminate(_ notification: Notification) {
+        menue.vorEnde()
     }
 }
 

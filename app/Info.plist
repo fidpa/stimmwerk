@@ -30,5 +30,7 @@
     <true/>
     <key>NSHighResolutionCapable</key>
     <true/>
+    <key>NSAudioCaptureUsageDescription</key>
+    <string>Stimmwerk macht andere Programme leiser, solange es spricht, wenn „Andere Töne dämpfen“ eingeschaltet ist. Der Ton wird nur leiser wiedergegeben, nicht aufgezeichnet.</string>
 </dict>
 </plist>
