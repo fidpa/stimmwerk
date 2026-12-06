@@ -128,7 +128,8 @@ final class Menue: NSObject, NSMenuDelegate {
         }
     }
 
-    /// Drei Gruppen: Wiedergabe, Klang, Einrichtung und App. Im Hauptmenü und im Untermenü
+    /// Gruppen von oben nach unten: Lautstärke und Stummschalten, Wiedergabe, Klang, Schalter und
+    /// Einrichtung, die man einmal setzt, App. Im Hauptmenü und im Untermenü
     /// Gesprächsmodus trägt jeder Eintrag ein Symbol; gemischt wirkte es unruhig. Die Listen in
     /// Stumm für, Stimme, Tempo und Verlauf bleiben ohne
     private func menueBauen() -> NSMenu {
@@ -150,12 +151,7 @@ final class Menue: NSObject, NSMenuDelegate {
                                  stummFuerMenue, Kennung.symbolStummFuer))
         menue.addItem(untermenue(projekteEintrag, projekteMenue, Kennung.symbolProjekte))
         projekteFuellen()
-        menue.addItem(mikrofonEintrag)
-        menue.addItem(daempfenEintrag)
-        let zeile = daempfungEintrag()
-        daempfungZeile = zeile
-        menue.addItem(zeile)
-        menue.addItem(kurzbefehleEintrag)
+        menue.addItem(.separator())
         menue.addItem(eintrag(Texte.stopp, #selector(stopp), Kennung.symbolStopp))
         menue.addItem(eintrag(Texte.nochmal, #selector(nochmal), Kennung.symbolNochmal))
         menue.addItem(untermenue(NSMenuItem(title: Texte.verlauf, action: nil, keyEquivalent: ""),
@@ -166,6 +162,12 @@ final class Menue: NSObject, NSMenuDelegate {
         menue.addItem(untermenue(tempoEintrag, tempoMenue, Kennung.symbolTempo))
         menue.addItem(eintrag(Texte.probeSprechen, #selector(probe), Kennung.symbolProbe, "p"))
         menue.addItem(.separator())
+        menue.addItem(mikrofonEintrag)
+        menue.addItem(daempfenEintrag)
+        let zeile = daempfungEintrag()
+        daempfungZeile = zeile
+        menue.addItem(zeile)
+        menue.addItem(kurzbefehleEintrag)
         let modusMenue = NSMenu()
         markeEintrag.toolTip = Texte.markeHilfe
         modusMenue.addItem(markeEintrag)

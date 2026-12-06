@@ -6,6 +6,26 @@ dokumentiert.
 Das Format orientiert sich an [Keep a Changelog](https://keepachangelog.com/de/1.1.0/),
 und dieses Projekt folgt [Semantic Versioning](https://semver.org/lang/de/).
 
+## [0.41.1] - 2026-12-06: Menü der Mac-App neu geordnet
+
+### Geändert
+
+- **Das Menü der Mac-App ist neu geordnet.** Stopp, Nochmal und Verlauf stehen in einer eigenen
+  Gruppe unter Lautstärke und Stummschalten. „Pause bei Mikrofon“ und „Andere Töne dämpfen“
+  stehen jetzt unten bei „Gesprächsmodus“ und „Bei Anmeldung starten“, zu den Schaltern, die man
+  einmal setzt. Kein Eintrag ist neu oder weggefallen.
+- **Neue Sprechregel: Wörter ankündigen, über die gesprochen wird.** Anführungszeichen hört man
+  nicht, ein Satz wie „nach gelang fehlt ein Komma“ ist beim Zuhören unverständlich. Die Marke
+  sagt jetzt „nach dem Wort gelang fehlt ein Komma“.
+
+### Gemessen
+
+- **1829 Sprechmarken aus echten Sitzungen** (26.11. bis 06.12.2026) gegen die Regeln in
+  `sprechen.md` gezählt: Länge im Median 37 Wörter, 2 % über 60; Sätze im Median 11 Wörter,
+  0,8 % über 25; keine Klammern, Backticks, Gedankenstriche oder Abkürzungen mit Punkt. Die
+  einzige Lücke waren zitierte Wörter. Eine Hörprobe mit Buchstabenkürzeln (CI, PDF, README,
+  MLX) und Versionsnummern mit Ziffern klang richtig; dafür braucht es keine Regel.
+
 ## [0.41.0] - 2026-12-06: Sprechmarke in T3 Code sichtbar
 
 ### Hinzugefügt
@@ -1402,6 +1422,7 @@ es die Referenz bei jedem Satz neu kodiert.
 - **Test der Hörfassung** mit einem selbst erzeugten Test-PDF und erwarteter Ausgabe von
   `hoerfassung.py` und `pruefen.py`, als eigener Job in der CI
 
+[0.41.1]: https://github.com/fidpa/stimmwerk/releases/tag/v0.41.1
 [0.41.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.41.0
 [0.40.1]: https://github.com/fidpa/stimmwerk/releases/tag/v0.40.1
 [0.40.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.40.0

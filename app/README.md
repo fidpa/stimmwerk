@@ -118,8 +118,9 @@ schon kennt. Nicht betroffen sind Audiodateien (`--datei`) und die Anhebung `SPR
 der Regler nur absenkt. Zeigen die Hooks auf einen Klon ohne den Befehl, meldet die App das und
 stellt den Regler zurück.
 
-**Pause bei Mikrofon:** Der Eintrag unter „Stumm für“ schaltet über `mikrofon an` oder `aus` die
-Datei `~/.cache/stimmwerk/mikrofon`; das Häkchen liest die App beim Öffnen des Menüs aus ihr.
+**Pause bei Mikrofon:** Der Eintrag im unteren Teil des Menüs, bei den Schaltern, schaltet über
+`mikrofon an` oder `aus` die Datei `~/.cache/stimmwerk/mikrofon`; das Häkchen liest die App beim
+Öffnen des Menüs aus ihr.
 Standard ist aus. Solange sie liegt, hält der Dienst auf diesem Mac an, wenn ein anderes Programm
 das Mikrofon benutzt (Telefonat, Meeting, Diktat), und spricht danach mit dem angefangenen Satz
 von vorn weiter. Die Statuszeile heißt dann etwa „Angehalten, Mikrofon belegt von zoom.us“. Wie

@@ -133,6 +133,8 @@ Schreibtisch nebenan es sagen würde.
   die danach aussieht, verwirft das Hook-Skript und spricht nur einen Ersatzsatz.
 - **Ein Name für eine Sache.** Was einmal „der Dienst“ heißt, heißt danach nicht „der Server“.
   Beim Zuhören klingen zwei Namen wie zwei Dinge.
+- **Wörter ankündigen, über die gesprochen wird.** Anführungszeichen hört man nicht. Statt „nach
+  gelang fehlt ein Komma“ heißt es „nach dem Wort gelang fehlt ein Komma“.
 - **Alles ausschreiben, was die Stimme sonst falsch liest:** Zahlen und Daten wie gesprochen
   („zwei Komma sechs Sekunden“, „am sechsundzwanzigsten November“), Abkürzungen auflösen („zum
   Beispiel“ statt „z. B.“), keine Zeichen wie %, €, →, / oder &. Englische Fachbegriffe dürfen
