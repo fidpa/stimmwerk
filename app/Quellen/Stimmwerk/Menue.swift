@@ -1,8 +1,8 @@
 // Menue.swift - Symbol und Menü in der Menüleiste
 //
 // Jeder Eintrag ruft einen Befehl des Kerns auf (Plan, Abschnitt 10). Welcher Kern, entscheiden
-// die Hooks: Zeigen sie auf einen Klon, gehen Probe, Stumm, Stopp, Nochmal, Verlauf, Stimme und
-// Tempo dorthin, sonst in das Bundle. Einrichten und Entfernen betreffen immer die Einträge der
+// die Hooks: Zeigen sie auf einen Klon, gehen Probe, Stumm, Stopp, Nochmal, Verlauf, Stimme,
+// Tempo und die Schalter (Mikrofon, Sprechmarke) dorthin, sonst in das Bundle. Einrichten und Entfernen betreffen immer die Einträge der
 // App.
 import AppKit
 import ServiceManagement
@@ -39,6 +39,8 @@ final class Menue: NSObject, NSMenuDelegate {
     private let stummFuerMenue = NSMenu()
     private lazy var mikrofonEintrag = eintrag(Texte.mikrofon, #selector(mikrofonSchalten),
                                                Kennung.symbolMikrofon)
+    private lazy var markeEintrag = eintrag(Texte.marke, #selector(markeSchalten),
+                                            Kennung.symbolMarke)
     /// Andere Töne dämpfen: Schalter, Regler der Stärke (nur sichtbar, wenn an) und der Dämpfer,
     /// der die Wache startet und den Tap hält (Daempfer.swift)
     private let daempfer = Daempfer()
@@ -165,6 +167,8 @@ final class Menue: NSObject, NSMenuDelegate {
         menue.addItem(eintrag(Texte.probeSprechen, #selector(probe), Kennung.symbolProbe, "p"))
         menue.addItem(.separator())
         let modusMenue = NSMenu()
+        markeEintrag.toolTip = Texte.markeHilfe
+        modusMenue.addItem(markeEintrag)
         modusMenue.addItem(eintrag(Texte.einrichten, #selector(einrichten),
                                    Kennung.symbolEinrichten))
         modusMenue.addItem(eintrag(Texte.pruefen, #selector(pruefen), Kennung.symbolPruefen))
@@ -293,6 +297,7 @@ final class Menue: NSObject, NSMenuDelegate {
         stummEintrag.state = zustand.stumm ? .on : .off
         stummEintrag.title = zustand.stummBis.map(Texte.stummBis) ?? Texte.stumm
         mikrofonEintrag.state = Zustand.mikrofonAn() ? .on : .off
+        markeEintrag.state = Zustand.markeAn() ? .on : .off
         // Der Schalter kann auch im Terminal gewechselt haben
         daempfer.abgleichen()
         daempfenAnzeigen()
@@ -782,6 +787,21 @@ final class Menue: NSObject, NSMenuDelegate {
         hook(["mikrofon", Zustand.mikrofonAn() ? "aus" : "an", "--json"]) { lauf in
             if lauf.json["mikrofon"] is Bool { return }
             self.melden(Texte.fehlerTitel, lauf.rc != 0 ? lauf.meldung : Texte.mikrofonKernZuAlt)
+        }
+    }
+
+    /// Sprechmarke in Apps zeigen ein oder aus; das Häkchen liest menuWillOpen aus der Datei.
+    /// Fehlt der Hook MessageDisplay, sagt die App, wie er dazukommt: Ohne ihn wirkt der Schalter
+    /// nicht. Ein Kern ohne den Befehl endet still mit 0 und ohne JSON
+    @objc private func markeSchalten() {
+        hook(["marke", Zustand.markeAn() ? "aus" : "an", "--json"]) { lauf in
+            guard let an = lauf.json["marke"] as? Bool else {
+                self.melden(Texte.fehlerTitel, lauf.rc != 0 ? lauf.meldung : Texte.markeKernZuAlt)
+                return
+            }
+            if an, lauf.json["eingetragen"] as? Bool == false {
+                self.melden(Texte.marke, Texte.markeOhneHook)
+            }
         }
     }
 

@@ -105,6 +105,12 @@ final class Zustand {
             atPath: Kennung.stummOrdner.appendingPathComponent(Kennung.mikrofonDatei).path)
     }
 
+    /// Sprechmarke in Apps zeigen an: Die Datei liegt (marke_zeigen_an im Hook-Skript)
+    static func markeAn() -> Bool {
+        FileManager.default.fileExists(
+            atPath: Kennung.stummOrdner.appendingPathComponent(Kennung.markeDatei).path)
+    }
+
     /// Andere Töne dämpfen an: Die Datei liegt (daempfen_an im Hook-Skript)
     static func daempfenAn() -> Bool {
         FileManager.default.fileExists(

@@ -55,7 +55,7 @@ def _ps_geht() -> bool:
 PS_GEHT = _ps_geht()
 
 # Welche Sprechmarke zählt: Name, Antwort, gesprochener Text, erkannt (marke_finden nicht None).
-# Die Spalte „erkannt“ sagt zugleich, welche Marke eine Anzeige ausblenden dürfte
+# Nur eine erkannte Marke darf die Anzeige umformen (marke_als_zitat, ZITAT_FAELLE)
 ZAUN3 = "```"
 MARKEN_FAELLE = (
     ("einfach", "Text\n\n<!-- sprechen: Fertig. -->", "Fertig.", True),
@@ -91,6 +91,35 @@ MARKEN_FAELLE = (
      "<!-- sprechen: Echt. -->", "Echt.", True),
     ("last-of-many", "<!-- sprechen: alt -->\nText\n<!-- Sprechen : neu -->", "neu", True),
 )
+# Was der Hook anzeige aus einer erkannten Marke macht, ganzer Text; None: keine Ausgabe, die App
+# zeigt das Original. Fälle aus MARKEN_FAELLE, die hier fehlen, sind nicht erkannt
+ZITAT_FAELLE = {
+    "einfach": "Text\n\n> 🔊 Fertig.",
+    "mehrzeilig": "Tabelle\n\n> 🔊 Erster Satz. Zweiter Satz.",
+    "voicemill": "Text\n> 🔊 Die Tests sind grün.",
+    "crlf": "Text\r\n" + ZAUN3 + "\r\n<!-- sprechen: Beispiel. -->\r\n" + ZAUN3
+            + "\r\n> 🔊 Echt.\r\n",
+    "eingerueckt": "- Punkt\n\n  > 🔊 In der Liste.\n\nNoch Text.",
+    # Text davor: eine Leerzeile, damit „Fertig.“ bleibt und die Zitatzeile eine eigene ist
+    "inline": "Fertig.\n\n> 🔊 Fertig.",
+    "mention-offen": "Die Marke `<!-- sprechen: …` beginnt so.\n\n> 🔊 Echt.",
+    # Der offene Kommentar am Zeilenanfang beginnt einen HTML-Block, der am Schluss der Marke
+    # endete; ohne Schluss verschluckte er die Zitatzeile
+    "offen-am-zeilenanfang": None,
+    # Text danach: eine Leerzeile, sonst gehörte er in Markdown noch zum Zitat
+    "mention-nach-echter": "> 🔊 Echt.\n\nDie Marke `<!-- sprechen: … -->` erklärt",
+    "empty-body": None,
+    "keine-zaunzeile": f"{ZAUN3}x` ist kein Zaun\n> 🔊 Echt.",
+    "fenced-dann-echt": f"{ZAUN3}\n<!-- sprechen: Beispiel. -->\n{ZAUN3}\n\n> 🔊 Echt.",
+    "last-of-many": "<!-- sprechen: alt -->\nText\n> 🔊 neu",
+}
+# Fälle nur für die Anzeige: Name, Antwort, angezeigter Text oder None
+ZITAT_EXTRA = (
+    ("zitat-am-ende", "Text\n> <!-- sprechen: Im Zitat. -->", None),
+    ("tab-am-ende", "Text\n\t<!-- sprechen: Eingerückt. -->", "Text\n> 🔊 Eingerückt."),
+    ("text-in-der-zeile", "<!-- sprechen: Erst. --> und weiter", "> 🔊 Erst.\n\nund weiter"),
+    ("ueber-codeblock", f"<!-- sprechen: a\n{ZAUN3}\nx\n{ZAUN3}\n-->", None),
+)
 
 
 class Marke(unittest.TestCase):
@@ -100,6 +129,20 @@ class Marke(unittest.TestCase):
             with self.subTest(fall=name):
                 self.assertEqual(gesprochener_text(antwort), gesprochen)
                 self.assertEqual(marke_finden(antwort) is not None, erkannt)
+
+    def test_zitatzeile(self):
+        from claude_sprechen import marke_als_zitat, marke_stelle
+        for name, antwort, _, erkannt in MARKEN_FAELLE:
+            with self.subTest(fall=name):
+                self.assertEqual(name in ZITAT_FAELLE, erkannt)
+                self.assertEqual(marke_als_zitat(antwort), ZITAT_FAELLE.get(name))
+                stelle = marke_stelle(antwort)
+                if stelle:
+                    # Die Stelle passt auf den Originaltext, auch hinter Codeblöcken
+                    self.assertRegex(antwort[stelle[0]:stelle[1]], r"(?is)^<!--.*-->$")
+        for name, antwort, angezeigt in ZITAT_EXTRA:
+            with self.subTest(fall=name):
+                self.assertEqual(marke_als_zitat(antwort), angezeigt)
 
     def test_marken_in_sprechen_md_sind_beispiele(self):
         # Die Regeln zeigen die Marke in Codeblöcken; die Bestätigung, die Claude daraus
@@ -3555,6 +3598,75 @@ class KernImBundle(unittest.TestCase):
                          ("Dienst bereit", False))
 
 
+class Anzeige(unittest.TestCase):
+    """Hook anzeige (MessageDisplay) als Subprozess und der Schalter marke [an|aus]."""
+
+    ANTWORT = "Text\n<!-- sprechen: Hallo. -->"
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="anzeige"))
+        self.addCleanup(shutil.rmtree, self.tmp)
+        self.schalter = self.tmp / ".cache" / "stimmwerk" / "marke"
+
+    def _lauf(self, eingabe, env: dict | None = None, *argumente: str):
+        befehl = [sys.executable, str(SKRIPT), *(argumente or ("anzeige",))]
+        daten = eingabe if isinstance(eingabe, str) else json.dumps(eingabe)
+        return subprocess.run(befehl, input=daten, text=True, capture_output=True, timeout=30,
+                              env={"PATH": "/usr/bin:/bin", "HOME": str(self.tmp),
+                                   "CLAUDE_CONFIG_DIR": str(self.tmp / "claude"), **(env or {})})
+
+    def _eingabe(self, **felder) -> dict:
+        return {"hook_event_name": "MessageDisplay", "message_id": "m", "index": 0,
+                "final": True, "delta": self.ANTWORT, **felder}
+
+    def test_zeigt_die_marke_als_zitatzeile(self):
+        self.schalter.parent.mkdir(parents=True)
+        self.schalter.touch()
+        lauf = self._lauf(self._eingabe())
+        self.assertEqual(lauf.returncode, 0)
+        self.assertEqual(json.loads(lauf.stdout), {"hookSpecificOutput": {
+            "hookEventName": "MessageDisplay", "displayContent": "Text\n> 🔊 Hallo."}})
+
+    def test_bleibt_still(self):
+        self.schalter.parent.mkdir(parents=True)
+        self.schalter.touch()
+        for name, eingabe, env in (
+                # Das Terminal schickt Zeile für Zeile: index über 0 oder final noch falsch
+                ("index", self._eingabe(index=1), None),
+                ("nicht final", self._eingabe(final=False), None),
+                ("ohne Marke", self._eingabe(delta="Nur Text."), None),
+                ("kein Text", self._eingabe(delta=None), None),
+                ("SPRECHEN_AUS", self._eingabe(), {"SPRECHEN_AUS": "1"}),
+                ("kaputt", "{kein json", None),
+                ("liste", [1, 2], None)):
+            with self.subTest(fall=name):
+                lauf = self._lauf(eingabe, env)
+                self.assertEqual((lauf.returncode, lauf.stdout, lauf.stderr), (0, "", ""))
+        self.schalter.unlink()
+        lauf = self._lauf(self._eingabe())
+        self.assertEqual((lauf.returncode, lauf.stdout), (0, ""))
+
+    def test_schalter(self):
+        def marke(*argumente):
+            lauf = self._lauf("", None, "marke", *argumente, "--json")
+            self.assertEqual(lauf.returncode, 0, lauf.stderr)
+            return json.loads(lauf.stdout)
+
+        self.assertEqual(marke(), {"marke": False, "eingetragen": False})
+        self.assertEqual(marke("an"), {"marke": True, "eingetragen": False})
+        self.assertTrue(self.schalter.exists())
+        (self.tmp / "claude").mkdir()
+        befehl = f"/usr/bin/python3 /x/{'integrationen/claude-code/claude_sprechen.py'} anzeige"
+        (self.tmp / "claude" / "settings.json").write_text(json.dumps({"hooks": {
+            "MessageDisplay": [{"hooks": [{"type": "command", "command": befehl}]}]}}),
+            encoding="utf-8")
+        self.assertEqual(marke(), {"marke": True, "eingetragen": True})
+        self.assertEqual(marke("aus"), {"marke": False, "eingetragen": True})
+        self.assertFalse(self.schalter.exists())
+        lauf = self._lauf("", None, "marke", "laut")
+        self.assertEqual(lauf.returncode, 2)
+
+
 class Einrichtung(unittest.TestCase):
     """eintragen, austragen und einstellen gegen settings.json in einem eigenen
     CLAUDE_CONFIG_DIR; die echte Einrichtung bleibt unberührt."""
@@ -3632,6 +3744,26 @@ class Einrichtung(unittest.TestCase):
         self.assertEqual(rc, 0)
         # Inhaltlich gleich, nicht bytegleich: json.dump schreibt mit eigener Einrückung
         self.assertEqual(json.loads(self.settings.read_text(encoding="utf-8")), vorher)
+
+    def test_anzeige_nur_mit_option(self):
+        rc, plan = self._json("eintragen", "--anzeige")
+        self.assertEqual(rc, 0)
+        rc, ergebnis = self._json("eintragen", "--anzeige", "--anwenden", plan["pruefwert"])
+        self.assertEqual(rc, 0, ergebnis)
+        daten = json.loads(self.settings.read_text(encoding="utf-8"))
+        self.assertEqual(sorted(daten["hooks"]),
+                         ["MessageDisplay", "Stop", "StopFailure", "UserPromptSubmit"])
+        anzeige = daten["hooks"]["MessageDisplay"][0]
+        self.assertNotIn("matcher", anzeige)
+        # Synchron mit kurzer Frist: Claude Code zeigt, was der Hook ausgibt
+        self.assertNotIn("async", anzeige["hooks"][0])
+        self.assertEqual(anzeige["hooks"][0]["timeout"], 2)
+        self.assertTrue(anzeige["hooks"][0]["command"].endswith("claude_sprechen.py anzeige"))
+        lauf = self._lauf("marke", "--json")
+        self.assertEqual(json.loads(lauf.stdout)["eingetragen"], True)
+        rc, _ = self._json("austragen", "--anwenden")
+        self.assertEqual(rc, 0)
+        self.assertEqual(json.loads(self.settings.read_text(encoding="utf-8")), {})
 
     def test_stopfailure_bekommt_das_praefix_des_stop_hooks_und_fremdes_bleibt(self):
         # Eine Einrichtung von vor dem StopFailure-Hook mit Fernbetrieb vor dem Stop-Hook und

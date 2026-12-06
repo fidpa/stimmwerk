@@ -19,9 +19,11 @@ Usage (als Hook, Eingabe ist das Hook-JSON auf stdin; Einrichtung: README.md dan
     .venv/bin/python integrationen/claude-code/claude_sprechen.py frage     Rückfrage ansagen
     .venv/bin/python integrationen/claude-code/claude_sprechen.py freigabe  Freigabe ansagen
     .venv/bin/python integrationen/claude-code/claude_sprechen.py abbruch   Abbruch durch Fehler
+    .venv/bin/python integrationen/claude-code/claude_sprechen.py anzeige   Marke in Apps zeigen
     .venv/bin/python integrationen/claude-code/claude_sprechen.py pruefen [--json]  prüfen
     .venv/bin/python integrationen/claude-code/claude_sprechen.py eintragen [--immer-an]
-        [--ansage-warten] [--umstellen] [--anwenden [PRUEFWERT]] [--json]   Hooks eintragen
+        [--ansage-warten] [--anzeige] [--umstellen] [--anwenden [PRUEFWERT]] [--json]
+        Hooks eintragen
     .venv/bin/python integrationen/claude-code/claude_sprechen.py austragen
         [--anwenden [PRUEFWERT]] [--json]                                   Hooks austragen
     .venv/bin/python integrationen/claude-code/claude_sprechen.py einstellen NAME=WERT [--json]
@@ -51,6 +53,9 @@ Usage (als Hook, Eingabe ist das Hook-JSON auf stdin; Einrichtung: README.md dan
         Mac-App; kurzbefehle richtet die Kurzbefehle für SoundSource ein, wenn der Weg nicht ruht
     python3 integrationen/claude-code/claude_sprechen.py daempfung [PROZENT] [--json]
         wie laut andere Töne dabei bleiben, 0 bis 100 (Vorgabe 50)
+    python3 integrationen/claude-code/claude_sprechen.py marke [an|aus] [--json]
+        Sprechmarke in Apps, die Claude Code einbetten (T3 Code), als Zitatzeile zeigen; braucht
+        eintragen --anzeige
     python3 integrationen/claude-code/claude_sprechen.py datei TEXT   Datei ohne .venv, Ton über ssh
 
 Was die Hooks tun, wann sie stumm bleiben und wie Fernbetrieb und Gerätewahl zusammenspielen,
@@ -140,6 +145,11 @@ steht in README.md daneben; hier nur das Nötigste zum Lesen des Codes:
   Ton ab. Solange SoundSource läuft, ruht das Dämpfen (SOUNDSOURCE_DAEMPFT in daempfen.py); was
   eine frühere Fassung dort gedämpft und in daempfen.soundsource gesichert hat, stellt die Wache
   oder daempfen aus zurück. Ohne App, unter Linux und unter Windows dämpft nichts.
+- marke an (Menü der App) legt die Datei MARKE_ZEIGEN neben player.lock an, auf dem Gerät, auf
+  dem Claude Code läuft. Der Hook MessageDisplay (anzeige, eintragen --anzeige) formt dann die
+  letzte Marke zur Zeile „> 🔊 …“, aber nur, wenn eine Nachricht auf einmal kommt (index 0 und
+  final). So liefert Claude Code sie über das Agent SDK an Apps wie T3 Code, die HTML-Kommentare
+  sonst unsichtbar machen. Im Terminal kommt jede Zeile einzeln, dort bleibt die Marke roh.
 - Unter Windows (WINDOWS) ohne SPERRE_PY: Gespielt wird immer im Hintergrundprozess mit ffplay,
   ob der Ton aus dem Fernbetrieb kommt oder vom Dienst hier (nach einrichten.sh, Vulkan-Karte;
   er liefert nur, kern_befehl). Der Hintergrundprozess sperrt mit msvcrt, nennt sich in
@@ -583,6 +593,9 @@ LETZTE_PCM = "letzte.pcm"
 STUMM = "stumm"
 LAUTSTAERKE = "lautstaerke"
 MIKROFON = "mikrofon"  # Schalter der Pause bei belegtem Mikrofon (mikrofon_befehl)
+# Sprechmarke in Apps als Zitatzeile zeigen (marke_befehl, anzeige): auf dem Gerät, auf dem
+# Claude Code läuft, nicht dort, wo gespielt wird
+MARKE_ZEIGEN = "marke"
 # Andere Töne dämpfen, solange hier etwas klingt (daempfen_befehl, werkzeuge/daempfen.py): der
 # Schalter und die Stärke in Prozent (Regler der App), wie SCHALTER und DAEMPFUNG dort
 DAEMPFEN = "daempfen"
@@ -765,13 +778,16 @@ FERN_PLAYER_NAME = (FERN_PATH + re.sub(r"exec (\S+)[^;]*;", r"printf %s \1;", SP
 # Einträge in settings.json und der Unterbefehl, den jedes Ereignis aufruft
 HOOKS = {"Stop": "stop", "UserPromptSubmit": "prompt", "SessionStart": "start",
          "Notification": "notification", "PreToolUse": "frage", "PermissionRequest": "freigabe",
-         "StopFailure": "abbruch"}
+         "StopFailure": "abbruch", "MessageDisplay": "anzeige"}
 HOOKS_NOETIG = ("Stop", "UserPromptSubmit")
 # Trägt eintragen immer ein. StopFailure ist nicht nötig, schließt aber dieselbe Lücke wie der
 # Ersatzsatz am Ende eines Zugs: Ohne ihn bleibt ein Abbruch durch Fehler still
 HOOKS_GRUND = (*HOOKS_NOETIG, "StopFailure")
 # Die Ansage beim Warten (eintragen --ansage-warten): drei Hooks, die sich gegenseitig entdoppeln
 HOOKS_WARTEN = ("Notification", "PreToolUse", "PermissionRequest")
+# Die Sprechmarke in Apps zeigen (eintragen --anzeige, Schalter marke). Nicht im Grundbestand:
+# Claude Code wartet bei jedem Zeilenstapel im Terminal auf den Hook, rund 0,06 s je Zeile
+HOOKS_ANZEIGE = ("MessageDisplay",)
 # Was in der Einstellungsdatei je Gerät stehen darf (konfig_pfad); SPRECHEN_AUS nicht, es gilt
 # für einen Dienst, nicht für das Gerät
 KONFIG_NAMEN = ("SPRECHEN_STIMME", "SPRECHEN_STIMMEN", "SPRECHEN_ANSAGE", "SPRECHEN_TEMPO",
@@ -798,10 +814,18 @@ VERGLEICH = (
 log = logging.getLogger("claude_sprechen")
 
 
+def _zeile_leeren(zeile: str) -> str:
+    """Eine Zeile aus Leerzeichen, so lang wie die alte; ihr Zeilenende bleibt, ein seltenes wie
+    U+2028 wird zu so vielen \\n, damit Positionen auf den Originaltext passen."""
+    inhalt = zeile.splitlines()[0] if zeile.splitlines() else ""
+    ende = zeile[len(inhalt):]
+    return " " * len(inhalt) + (ende if not ende or ende.endswith("\n") else "\n" * len(ende))
+
+
 def _ohne_codebloecke(text: str) -> str:
-    """Der Text mit geleerten Zeilen in Codeblöcken, Zäune eingeschlossen. Ein Block endet mit
-    einem Zaun aus demselben Zeichen, mindestens so lang, ohne Info-Zeile; ein offener Block
-    reicht bis zum Ende."""
+    """Der Text mit Leerzeichen statt der Zeilen in Codeblöcken, Zäune eingeschlossen, gleich lang
+    wie das Original. Ein Block endet mit einem Zaun aus demselben Zeichen, mindestens so lang,
+    ohne Info-Zeile; ein offener Block reicht bis zum Ende."""
     teile = []
     offen = ""
     for zeile in text.splitlines(keepends=True):
@@ -810,21 +834,22 @@ def _ohne_codebloecke(text: str) -> str:
             if (zaun and zaun.group(1)[0] == offen[0] and len(zaun.group(1)) >= len(offen)
                     and not zaun.group(2).strip()):
                 offen = ""
-            teile.append("\n")
+            teile.append(_zeile_leeren(zeile))
         elif zaun and not (zaun.group(1)[0] == "`" and "`" in zaun.group(2)):
             offen = zaun.group(1)
-            teile.append("\n")
+            teile.append(_zeile_leeren(zeile))
         else:
             teile.append(zeile)
     return "".join(teile)
 
 
-def marke_finden(antwort: str) -> str | None:
-    """Inhalt der letzten Sprechmarke, die zählt, Leerraum zusammengezogen; None ohne Marke,
-    leer bei einer leeren. Es zählt eine Marke außerhalb eines Codeblocks, die eine Zeile beginnt
-    oder nach der nur Leerraum folgt. Eine Marke in Backticks, in einem Zitat oder mitten im Text
-    ist ein Beispiel, etwa wenn Claude an diesem Skript arbeitet. Gemessen am 02.12.2026 an rund
-    1 000 Antworten mit Marke: Keine echte stand anders."""
+def marke_stelle(antwort: str) -> tuple[int, int, str] | None:
+    """Anfang, Ende und Inhalt der letzten Sprechmarke, die zählt, im Text der Antwort; Inhalt
+    mit zusammengezogenem Leerraum, None ohne Marke. Es zählt eine Marke außerhalb eines
+    Codeblocks, die eine Zeile beginnt oder nach der nur Leerraum folgt. Eine Marke in Backticks,
+    in einem Zitat oder mitten im Text ist ein Beispiel, etwa wenn Claude an diesem Skript
+    arbeitet. Gemessen am 02.12.2026 an rund 1 000 Antworten mit Marke: Keine echte stand
+    anders."""
     text = _ohne_codebloecke(antwort or "")
     letzte = None
     for treffer in MARKE.finditer(text):
@@ -832,7 +857,52 @@ def marke_finden(antwort: str) -> str | None:
         zeilenanfang = not davor.strip() and len(davor.expandtabs(4)) <= MARKE_EINZUG
         if zeilenanfang or not text[treffer.end():].strip():
             letzte = treffer
-    return " ".join(letzte.group(1).split()) if letzte else None
+    if not letzte:
+        return None
+    return letzte.start(), letzte.end(), " ".join(letzte.group(1).split())
+
+
+def marke_finden(antwort: str) -> str | None:
+    """Inhalt der letzten Sprechmarke, die zählt (marke_stelle); None ohne Marke, leer bei einer
+    leeren."""
+    stelle = marke_stelle(antwort)
+    return stelle[2] if stelle else None
+
+
+def marke_als_zitat(antwort: str) -> str | None:
+    """Die Antwort mit der letzten Sprechmarke als sichtbarer Zitatzeile („> 🔊 Inhalt“), für
+    den MessageDisplay-Hook (anzeige); None, wenn nichts umzuformen ist. Unverändert bleiben eine
+    leere Marke, eine in einem Zitat und eine nach einem offenen Kommentar am Zeilenanfang: Der
+    HTML-Block, der am Schluss der Marke endete, verschluckte sonst die Zitatzeile. Steht Text
+    davor oder danach, trennt ihn eine Leerzeile, damit er nicht ins Zitat rutscht."""
+    stelle = marke_stelle(antwort)
+    if not stelle or not stelle[2]:
+        return None
+    anfang, ende, inhalt = stelle
+    text = _ohne_codebloecke(antwort)
+    if text[anfang:ende] != antwort[anfang:ende]:
+        return None  # Der Treffer reicht über einen Codeblock
+    zeilenanfang = antwort.rfind("\n", 0, anfang) + 1
+    davor = antwort[zeilenanfang:anfang]
+    if davor.lstrip().startswith(">"):
+        return None
+    oeffnungen = list(re.finditer(r"(?m)^ {0,3}<!--", text[:anfang]))
+    if oeffnungen and "-->" not in text[oeffnungen[-1].end():anfang]:
+        return None
+    umbruch = "\r\n" if "\r\n" in antwort else "\n"
+    vorher = antwort[:anfang]
+    if davor.strip():
+        vorher = vorher.rstrip(" \t") + umbruch * 2
+    elif len(davor.expandtabs(4)) > MARKE_EINZUG:
+        vorher = antwort[:zeilenanfang]  # sonst wäre die Zitatzeile eingerückter Code
+    nachher = antwort[ende:]
+    if nachher.strip():
+        zeilenrest = re.match(r"[ \t]*(\r?\n)?", nachher)
+        if not zeilenrest.group(1):
+            nachher = umbruch * 2 + nachher.lstrip(" \t")
+        elif nachher[zeilenrest.end():].split("\n", 1)[0].strip():
+            nachher = umbruch + nachher
+    return f"{vorher}> 🔊 {inhalt}{nachher}"
 
 
 def gesprochener_text(antwort: str) -> str:
@@ -2505,6 +2575,80 @@ def lautstaerke_befehl(argumente: list[str]) -> int:
 
 def mikrofon_an() -> bool:
     return player_sperre().with_name(MIKROFON).exists()
+
+
+def marke_zeigen_an() -> bool:
+    return player_sperre().with_name(MARKE_ZEIGEN).exists()
+
+
+def anzeige(eingabe: dict) -> str | None:
+    """MessageDisplay: der Text, den eine App statt der Antwort zeigen soll, oder None für das
+    Original. Nur bei einer ganzen Nachricht auf einmal (index 0 und final), wie Claude Code sie
+    über das Agent SDK liefert (T3 Code und andere Apps, die es einbetten). Das Terminal schickt
+    Zeile für Zeile und behält die Marke so, wie sie ist; mit "verbose": true zeichnet es die
+    fertige Antwort ohnehin aus dem Original (gemessen 06.12.2026)."""
+    if eingabe.get("index") != 0 or eingabe.get("final") is not True:
+        return None
+    delta = eingabe.get("delta")
+    if not isinstance(delta, str) or not marke_zeigen_an():
+        return None
+    return marke_als_zitat(delta)
+
+
+def anzeige_befehl() -> int:
+    """Hook MessageDisplay (eintragen --anzeige). Gibt nichts aus, wenn nichts umzuformen ist;
+    endet immer mit 0, damit Claude Code bei jedem Fehler das Original zeigt."""
+    try:
+        eingabe = json.load(sys.stdin)
+    except ValueError:
+        return 0
+    try:
+        if not isinstance(eingabe, dict) or os.environ.get("SPRECHEN_AUS") == "1":
+            return 0
+        text = anzeige(eingabe)
+    # Breit: Ein Fehler hier darf keine Antwort entstellen; Claude Code zeigt dann das Original
+    except Exception as e:
+        log.error("anzeige: %s", e)
+        return 0
+    if text is not None:
+        print(json.dumps({"hookSpecificOutput": {"hookEventName": "MessageDisplay",
+                                                 "displayContent": text}}))
+    return 0
+
+
+def marke_befehl(argumente: list[str]) -> int:
+    """marke [an|aus] [--json]: Sprechmarke in Apps, die Claude Code einbetten (T3 Code), als
+    Zitatzeile zeigen. Gilt auf dem Gerät, auf dem Claude Code läuft, und braucht den Hook
+    MessageDisplay (eintragen --anzeige). Gibt den Stand aus, mit --json als
+    {"marke": true|false, "eingetragen": true|false}; Exit 2 bei falschem Aufruf."""
+    parser = argparse.ArgumentParser(prog="claude_sprechen.py marke",
+                                     description="Sprechmarke in Apps zeigen")
+    parser.add_argument("schalter", nargs="?", choices=("an", "aus"),
+                        help="ohne Angabe nur lesen")
+    parser.add_argument("--json", action="store_true", help="Ergebnis als JSON")
+    args = parser.parse_args(argumente)
+    datei = player_sperre().with_name(MARKE_ZEIGEN)
+    try:
+        if args.schalter == "an":
+            _ersetzen(datei, b"")
+        elif args.schalter == "aus":
+            datei.unlink(missing_ok=True)
+    except OSError as e:
+        log.error("Schalter der Sprechmarke nicht schreibbar: %s", e)
+        return 1
+    try:
+        eingetragen = HOOKS["MessageDisplay"] in hooks_lesen(settings_lesen()[0])[1].get(
+            "MessageDisplay", [])
+    except (OSError, UnicodeDecodeError, ValueError):
+        eingetragen = False
+    an = marke_zeigen_an()
+    if args.json:
+        print(json.dumps({"marke": an, "eingetragen": eingetragen}))
+        return 0
+    print(f"Sprechmarke in Apps {'zeigen' if an else 'nicht zeigen'}")
+    if an and not eingetragen:
+        print("Hinweis: Der Hook MessageDisplay fehlt, erst eintragen --anzeige", file=sys.stderr)
+    return 0
 
 
 def mikrofon_skript() -> Path:
@@ -4304,6 +4448,12 @@ def pruefen(als_json: bool = False) -> int:
         melden("Mikrofon", text, problem, hinweis)
     if daempfen_an():
         melden("Dämpfen", _daempfen_pruefen(), hinweis=True)
+    if marke_zeigen_an():
+        if HOOKS["MessageDisplay"] in eingetragen.get("MessageDisplay", []):
+            melden("Marke", "Sprechmarke in Apps als Zitatzeile (marke aus schaltet ab)")
+        else:
+            melden("Marke", "Sprechmarke in Apps zeigen ist an, aber der Hook MessageDisplay "
+                   "fehlt (eintragen --anzeige)", hinweis=True)
     soundsource = _soundsource_pruefen()
     if soundsource:
         melden("SoundSource", soundsource, hinweis=True)
@@ -4333,6 +4483,9 @@ HOOK_FELDER: dict[str, dict] = {
     "PreToolUse": {"async": True},
     "PermissionRequest": {"async": True},
     "StopFailure": {"async": True},
+    # Nicht asynchron: Claude Code zeigt, was der Hook ausgibt. Kurze Frist, weil die Anzeige
+    # wartet; danach gilt das Original
+    "MessageDisplay": {"timeout": 2},
 }
 NOTIFICATION_MATCHER = "permission_prompt|elicitation_dialog|elicitation_url_dialog"
 MATCHER = {"Notification": NOTIFICATION_MATCHER, "PreToolUse": FRAGE_MATCHER}
@@ -4832,6 +4985,9 @@ def einrichten(befehl: str, argumente: list[str]) -> int:
         parser.add_argument("--ansage-warten", action="store_true",
                             help="Hooks Notification, PreToolUse und PermissionRequest: Ansage, "
                             "wenn Claude fragt oder auf eine Freigabe wartet")
+        parser.add_argument("--anzeige", action="store_true",
+                            help="Hook MessageDisplay: Sprechmarke in Apps wie T3 Code zeigen "
+                            "können (Schalter: marke an)")
         parser.add_argument("--umstellen", action="store_true",
                             help="Einträge einer anderen Installation auf diese umstellen")
     parser.add_argument("--anwenden", nargs="?", const="", default=None, metavar="PRUEFWERT",
@@ -4856,6 +5012,8 @@ def einrichten(befehl: str, argumente: list[str]) -> int:
             ereignisse.append("SessionStart")
         if args.ansage_warten:
             ereignisse += HOOKS_WARTEN
+        if args.anzeige:
+            ereignisse += HOOKS_ANZEIGE
         neu, schritte, konflikte = plan_eintragen(daten, ereignisse, args.umstellen)
         if im_bundle(REPO) and ("/AppTranslocation/" in str(SKRIPT)
                                 or str(SKRIPT).startswith("/Volumes/")):
@@ -5081,6 +5239,15 @@ def main() -> int:
     if sys.argv[1:2] == ["mikrofon"]:
         logging.basicConfig(stream=sys.stderr, level=logging.INFO, format="%(message)s")
         return mikrofon_befehl(sys.argv[2:])
+    if sys.argv[1:2] == ["marke"]:
+        logging.basicConfig(stream=sys.stderr, level=logging.INFO, format="%(message)s")
+        return marke_befehl(sys.argv[2:])
+    # Der Hook auf dem Weg der Anzeige: früh und ohne Einstellungsdatei, weil Claude Code auf ihn
+    # wartet; nach utf8_unter_windows, sonst entstellte Windows die Umlaute der ganzen Antwort
+    if sys.argv[1:2] == ["anzeige"]:
+        logging.basicConfig(stream=sys.stderr, level=logging.INFO, format=LOG_FORMAT,
+                            datefmt=LOG_ZEIT)
+        return anzeige_befehl()
     if sys.argv[1:2] in (["daempfen"], ["daempfung"]):
         logging.basicConfig(stream=sys.stderr, level=logging.INFO, format="%(message)s")
         if sys.argv[1] == "daempfen":

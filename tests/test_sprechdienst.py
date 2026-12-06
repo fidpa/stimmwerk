@@ -1356,7 +1356,9 @@ class MikrofonPause(unittest.TestCase):
         self._wache()
         self.assertTrue(_warten_bis(lambda: self.dienst.pause))
         self.assertEqual(self.dienst.mikrofon_belegt, ["VoiceMemos"])
-        self.assertTrue(self._belegt_fuer_andere())
+        # Die Sperre nimmt _pause_beginnen erst nach pause = True; sofort gefragt, scheiterte der
+        # Test unter Linux in rund einem von drei Läufen
+        self.assertTrue(_warten_bis(self._belegt_fuer_andere))
         status = self.dienst._bearbeiten({"cmd": "status"})["mikrofon"]
         self.assertEqual((status["an"], status["abfrage"], status["belegt"]),
                          (True, "ok", ["VoiceMemos"]))
@@ -2313,6 +2315,9 @@ class Protokoll(unittest.TestCase):
     def test_zustandsdatei_fuer_die_app(self):
         # Die Mac-App zeigt den Zustand am Symbol, ohne den Dienst im Takt zu fragen
         datei = self.pfad.with_suffix(".zustand")
+        # setUp wartet nur auf den Socket; die Datei schreibt laufen() erst danach, sofort
+        # gelesen scheiterte der Test unter Linux in einem von neun Läufen
+        self.assertTrue(_warten_bis(datei.exists))
         inhalt = json.loads(datei.read_text(encoding="utf-8"))
         self.assertEqual(inhalt["pid"], os.getpid())
         self.assertIn(inhalt["zustand"], ("lädt", "bereit"))

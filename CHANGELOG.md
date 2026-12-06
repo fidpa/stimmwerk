@@ -6,6 +6,41 @@ dokumentiert.
 Das Format orientiert sich an [Keep a Changelog](https://keepachangelog.com/de/1.1.0/),
 und dieses Projekt folgt [Semantic Versioning](https://semver.org/lang/de/).
 
+## [0.41.0] - 2026-12-06: Sprechmarke in T3 Code sichtbar
+
+### Hinzugefügt
+
+- **Die Sprechmarke in Apps zeigen.** Apps, die Claude Code einbetten und Markdown darstellen,
+  etwa T3 Code, blenden den HTML-Kommentar `<!-- sprechen: … -->` aus. Mit `marke an` steht
+  dort unter der Antwort eine Zeile `> 🔊 …` mit dem Text, den Stimmwerk vorliest. In der
+  Mac-App schaltet das der Eintrag „Gesprächsmodus“ > „Sprechmarke in Apps zeigen“,
+  standardmäßig aus; `pruefen` meldet den Stand in der Zeile `Marke`.
+- **Hook MessageDisplay (`anzeige`), eingetragen mit `eintragen --anzeige`**, in der
+  Einrichtung der App „Sprechmarke in Apps zeigen können“. Er formt nur die Marke um, die auch
+  gesprochen wird, und nur, wenn Claude Code eine Nachricht auf einmal schickt, wie über das
+  Agent SDK. Text davor oder danach trennt eine Leerzeile. Eine leere Marke, eine in einem Zitat
+  und eine nach einem nicht geschlossenen Kommentar bleiben, wie sie sind. Bei jedem Fehler
+  zeigt Claude Code das Original. Braucht Claude Code ab 2.1.152.
+
+### Geändert
+
+- **Im Terminal bleibt die Marke roh.** Dort schickt Claude Code die Antwort Zeile für Zeile,
+  und der Hook lässt sie unverändert. Er gehört deshalb nicht zur Grundeinrichtung: Claude Code
+  wartet im Terminal bei jeder Zeile auf ihn, auch bei `marke aus`.
+
+### Behoben
+
+- **Zwei Tests des Sprechdienstes scheiterten unter Linux gelegentlich** (3 von 9 Läufen): Sie
+  prüften die Sperre der Mikrofonpause und die Zustandsdatei, bevor der Dienst sie geschrieben
+  hatte. Sie warten jetzt darauf; der Dienst selbst ist unverändert.
+
+### Gemessen
+
+- **Mit Claude Code 2.1.334 und 2.1.337 auf einem Mac mini M4 Pro:** T3 Code ruft den Hook einmal
+  je Antwort auf und zeigt seinen Text. Das Terminal ruft ihn für jede Zeile, 4 bis 11 Mal je
+  Antwort; mit `"verbose": true` zeichnet es die fertige Antwort danach aus dem Original. Der
+  Start des Hook-Skripts dauert rund 0,06 s.
+
 ## [0.40.1] - 2026-12-06: Dämpfen mit SoundSource ruht wieder
 
 ### Geändert
@@ -1367,6 +1402,7 @@ es die Referenz bei jedem Satz neu kodiert.
 - **Test der Hörfassung** mit einem selbst erzeugten Test-PDF und erwarteter Ausgabe von
   `hoerfassung.py` und `pruefen.py`, als eigener Job in der CI
 
+[0.41.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.41.0
 [0.40.1]: https://github.com/fidpa/stimmwerk/releases/tag/v0.40.1
 [0.40.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.40.0
 [0.39.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.39.0

@@ -184,6 +184,6 @@ Der Gesprächsmodus ist an.
 ```
 
 Voraussetzung sind die Hooks Stop und UserPromptSubmit in den Einstellungen; StopFailure sagt
-einen Abbruch durch Fehler an, SessionStart und die Ansage beim Warten (Notification, PreToolUse,
-PermissionRequest) sind optional.
+einen Abbruch durch Fehler an, SessionStart, die Ansage beim Warten (Notification, PreToolUse,
+PermissionRequest) und die Sprechmarke als Zitatzeile in Apps (MessageDisplay) sind optional.
 Einrichtung und Grenzen: `integrationen/claude-code/README.md` in Stimmwerk.

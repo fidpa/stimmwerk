@@ -48,6 +48,7 @@ enum Kennung {
     static let symbolStummFuer = "timer"
     static let symbolProjekte = "folder.badge.minus"
     static let symbolMikrofon = "mic.slash"
+    static let symbolMarke = "quote.bubble"
     static let symbolDaempfen = "music.note"
     static let symbolStopp = "stop"
     static let symbolNochmal = "arrow.counterclockwise"
@@ -79,6 +80,9 @@ enum Kennung {
     /// Schalter der Pause bei belegtem Mikrofon, im selben Ordner (MIKROFON in
     /// claude_sprechen.py und sprechdienst.py)
     static let mikrofonDatei = "mikrofon"
+    /// Schalter „Sprechmarke in Apps zeigen“, im selben Ordner (MARKE_ZEIGEN in
+    /// claude_sprechen.py)
+    static let markeDatei = "marke"
     /// Schalter und Stärke des Dämpfens anderer Töne, im selben Ordner (DAEMPFEN, DAEMPFUNG und
     /// DAEMPFUNG_VORGABE in claude_sprechen.py, SCHALTER und DAEMPFUNG in werkzeuge/daempfen.py)
     static let daempfenDatei = "daempfen"

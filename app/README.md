@@ -60,13 +60,15 @@ Schritt der Einrichtung ruft einen Befehl des Kerns auf und liest dessen JSON:
 | Menü „Projekte“ | `claude_sprechen.py projekte --json`; ein Klick auf ein Projekt `projekt-stumm NAME 60m` (Dauer aus dem Kopf des Menüs, 5m bis 360m) oder `projekt-laut NAME`, „Alle wieder laut“ `projekt-laut --alle`; das Projekt in der Statuszeile aus dem Status des Dienstes (Feld `projekt`) |
 | Regler „Lautstärke“ | `claude_sprechen.py lautstaerke 0` bis `lautstaerke 100`, je mit `--json` |
 | Menü „Pause bei Mikrofon“ | `claude_sprechen.py mikrofon an --json`, `mikrofon aus --json` |
-| Menü „Andere Töne dämpfen“ | `claude_sprechen.py daempfen an --json`, `daempfen aus --json`; solange an, läuft `daempfen wache` aus dem Bundle || Regler „Andere Töne“ | `claude_sprechen.py daempfung 0` bis `daempfung 100`, je mit `--json` |
+| Menü „Andere Töne dämpfen“ | `claude_sprechen.py daempfen an --json`, `daempfen aus --json`; solange an, läuft `daempfen wache` aus dem Bundle |
+| Regler „Andere Töne“ | `claude_sprechen.py daempfung 0` bis `daempfung 100`, je mit `--json` |
+| Menü „Gesprächsmodus“ > „Sprechmarke in Apps zeigen“ | `claude_sprechen.py marke an --json`, `marke aus --json`; eingetragen wird der Hook dazu in der Einrichtung („Sprechmarke in Apps zeigen können“, `eintragen --anzeige`) |
 | Menü „Verlauf“ | `claude_sprechen.py verlauf --json --anzahl 25`, ein Klick `nochmal --kennung …`, mit ⌥ `nochmal --ganz --kennung …` (die ganze Antwort; grau „nur Kurzfassung“, wo das Feld `ganz` falsch ist; ein Kern ohne das Feld zeigt keine Alternative), „Verlauf löschen …“ `verlauf --loeschen --json` |
 | Menü „Prüfen“; beim Start Wahl des Kerns, Stimme und Tempo | `claude_sprechen.py pruefen --json` |
 
 **Welcher Kern spricht:** Zeigen die Hooks auf einen Klon (`hooks_kern` aus `pruefen --json`),
-ruft die App für Probe, Stumm, Stopp, Nochmal, Verlauf, Stimme, Tempo, Lautstärke und die Pause
-bei Mikrofon diesen auf, sonst den Kern im Bundle. Einrichten und Entfernen betreffen immer die Einträge der App. Den Kern startet sie mit
+ruft die App für Probe, Stumm, Stopp, Nochmal, Verlauf, Stimme, Tempo, Lautstärke, die Pause
+bei Mikrofon und die Sprechmarke in Apps diesen auf, sonst den Kern im Bundle. Einrichten und Entfernen betreffen immer die Einträge der App. Den Kern startet sie mit
 einem `PATH` ohne Homebrew (`/usr/bin:/bin:/usr/sbin:/sbin`) und nur den Variablen, die er braucht.
 
 **Stimme und Tempo:** Die App liest beide beim Start aus den Zeilen von `pruefen --json`
@@ -123,6 +125,14 @@ das Mikrofon benutzt (Telefonat, Meeting, Diktat), und spricht danach mit dem an
 von vorn weiter. Die Statuszeile heißt dann etwa „Angehalten, Mikrofon belegt von zoom.us“. Wie
 die Pause wirkt und wo sie nicht greift, steht im [README des Gesprächsmodus](../integrationen/claude-code/README.md#pause-bei-belegtem-mikrofon).
 Zeigen die Hooks auf einen Klon ohne den Befehl, meldet die App das.
+
+**Sprechmarke in Apps zeigen:** Der Eintrag im Untermenü „Gesprächsmodus“ schaltet über
+`marke an` oder `aus` die Datei `~/.cache/stimmwerk/marke`, standardmäßig aus; das Häkchen liest
+die App beim Öffnen des Menüs. Solange sie liegt, steht in Apps wie T3 Code unter jeder Antwort
+eine Zeile mit 🔊 und dem gesprochenen Text. Dafür braucht es den Hook MessageDisplay, den die
+Einrichtung nur mit „Sprechmarke in Apps zeigen können“ einträgt: Er lässt im Terminal jede Zeile
+kurz warten. Fehlt er, sagt die App das beim Einschalten. Wo die Zeile erscheint und wo nicht,
+steht im [README des Gesprächsmodus](../integrationen/claude-code/README.md#sprechmarke-in-apps-zeigen).
 
 **Andere Töne dämpfen:** Der Eintrag unter „Pause bei Mikrofon“ schaltet über `daempfen an` oder
 `aus` die Datei `~/.cache/stimmwerk/daempfen`, standardmäßig aus. Solange sie liegt, macht die

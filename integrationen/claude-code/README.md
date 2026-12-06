@@ -10,7 +10,7 @@ zu Ende sprechen; „Psst“ als einzige Eingabe bricht sie ab.
 | Teil | Datei | Aufgabe |
 |---|---|---|
 | Sprechdienst | `sprechen.sh`, `werkzeuge/sprechdienst.py` | hält das Modell geladen, spricht Satz für Satz, Stopp je Sitzung |
-| Hook-Skript | `claude_sprechen.py` | Stop: Sprechmarke aus der Antwort an `sprechen.sh`, auf Wunsch über ssh und an das zuletzt benutzte Gerät; UserPromptSubmit: `--stopp` bei einem Stoppwort; StopFailure: Ansage, wenn ein Fehler der API den Zug abbricht; SessionStart (optional): Modus von Anfang an; PreToolUse, PermissionRequest und Notification (optional): Ansage, wenn Claude fragt oder auf eine Freigabe wartet; Stop und die Ansagen schreiben jede Sprechmarke in den Verlauf, Stop dazu die ganze Antwort; `nochmal --ganz`: die ganze Antwort zum Hören aufbereitet; `pruefen`: Einrichtung prüfen |
+| Hook-Skript | `claude_sprechen.py` | Stop: Sprechmarke aus der Antwort an `sprechen.sh`, auf Wunsch über ssh und an das zuletzt benutzte Gerät; UserPromptSubmit: `--stopp` bei einem Stoppwort; StopFailure: Ansage, wenn ein Fehler der API den Zug abbricht; SessionStart (optional): Modus von Anfang an; PreToolUse, PermissionRequest und Notification (optional): Ansage, wenn Claude fragt oder auf eine Freigabe wartet; MessageDisplay (optional): Sprechmarke in Apps wie T3 Code als Zitatzeile zeigen; Stop und die Ansagen schreiben jede Sprechmarke in den Verlauf, Stop dazu die ganze Antwort; `nochmal --ganz`: die ganze Antwort zum Hören aufbereitet; `pruefen`: Einrichtung prüfen |
 | Command | `sprechen.md` | `/sprechen` schaltet den Modus ein, `/sprechen datei` auf Audiodateien in der Antwort um, `/sprechen aus` wieder aus; `/sprechen ganz` lässt Claude die letzte Antwort einmal ausführlich sprechen |
 
 Im Gesprächsmodus schreibt Claude ans Ende jeder Antwort einen HTML-Kommentar
@@ -23,7 +23,8 @@ ausschreiben) stehen in `sprechen.md`.
 - Mac mit Apple Silicon, Linux mit NVIDIA-Karte oder Windows 11 mit Vulkan-Karte (experimentell),
   wie für den Rest des Repos (ohne passende Karte: Fernbetrieb, unten; Windows: „Unter Windows“)
 - `./einrichten.sh` einmal ausgeführt
-- Claude Code mit Hooks (Stop-Hooks bekommen den Antworttext im Feld `last_assistant_message`)
+- Claude Code mit Hooks (Stop-Hooks bekommen den Antworttext im Feld `last_assistant_message`);
+  für `--anzeige` ab Version 2.1.152 (Hook MessageDisplay)
 
 ## Einrichten
 
@@ -57,6 +58,7 @@ Ziel, und der Link bleibt. Laufende Sitzungen übernehmen geänderte Hooks meist
 |---|---|
 | `--immer-an` | zusätzlich der SessionStart-Hook (siehe „Optional: immer an“ unten) |
 | `--ansage-warten` | zusätzlich die Hooks PreToolUse, PermissionRequest und Notification (siehe „Optional: Ansage, wenn Claude wartet“) |
+| `--anzeige` | zusätzlich der Hook MessageDisplay (siehe „Sprechmarke in Apps zeigen“) |
 | `--umstellen` | Einträge einer anderen Installation (ein zweiter Klon, die Mac-App) auf diese umstellen; ohne die Option meldet der Befehl sie als Konflikt und ändert nichts |
 | `--anwenden [PRÜFWERT]` | schreiben; ohne Prüfwert mit dem Stand beim Aufruf |
 | `--json` | Ergebnis als JSON, für die Mac-App |
@@ -86,6 +88,10 @@ Von Hand geht es so, in `~/.claude/settings.json` unter `hooks`; bestehende Eint
     "command": "<REPO>/.venv/bin/python <REPO>/integrationen/claude-code/claude_sprechen.py abbruch"}]}]
 }
 ```
+
+Mit `--anzeige` kommt `"MessageDisplay": [{"hooks": [{"type": "command", "timeout": 2,
+"command": "… claude_sprechen.py anzeige"}]}]` dazu, ohne `async`: Claude Code zeigt, was der
+Hook ausgibt.
 
 `async` beim Stop-Hook hält Claude Code nicht auf, während der Auftrag abgegeben wird.
 StopFailure ist nicht nötig, `eintragen` trägt ihn aber immer ein (siehe „Abbruch durch Fehler“);
@@ -417,6 +423,8 @@ gilt Folgendes anders:
   sie erst aus, wenn du sie in `/hooks` geprüft und freigegeben hast.
 - **Keine Ansage beim Warten.** Notification gibt es in Codex nicht. `frage` und `freigabe` sind
   dort nicht geprüft.
+- **Keine Sprechmarke als Zitatzeile.** MessageDisplay gibt es in Codex nicht, `marke an` wirkt
+  dort nicht.
 - **Hooks in `~/.codex` gelten auch für `codex exec`.** Ein Skript, das Codex ohne Oberfläche
   aufruft, bekäme dann die Regeln und spräche seine Antworten. Solche Aufrufe setzen
   `SPRECHEN_AUS=1`; Codex reicht seine Umgebung an die Hooks weiter.
@@ -762,6 +770,43 @@ abweichen.
 
 **Linux mit GNOME:** Einstellungen, Tastatur, „Eigene Tastenkürzel“, mit demselben Befehl.
 
+## Sprechmarke in Apps zeigen
+
+Im Terminal steht die Sprechmarke als HTML-Kommentar unter der Antwort. Apps, die Claude Code
+einbetten und Markdown darstellen, etwa T3 Code, blenden sie aus. Wer dort sehen will, was
+Stimmwerk vorliest, schaltet die Zitatzeile ein:
+
+```bash
+.venv/bin/python integrationen/claude-code/claude_sprechen.py eintragen --anzeige   # zeigen
+.venv/bin/python integrationen/claude-code/claude_sprechen.py eintragen --anzeige --anwenden <Prüfwert>
+.venv/bin/python integrationen/claude-code/claude_sprechen.py marke an
+```
+
+`eintragen --anzeige` trägt den Hook MessageDisplay ein (mit den übrigen Optionen, die schon
+gelten, etwa `--immer-an`), `marke an` und `marke aus` schalten ihn, in der Mac-App der Eintrag
+„Sprechmarke in Apps zeigen“ unter „Gesprächsmodus“. Dann steht in der App unter der Antwort
+statt der unsichtbaren Marke eine Zeile `> 🔊 …` mit dem gesprochenen Text. Umgeformt wird nur
+die Marke, die auch gesprochen wird; Text davor oder danach trennt eine Leerzeile. Eine leere
+Marke, eine in einem Zitat und eine nach einem nicht geschlossenen Kommentar bleiben, wie sie
+sind.
+
+- **Nur in Apps.** Der Hook handelt nur, wenn Claude Code eine Nachricht auf einmal schickt, wie
+  über das Agent SDK. Das Terminal schickt Zeile für Zeile, dort bleibt die Marke roh. Mit
+  `"verbose": true` zeichnet das Terminal die fertige Antwort ohnehin aus dem Original (gemessen
+  am 06.12.2026 mit Claude Code 2.1.337).
+- **Kosten.** Claude Code wartet bei jedem Zeilenstapel im Terminal auf den Hook, auch wenn
+  `marke aus` gilt: rund 0,06 s je Zeile, unter Windows mehr. Deshalb ist `--anzeige` nicht
+  Teil der Grundeinrichtung.
+- **Gilt dort, wo Claude Code läuft.** Die Datei `~/.cache/stimmwerk/marke` liest der Hook auf
+  dem Gerät der Sitzung. Arbeitet T3 Code in einer Umgebung auf einem Server, gilt der Schalter
+  dort, nicht auf dem Mac.
+- **Programme über das Agent SDK** bekommen bei `marke an` den umgeformten Text. Ein Dienst mit
+  `SPRECHEN_AUS=1` bleibt unberührt.
+- **Grenzen.** Bei `--resume` läuft der wiederhergestellte Verlauf nicht durch den Hook. Trägt
+  ein anderes Programm einen zweiten MessageDisplay-Hook ein, gewinnt der, der zuletzt antwortet.
+- **Nur diesen Hook entfernen:** den Eintrag `MessageDisplay` in `~/.claude/settings.json` von
+  Hand löschen; `austragen` nimmt alle Hooks heraus.
+
 ## Andere Töne dämpfen
 
 Nur mit der Mac-App, standardmäßig aus. Eingeschaltet im Menü der App („Andere Töne dämpfen“)
@@ -941,6 +986,7 @@ unter `env`, darüber die vor dem Befehl des Stop-Hooks. Je Zeile meldet er:
 | `Lautstärke` | als Hinweis eine Lautstärke dieses Geräts unter 100 %, bei 0 % mit „also still“ |
 | `Mikrofon` | nur mit `mikrofon an`: ob der Dienst hier gerade angehalten hat und von wem, sonst was `mikrofon.py` meldet; als Hinweis, wo die Pause nicht wirkt (kein eigener Dienst, kein macOS ab 14.2) oder ein laufender Dienst sie noch nicht kennt; als Fehler ein Kern ohne `mikrofon.py` |
 | `Dämpfen` | nur mit `daempfen an`, als Hinweis: wie laut andere Töne beim Sprechen bleiben und ob die Mac-App gerade dämpft; ohne laufende Wache, dass es nur mit der App wirkt; bei laufendem SoundSource, dass es ruht und warum; außerhalb von macOS, dass es dort nicht geht |
+| `Marke` | nur mit `marke an`: dass die Sprechmarke in Apps als Zitatzeile erscheint, als Hinweis, wenn der Hook MessageDisplay fehlt |
 | `SoundSource` | auch ohne `daempfen an`, als Hinweis: Programme, die in SoundSource gedämpft gesichert sind, mit dem Wert davor, und wer sie zurückstellt; nach 30 Minuten ohne Erfolg, dass die Regler von Hand zu prüfen sind |
 
 Verglichen wird je Variable zwischen den Hooks, die sie nutzen: `SPRECHEN_ENTFERNT` und
@@ -985,7 +1031,8 @@ nur die Datei.
 | Kein Ton, obwohl der Dienst läuft | Die Antwort trägt keine Sprechmarke | `/sprechen` erneut aufrufen |
 | Ausgabe bricht mitten im Satz ab | Stoppwort, oder `SPRECHEN_UNTERBRECHEN=1` und eine neue Eingabe oder der Bericht eines Hintergrund-Agenten in derselben Sitzung | gewollt beim Stoppwort; sonst `SPRECHEN_UNTERBRECHEN` entfernen |
 | Die Stimme hängt dem Text hinterher | Mehrere Eingaben kurz hintereinander, die Antworten stehen in der Reihe | „Psst“ leert die Reihe der Sitzung |
-| Die Sprechmarke steht sichtbar im Fenster | Die Oberfläche blendet HTML-Kommentare nicht aus | nur Darstellung |
+| Die Sprechmarke steht sichtbar im Fenster | Das Terminal blendet HTML-Kommentare nicht aus | nur Darstellung; in Apps wie T3 Code ist sie unsichtbar, außer mit `marke an` |
+| `marke an`, aber in T3 Code keine Zeile mit 🔊 | Hook MessageDisplay fehlt, Claude Code älter als 2.1.152, oder die Marke steht in einem Zitat oder nach einem offenen Kommentar | `pruefen` (Zeile `Marke`), `eintragen --anzeige` |
 | Fernbetrieb: kein Ton | Mac nicht erreichbar, ssh fragt nach einem Passwort, oder kein Player gefunden | `wiedergabe.log` lesen; `echo "Das ist ein Satz vom Mac." \| ssh <MAC> '<REPO>/sprechen.sh --liefern -' \| <Player>` von Hand |
 | Gerätewahl: Ton auf dem falschen Gerät oder keiner | Leerlaufzeiten anders als gedacht, Gerät antwortet nicht, oder alle über `SPRECHEN_LEERLAUF` | Zeile `Gerätewahl:` in `wiedergabe.log` lesen |
 | `wiedergabe.log`: `Wiedergabe auf … abgebrochen (Obergrenze)`, `Player ssh endete mit 255` oder `sprechen.sh auf … nach dem Player nicht, beendet` | Das Gerät schlief während der Wiedergabe ein, oder die Verbindung brach ab. ssh gibt nach etwa 15 s auf, sonst endet die Wiedergabe spätestens an der Obergrenze (zwei Minuten plus eine Viertelsekunde je Zeichen) | nichts zu tun, die nächste Antwort spielt wieder; tritt es oft auf, Schlafeinstellungen des Geräts prüfen |

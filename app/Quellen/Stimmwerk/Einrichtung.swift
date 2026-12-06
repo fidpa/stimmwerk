@@ -35,6 +35,8 @@ final class EinrichtungsModell: ObservableObject {
     // Gesprächsmodus
     @Published var immerAn = true
     @Published var ansageWarten = false
+    /// Hook MessageDisplay (eintragen --anzeige): aus, weil er das Terminal bremst
+    @Published var anzeige = false
     @Published var plan: [String] = []
     @Published var planUmstellen: [String] = []
     @Published var konflikt = false
@@ -104,6 +106,7 @@ final class EinrichtungsModell: ObservableObject {
 
     private var optionen: [String] {
         (immerAn ? ["--immer-an"] : []) + (ansageWarten ? ["--ansage-warten"] : [])
+            + (anzeige ? ["--anzeige"] : [])
     }
 
     /// Plan holen, ohne zu schreiben; bei einer anderen Installation auch den Plan mit
@@ -295,6 +298,10 @@ struct EinrichtungsAnsicht: View {
                 .fixedSize(horizontal: false, vertical: true)
             Toggle(Texte.ansageWarten, isOn: $modell.ansageWarten)
                 .onChange(of: modell.ansageWarten) { modell.planHolen() }
+            Toggle(Texte.anzeige, isOn: $modell.anzeige)
+                .onChange(of: modell.anzeige) { modell.planHolen() }
+            Text(Texte.anzeigeHinweis).font(.footnote).foregroundColor(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
             DisclosureGroup(Texte.aenderungZeigen) {
                 VStack(alignment: .leading) {
                     ForEach(modell.konflikt ? modell.planUmstellen : modell.plan, id: \.self) {
