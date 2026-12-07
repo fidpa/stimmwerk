@@ -112,6 +112,11 @@ final class Zustand {
     }
 
     /// Andere Töne dämpfen an: Die Datei liegt (daempfen_an im Hook-Skript)
+    static func vorratAn() -> Bool {
+        !FileManager.default.fileExists(
+            atPath: Kennung.stummOrdner.appendingPathComponent(Kennung.vorratAusDatei).path)
+    }
+
     static func daempfenAn() -> Bool {
         FileManager.default.fileExists(
             atPath: Kennung.stummOrdner.appendingPathComponent(Kennung.daempfenDatei).path)

@@ -41,6 +41,8 @@ final class Menue: NSObject, NSMenuDelegate {
                                                Kennung.symbolMikrofon)
     private lazy var markeEintrag = eintrag(Texte.marke, #selector(markeSchalten),
                                             Kennung.symbolMarke)
+    private lazy var vorratEintrag = eintrag(Texte.vorratAn, #selector(vorratSchalten),
+                                             Kennung.symbolVorrat)
     /// Andere Töne dämpfen: Schalter, Regler der Stärke (nur sichtbar, wenn an) und der Dämpfer,
     /// der die Wache startet und den Tap hält (Daempfer.swift)
     private let daempfer = Daempfer()
@@ -171,6 +173,16 @@ final class Menue: NSObject, NSMenuDelegate {
         let modusMenue = NSMenu()
         markeEintrag.toolTip = Texte.markeHilfe
         modusMenue.addItem(markeEintrag)
+        let vorratMenue = NSMenu()
+        vorratEintrag.toolTip = Texte.vorratHilfe
+        vorratMenue.addItem(vorratEintrag)
+        vorratMenue.addItem(eintrag(Texte.vorratLetzte, #selector(vorratLetzteNeu),
+                                    Kennung.symbolVorratLetzte))
+        vorratMenue.addItem(eintrag(Texte.vorratAlle, #selector(vorratAlleNeu),
+                                    Kennung.symbolVorratAlle))
+        modusMenue.addItem(untermenue(NSMenuItem(title: Texte.vorrat, action: nil,
+                                                 keyEquivalent: ""),
+                                      vorratMenue, Kennung.symbolVorrat))
         modusMenue.addItem(eintrag(Texte.einrichten, #selector(einrichten),
                                    Kennung.symbolEinrichten))
         modusMenue.addItem(eintrag(Texte.pruefen, #selector(pruefen), Kennung.symbolPruefen))
@@ -300,6 +312,7 @@ final class Menue: NSObject, NSMenuDelegate {
         stummEintrag.title = zustand.stummBis.map(Texte.stummBis) ?? Texte.stumm
         mikrofonEintrag.state = Zustand.mikrofonAn() ? .on : .off
         markeEintrag.state = Zustand.markeAn() ? .on : .off
+        vorratEintrag.state = Zustand.vorratAn() ? .on : .off
         // Der Schalter kann auch im Terminal gewechselt haben
         daempfer.abgleichen()
         daempfenAnzeigen()
@@ -789,6 +802,29 @@ final class Menue: NSObject, NSMenuDelegate {
         hook(["mikrofon", Zustand.mikrofonAn() ? "aus" : "an", "--json"]) { lauf in
             if lauf.json["mikrofon"] is Bool { return }
             self.melden(Texte.fehlerTitel, lauf.rc != 0 ? lauf.meldung : Texte.mikrofonKernZuAlt)
+        }
+    }
+
+    /// Vorrat fester Ansagen ein oder aus; das Häkchen liest menuWillOpen aus der Datei
+    @objc private func vorratSchalten() {
+        hook(["vorrat", Zustand.vorratAn() ? "aus" : "an", "--json"]) { lauf in
+            if lauf.json["vorrat"] is Bool { return }
+            self.melden(Texte.fehlerTitel, lauf.rc != 0 ? lauf.meldung : Texte.vorratKernZuAlt)
+        }
+    }
+
+    @objc private func vorratLetzteNeu() { vorratLoeschen("letzte-neu") }
+
+    @objc private func vorratAlleNeu() { vorratLoeschen("leeren") }
+
+    /// Aufnahmen löschen; der Dienst vertont sie beim nächsten Vorkommen neu
+    private func vorratLoeschen(_ aktion: String) {
+        hook(["vorrat", aktion, "--json"]) { lauf in
+            guard let anzahl = lauf.json["geloescht"] as? Int else {
+                return self.melden(Texte.fehlerTitel,
+                                   lauf.rc != 0 ? lauf.meldung : Texte.vorratKernZuAlt)
+            }
+            self.melden(Texte.vorratNeuTitel, Texte.vorratGeloescht(anzahl))
         }
     }
 

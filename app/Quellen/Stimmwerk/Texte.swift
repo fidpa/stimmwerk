@@ -166,6 +166,23 @@ enum Texte {
         + "Einrichten, schalte „Sprechmarke in Apps zeigen können“ ein und trage neu ein."
     static let markeKernZuAlt = "Die eingetragene Installation kennt die Sprechmarke in Apps noch "
         + "nicht. Aktualisiere sie oder stelle im Gesprächsmodus auf die App um."
+    /// Vorrat fester Ansagen, Untermenü im Gesprächsmodus
+    static let vorrat = "Feste Ansagen"
+    static let vorratAn = "Vorrätig halten"
+    static let vorratHilfe = "Freigaben, Rückfragen und Abbrüche klingen sofort, sobald ihr "
+        + "fester Teil einmal vertont ist, statt jedes Mal neu gerechnet zu werden."
+    static let vorratLetzte = "Letzte neu vertonen"
+    static let vorratAlle = "Alle neu vertonen"
+    static let vorratNeuTitel = "Feste Ansagen neu vertonen"
+    static func vorratGeloescht(_ anzahl: Int) -> String {
+        switch anzahl {
+        case 0: return "Es gab keine Aufnahme zu löschen."
+        case 1: return "1 Aufnahme gelöscht. Sie wird beim nächsten Mal neu vertont."
+        default: return "\(anzahl) Aufnahmen gelöscht. Sie werden beim nächsten Mal neu vertont."
+        }
+    }
+    static let vorratKernZuAlt = "Die eingetragene Installation kennt den Vorrat fester Ansagen "
+        + "noch nicht. Aktualisiere sie oder stelle im Gesprächsmodus auf die App um."
     static let daempfen = "Andere Töne dämpfen"
     /// Neben dem Regler der Stärke und als Tooltip
     static let daempfung = "Andere Töne"

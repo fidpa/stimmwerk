@@ -50,6 +50,9 @@ enum Kennung {
     static let symbolMikrofon = "mic.slash"
     static let symbolMarke = "quote.bubble"
     static let symbolDaempfen = "music.note"
+    static let symbolVorrat = "tray.full"
+    static let symbolVorratLetzte = "arrow.uturn.backward"
+    static let symbolVorratAlle = "arrow.triangle.2.circlepath"
     static let symbolStopp = "stop"
     static let symbolNochmal = "arrow.counterclockwise"
     static let symbolVerlauf = "clock.arrow.circlepath"
@@ -86,6 +89,9 @@ enum Kennung {
     /// Schalter und Stärke des Dämpfens anderer Töne, im selben Ordner (DAEMPFEN, DAEMPFUNG und
     /// DAEMPFUNG_VORGABE in claude_sprechen.py, SCHALTER und DAEMPFUNG in werkzeuge/daempfen.py)
     static let daempfenDatei = "daempfen"
+    /// Schalter des Vorrats fester Ansagen, im selben Ordner; liegt die Datei, ist er aus
+    /// (VORRAT_AUS in claude_sprechen.py und werkzeuge/vorrat.py)
+    static let vorratAusDatei = "vorrat-aus"
     static let daempfungDatei = "daempfung"
     static let daempfungVorgabe = 50
     /// Protokoll der Wache (stderr) und des Dämpfers, neben dem des Dienstes

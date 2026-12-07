@@ -63,12 +63,13 @@ Schritt der Einrichtung ruft einen Befehl des Kerns auf und liest dessen JSON:
 | Menü „Andere Töne dämpfen“ | `claude_sprechen.py daempfen an --json`, `daempfen aus --json`; solange an, läuft `daempfen wache` aus dem Bundle |
 | Regler „Andere Töne“ | `claude_sprechen.py daempfung 0` bis `daempfung 100`, je mit `--json` |
 | Menü „Gesprächsmodus“ > „Sprechmarke in Apps zeigen“ | `claude_sprechen.py marke an --json`, `marke aus --json`; eingetragen wird der Hook dazu in der Einrichtung („Sprechmarke in Apps zeigen können“, `eintragen --anzeige`) |
+| Menü „Gesprächsmodus“ > „Feste Ansagen“ | „Vorrätig halten“ `claude_sprechen.py vorrat an --json`, `vorrat aus --json`; „Letzte neu vertonen“ `vorrat letzte-neu --json`; „Alle neu vertonen“ `vorrat leeren --json` |
 | Menü „Verlauf“ | `claude_sprechen.py verlauf --json --anzahl 25`, ein Klick `nochmal --kennung …`, mit ⌥ `nochmal --ganz --kennung …` (die ganze Antwort; grau „nur Kurzfassung“, wo das Feld `ganz` falsch ist; ein Kern ohne das Feld zeigt keine Alternative), „Verlauf löschen …“ `verlauf --loeschen --json` |
 | Menü „Prüfen“; beim Start Wahl des Kerns, Stimme und Tempo | `claude_sprechen.py pruefen --json` |
 
 **Welcher Kern spricht:** Zeigen die Hooks auf einen Klon (`hooks_kern` aus `pruefen --json`),
 ruft die App für Probe, Stumm, Stopp, Nochmal, Verlauf, Stimme, Tempo, Lautstärke, die Pause
-bei Mikrofon und die Sprechmarke in Apps diesen auf, sonst den Kern im Bundle. Einrichten und Entfernen betreffen immer die Einträge der App. Den Kern startet sie mit
+bei Mikrofon, die Sprechmarke in Apps und die festen Ansagen diesen auf, sonst den Kern im Bundle. Einrichten und Entfernen betreffen immer die Einträge der App. Den Kern startet sie mit
 einem `PATH` ohne Homebrew (`/usr/bin:/bin:/usr/sbin:/sbin`) und nur den Variablen, die er braucht.
 
 **Stimme und Tempo:** Die App liest beide beim Start aus den Zeilen von `pruefen --json`
@@ -134,6 +135,15 @@ eine Zeile mit 🔊 und dem gesprochenen Text. Dafür braucht es den Hook Messag
 Einrichtung nur mit „Sprechmarke in Apps zeigen können“ einträgt: Er lässt im Terminal jede Zeile
 kurz warten. Fehlt er, sagt die App das beim Einschalten. Wo die Zeile erscheint und wo nicht,
 steht im [README des Gesprächsmodus](../integrationen/claude-code/README.md#sprechmarke-in-apps-zeigen).
+
+**Feste Ansagen:** Das Untermenü im Gesprächsmodus steuert den Vorrat, aus dem der Dienst
+Rückfragen, Freigaben und Abbrüche ohne Rechnen spielt. „Vorrätig halten“ schaltet über `vorrat
+an` oder `aus` die Datei `~/.cache/stimmwerk/vorrat-aus`, standardmäßig an; das Häkchen liest die
+App beim Öffnen des Menüs. „Letzte neu vertonen“ löscht die zuletzt gespielte Aufnahme, etwa wenn
+sie verwaschen klingt, „Alle neu vertonen“ alle; eine Meldung nennt die Anzahl. Gelöschtes rechnet
+der Dienst beim nächsten Vorkommen neu. Was in den Vorrat kommt und wann er nichts bringt, steht
+im [README des Gesprächsmodus](../integrationen/claude-code/README.md#vorrat-fester-ansagen).
+Zeigen die Hooks auf einen Klon ohne den Befehl, meldet die App das.
 
 **Andere Töne dämpfen:** Der Eintrag unter „Pause bei Mikrofon“ schaltet über `daempfen an` oder
 `aus` die Datei `~/.cache/stimmwerk/daempfen`, standardmäßig aus. Solange sie liegt, macht die

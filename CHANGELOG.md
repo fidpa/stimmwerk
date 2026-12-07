@@ -6,6 +6,42 @@ dokumentiert.
 Das Format orientiert sich an [Keep a Changelog](https://keepachangelog.com/de/1.1.0/),
 und dieses Projekt folgt [Semantic Versioning](https://semver.org/lang/de/).
 
+## [0.42.0] - 2026-12-07: Freigaben klingen sofort
+
+### Hinzugefügt
+
+- **Vorrat fester Ansagen.** Rückfragen, Freigaben, Abbrüche und der Ersatzsatz ohne Marke
+  bestehen aus wenigen festen Sätzen. Das Hook-Skript gibt den festen Teil mit
+  (`sprechen.sh --fest`), der Dienst rechnet ihn einmal und spielt ihn danach ohne Rechnen. Bei
+  einer Freigabe mit Beschreibung kommt der Anfang („Claude wartet auf deine Freigabe für einen
+  Befehl:“) aus dem Vorrat, die Beschreibung rechnet der Dienst, während er klingt. Die Stille
+  vor dem ersten Laut kürzt der Vorrat auf 0,15 Sekunden. Neu gerechnet wird nach 30 Tagen und
+  nach einem Wechsel von Stimme, Tempo, Lautheit oder der Version von mlx-audio.
+- **Prüfung vor dem Ablegen.** Eine Aufnahme, die mitten im Laut endet oder deren Dauer nicht zum
+  Text passt, kommt nicht in den Vorrat; der Satz wird beim nächsten Mal neu gerechnet.
+- **Unterbefehl `vorrat [an|aus|leeren|letzte-neu] [--json]`** und in der Mac-App das Untermenü
+  „Gesprächsmodus“ > „Feste Ansagen“: „Vorrätig halten“ (Datei `~/.cache/stimmwerk/vorrat-aus`,
+  standardmäßig an), „Letzte neu vertonen“, „Alle neu vertonen“.
+
+### Behoben
+
+- **Freigaben aus Subagenten warteten drei Sekunden.** `freigabe` wartet, bis der Aufruf im
+  Transkript steht, damit eine Marke davor mitklingt. Der Aufruf eines Subagenten steht aber
+  nie in `transcript_path`, sondern in dessen eigenem Transkript; jede solche Freigabe lief in
+  die volle Frist. `freigabe` sucht jetzt auch in den fünf jüngsten Transkripten von
+  Subagenten. Im Hauptfaden bleibt das Warten.
+
+### Gemessen
+
+- **Erster Ton einer Freigabe** auf dem Mac mini M4 Pro, vom Aufruf des Hooks bis zum ersten Ton
+  am Player, ohne Gerätewahl über ssh, je fünf Läufe: vorher 4,9 bis 5,7 Sekunden, mit Vorrat
+  im Median 0,24 Sekunden. Vor der Änderung kamen 156 von 163 gesprochenen Freigaben aus
+  Subagenten.
+- **50 Probeaufnahmen der festen Sätze** (Stimme kollegin, Tempo 1,0, 8 dB lauter): 11 endeten
+  ohne Stille mitten im letzten Laut (mlx-audio 0.6.1), ihr Ende lag 4 bis 19 dB unter dem
+  Sprachpegel, bei allen übrigen 21 dB und mehr. Vor dem ersten Laut lagen 0,16 bis 0,8 Sekunden
+  Stille.
+
 ## [0.41.1] - 2026-12-06: Menü der Mac-App neu geordnet
 
 ### Geändert
@@ -1422,6 +1458,7 @@ es die Referenz bei jedem Satz neu kodiert.
 - **Test der Hörfassung** mit einem selbst erzeugten Test-PDF und erwarteter Ausgabe von
   `hoerfassung.py` und `pruefen.py`, als eigener Job in der CI
 
+[0.42.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.42.0
 [0.41.1]: https://github.com/fidpa/stimmwerk/releases/tag/v0.41.1
 [0.41.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.41.0
 [0.40.1]: https://github.com/fidpa/stimmwerk/releases/tag/v0.40.1

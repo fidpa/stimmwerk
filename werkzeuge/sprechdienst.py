@@ -8,7 +8,8 @@ nach Abbruch).
 
 Usage:
     .venv/bin/python werkzeuge/sprechdienst.py [-v STIMME] [-t TEMPO] [--lauter DB] [--mit-atem]
-        [--warten | --liefern | --datei] [--quelle ID [--ansage TEXT]] [--vorrang] [TEXT | -]
+        [--warten | --liefern | --datei] [--quelle ID [--ansage TEXT]] [--vorrang]
+        [--fest TEIL] [TEXT | -]
     .venv/bin/python werkzeuge/sprechdienst.py --stopp [--quelle ID [--sonst-aktuell]] | --status
     .venv/bin/python werkzeuge/sprechdienst.py --beenden | --vorstart
     .venv/bin/python werkzeuge/sprechdienst.py --projekte | --projekt-stumm NAME FRIST
@@ -37,6 +38,9 @@ Aufbau:
       jedem Satz und beim Ablaufen (_ablaufen). Greift auf audio_buffer, buffer_lock und
       drain_event des AudioPlayer von mlx-audio 0.6.1 zu; fehlen sie, hält er nur vor dem
       nächsten Satz an.
+    - --fest nennt einen festen Teil des Textes, etwa „Claude wartet auf deine Freigabe für
+      einen Befehl:“. Der Dienst rechnet ihn einmal, prüft die Aufnahme und legt sie im Vorrat
+      unter VORRAT_ORDNER ab; danach spielt er ihn ohne Rechnen (vorrat.py, _plan_mit_vorrat).
     - Der Text wird in Sätze geteilt und Satz für Satz erzeugt, während der vorige
       schon klingt. Kurze Sätze werden mit dem nächsten zusammengefasst, sonst klingt
       die Ausgabe abgehackt. Erzeugung, Kontrolle je Stück und Stimmklon kommen aus
@@ -106,7 +110,7 @@ Aufbau:
 Protokoll: eine JSON-Zeile je Verbindung, eine JSON-Zeile als Antwort.
     {"cmd": "sprich", "text": "...", "stimme": "erzaehler", "tempo": 1.2, "lauter": 0,
      "quelle": "", "ansage": "", "mit_atem": false, "warten": false, "vorrang": false,
-     "projekt": ""}
+     "projekt": "", "fest": ""}
     {"cmd": "stopp", "quelle": "", "sonst_aktuell": false} | {"cmd": "status"} | {"cmd": "beenden"}
     Die Antwort auf status nennt zustand, fehler, ladezeit_s, spricht, warteschlange,
     letzter_auftrag, dazu version (VERSION im Bundle, im Klon leer), kern (Pfad dieser Datei)
@@ -130,6 +134,11 @@ Protokoll: eine JSON-Zeile je Verbindung, eine JSON-Zeile als Antwort.
     der Dienst gerade selbst abspielt. Die Antwort nennt in "getroffen", was er traf: eigene,
     aktuell, nichts, alle.
     Die ansage wird vorangestellt, wenn zuletzt eine andere quelle hörbar sprach.
+    fest nennt einen festen Teil am Ende oder in der Mitte des Textes (Freigabe, Rückfrage,
+    Abbruch). Er wird zu eigenen Stücken, deren Ton der Dienst nach dem ersten Rechnen im Vorrat
+    ablegt und danach ohne Rechnen spielt (vorrat.py). Ist fest leer oder nicht im Text, ist
+    der Vorrat aus (Datei vorrat-aus neben letzte.pcm) oder folgt nur ein Stück unter
+    KURZ_ALLEIN Zeichen, läuft der Auftrag wie ohne fest.
     Mit "liefern": true (nicht zusammen mit warten) antwortet der Dienst mit der Kopfzeile
     {"ok": true, "format": "s16le", "rate": 24000, "kanaele": 1}, danach folgt roher Ton bis
     zum Ende der Verbindung.
@@ -150,6 +159,7 @@ import queue
 import re
 import secrets
 import shlex
+import shutil
 import signal
 import socket
 import subprocess
@@ -163,6 +173,7 @@ from pathlib import Path
 import numpy as np
 import qwen
 import sperre
+import vorrat
 
 SCRIPT = Path(__file__).resolve()
 # Windows: TCP auf 127.0.0.1 mit Token statt Unix-Socket, Wiedergabe nur über liefern
@@ -212,6 +223,19 @@ DATEI_ALTER = 7 * 24 * 3600  # Sekunden; ältere Dateien löscht der nächste Au
 # Ton der letzten eigenen Ausgabe, für „Nochmal“ (claude_sprechen.py nochmal). Derselbe Ort, an
 # dem ein Player unter der Sperre des Hook-Skripts mitschreibt, deshalb ~/.cache
 LETZTE_PCM = Path.home() / ".cache" / "stimmwerk" / "letzte.pcm"
+# Vorrat fester Ansagen (vorrat.py). Der Schalter liegt wie die übrigen Schalter des Hook-Skripts
+# neben LETZTE_PCM, die Aufnahmen im Cache des Dienstes; claude_sprechen.py vorrat nennt beide
+VORRAT_ORDNER = CACHE_ORDNER / "vorrat"
+VORRAT_SCHALTER = LETZTE_PCM.with_name(vorrat.VORRAT_AUS)
+# Steht nach dem festen Teil eine Beschreibung unter so vielen Zeichen, bleibt der Auftrag ein
+# Text wie bisher: Allein ergab ein so kurzes Stück unter MLX mehrmals keinen Ton (im Protokoll
+# bis 07.12.2026 nur bei 1 bis 19 Zeichen), mit dem festen Teil davor verschmilzt es (stuecke)
+KURZ_ALLEIN = 20
+# Schalter des Dämpfens (daempfen im Hook-Skript). Die Wache dämpft beim dritten Treffer im Takt
+# von 0,2 s (daempfen.py TREFFER, RUNDE); ein Ton aus dem Vorrat klingt sonst schon vorher.
+# Gerechnete Töne haben diesen Vorlauf von selbst
+DAEMPFEN = "daempfen"
+DAEMPFEN_VORLAUF = 0.6  # Sekunden Stille vor einem Ton aus dem Vorrat am Anfang eines Auftrags
 # Verlauf (fremden_auftrag_merken): geschrieben mit verlauf_merken aus dem Hook-Skript, damit
 # Format und Ort nur dort stehen. Im Bundle liegt es an derselben Stelle (app/bauen.sh)
 VERLAUF_SKRIPT = SCRIPT.parents[1] / "integrationen" / "claude-code" / "claude_sprechen.py"
@@ -604,15 +628,20 @@ def text_mit_ansage(auftrag: "Auftrag", letzte_quelle: str) -> str:
     return auftrag.text
 
 
-def plan_mit_ansage(auftrag: "Auftrag", letzte_quelle: str) -> list[tuple]:
+def plan_mit_ansage(auftrag: "Auftrag", letzte_quelle: str, festes_stueck=None) -> list[tuple]:
     """Wie text_mit_ansage für eine Fortsetzung: die Ansage vor den ersten Satz, solange das
     Stück unter qwen.MAX_CHARS bleibt und noch keinen Ton hat, sonst als eigenes Stück. Ein
-    Eintrag ist (satz, absatzende) oder (satz, absatzende, ton) für einen schon gerechneten."""
+    Eintrag ist (satz, absatzende) oder (satz, absatzende, ton) für einen schon gerechneten.
+    Ist der erste Satz fest (auftrag.fest), wird „Ansage Satz“ zu einem festen Stück, das
+    festes_stueck(satz, absatzende) mit Ton aus dem Vorrat liefert: So bleibt die Satzmelodie
+    wie ohne Vorrat, und ein kurzes „Aus X.“ klingt nie allein."""
     plan = list(auftrag.plan or [])
     if not plan or not _ansage_faellig(auftrag, letzte_quelle):
         return plan
     satz, absatzende = plan[0][0], plan[0][1]
-    if len(plan[0]) == 2 and len(auftrag.ansage) + 1 + len(satz) <= qwen.MAX_CHARS:
+    if festes_stueck is not None and satz in auftrag.fest:
+        plan[0] = festes_stueck(f"{auftrag.ansage} {satz}", absatzende)
+    elif len(plan[0]) == 2 and len(auftrag.ansage) + 1 + len(satz) <= qwen.MAX_CHARS:
         plan[0] = (f"{auftrag.ansage} {satz}", absatzende)
     else:
         plan.insert(0, (auftrag.ansage, False))
@@ -695,12 +724,22 @@ def wsola(audio: np.ndarray, tempo: float) -> np.ndarray:
     return y[:laenge]
 
 
-def nachbearbeiten(audio: np.ndarray, tempo: float, db: float) -> np.ndarray:
+def tempo_weg(tempo: float) -> str:
+    """Wie nachbearbeiten das Tempo voraussichtlich rechnet: ohne, ffmpeg oder wsola. Für den
+    Schlüssel im Vorrat; abgelegt wird nur, wenn nachbearbeiten diesen Weg auch nahm."""
+    if not filterkette(tempo):
+        return "ohne"
+    return "ffmpeg" if shutil.which("ffmpeg") else "wsola"
+
+
+def nachbearbeiten(audio: np.ndarray, tempo: float, db: float,
+                   weg: list | None = None) -> np.ndarray:
     """Tempo per ffmpeg atempo (wie vorlesen.sh), danach Verstärkung um DB mit Limiter
     (anheben). Ohne ffmpeg rechnet wsola das Tempo; das steht einmal je Dienst im Protokoll,
-    nicht bei jedem Satz."""
+    nicht bei jedem Satz. In weg kommt der genommene Weg wie bei tempo_weg."""
     global _tempo_gemeldet
     kette = filterkette(tempo)
+    genommen = "ohne"
     if kette:
         try:
             out = subprocess.run(
@@ -708,11 +747,15 @@ def nachbearbeiten(audio: np.ndarray, tempo: float, db: float) -> np.ndarray:
                  "-i", "pipe:0", "-af", kette, "-f", "f32le", "pipe:1"],
                 input=audio.astype(np.float32).tobytes(), capture_output=True, check=True)
             audio = np.frombuffer(out.stdout, dtype=np.float32)
+            genommen = "ffmpeg"
         except (OSError, subprocess.CalledProcessError) as e:
             if not _tempo_gemeldet:
                 log.warning("Tempo ohne ffmpeg (%s), über WSOLA", e)
                 _tempo_gemeldet = True
             audio = wsola(audio, tempo)
+            genommen = "wsola"
+    if weg is not None:
+        weg.append(genommen)
     return anheben(audio, db)
 
 
@@ -781,6 +824,11 @@ class Auftrag:
     wartet_seit: float = field(default_factory=time.monotonic)
     stufe: int = NORMAL  # setzt die Warteschlange
     nummer: int = 0  # Eingangsnummer, setzt die Warteschlange; eine Fortsetzung erbt sie
+    # Fester Teil des Textes (Feld fest), etwa der Anfang einer Freigabe. Der Sprecher macht
+    # daraus eigene Stücke mit Ton aus dem Vorrat (Dienst._plan_mit_vorrat); fest hält dann je
+    # festes Stück den Schlüssel seiner Aufnahme, die Fortsetzung erbt ihn
+    fest_text: str = ""
+    fest: dict = field(default_factory=dict)
 
     def vorbei(self, runde: int) -> bool:
         return self.runde != runde or self.abbruch.is_set()
@@ -837,6 +885,9 @@ class Dienst:
         self.version = kern_version()
         self.atem = "lädt"  # "an", "fehlt", nach einem Fehler "fehler", ohne Modell "ungeprüft"
         self.attenuate = None  # aus atem.py, gesetzt nach dem Laden des Modells
+        self.vorrat = vorrat.Vorrat(VORRAT_ORDNER, VORRAT_SCHALTER)
+        # Stand der Atemerkennung für den Schlüssel im Vorrat, gesetzt mit attenuate
+        self.atem_kennung = ""
         self.modell = None  # gesetzt vom Sprecher-Thread nach dem Laden
         # Windows: jede Anfrage muss es tragen (Adressdatei); sonst ungenutzt
         self.token = secrets.token_hex(16)
@@ -1056,6 +1107,8 @@ class Dienst:
             liefern = _feld(anfrage, "liefern", bool, False)
             vorrang = _feld(anfrage, "vorrang", bool, False)
             projekt = _feld(anfrage, "projekt", str, "").strip()
+            # Leer oder nicht im Text: Der Auftrag läuft wie ohne, abgewiesen wird er nicht
+            fest = _feld(anfrage, "fest", str, "").strip()
         except (TypeError, ValueError) as e:
             return {"ok": False, "fehler": str(e)}
         if liefern and (warten or conn is None):
@@ -1081,7 +1134,7 @@ class Dienst:
         auftrag = Auftrag(text=text, stimme=stimme, tempo=tempo, mit_atem=mit_atem,
                           runde=self.runde, lauter=lauter, quelle=quelle, ansage=ansage,
                           ziel=conn if liefern else None, vorrang=vorrang and not liefern,
-                          projekt=projekt)
+                          projekt=projekt, fest_text=fest)
         if liefern:
             return self._liefern(auftrag, conn)
         self.auftraege.put(auftrag)
@@ -1242,6 +1295,7 @@ class Dienst:
             self._stoppen()
             return
         self.attenuate = self._atem_laden()
+        self.atem_kennung = getattr(sys.modules.get("atem"), "MODEL_REVISION", "")
         self.ladezeit = time.monotonic() - start
         if not WINDOWS:
             ausgabe_waehlen()
@@ -1276,8 +1330,11 @@ class Dienst:
                 if auftrag.stimme not in refs:
                     refs[auftrag.stimme] = qwen.referenz_laden(model, auftrag.stimme)
                 auftrag.beginn = time.monotonic()
+                if auftrag.fest_text and auftrag.plan is None:
+                    auftrag.plan = self._plan_mit_vorrat(auftrag)
                 if auftrag.plan is not None:
-                    auftrag.plan = plan_mit_ansage(auftrag, self.letzte_quelle)
+                    auftrag.plan = plan_mit_ansage(auftrag, self.letzte_quelle,
+                                                   self._vorrat_fuer(auftrag))
                 else:
                     auftrag.text = text_mit_ansage(auftrag, self.letzte_quelle)
                 self._sprechen(model, auftrag, *refs[auftrag.stimme],
@@ -1324,6 +1381,81 @@ class Dienst:
             self._stoppen()
             self.ende.set()
             return True
+
+    # Vorrat fester Ansagen (vorrat.py)
+    def _plan_mit_vorrat(self, auftrag: Auftrag) -> list | None:
+        """Plan mit dem festen Teil als eigenen Stücken, mit Ton aus dem Vorrat, wo vorhanden.
+        None, wenn der Auftrag ein Text bleibt wie ohne Vorrat: Vorrat aus, fester Teil nicht im
+        Text, oder danach folgt nur ein Stück unter KURZ_ALLEIN Zeichen. Geteilt wird an der
+        letzten Fundstelle, denn der feste Teil steht hinter einer Marke. Um den festen Teil
+        liegt die Pause zwischen Sätzen, nicht die eines Absatzes, wie ohne Teilung."""
+        if not self.vorrat.an():
+            return None
+        fest = auftrag.fest_text
+        stelle = auftrag.text.rfind(fest)
+        if stelle < 0:
+            log.info("Vorrat: fester Teil nicht im Text")
+            return None
+        davor = auftrag.text[:stelle].strip()
+        danach = stuecke(auftrag.text[stelle + len(fest):].strip())
+        if danach and len(danach[0][0]) < KURZ_ALLEIN:
+            return None
+        vorn = stuecke(davor) if davor else []
+        if vorn:
+            vorn[-1] = (vorn[-1][0], False)
+        teile = stuecke(fest)
+        if danach:
+            teile[-1] = (teile[-1][0], False)
+        vorlauf = not vorn
+        return [*vorn, *(self._festes_stueck(auftrag, satz, absatzende, vorlauf and not i)
+                         for i, (satz, absatzende) in enumerate(teile)), *danach]
+
+    def _vorrat_fuer(self, auftrag: Auftrag):
+        """Für plan_mit_ansage: das verbundene Stück „Ansage Satz“ steht immer vorn."""
+        if not auftrag.fest:
+            return None
+        return lambda satz, absatzende: self._festes_stueck(auftrag, satz, absatzende, True)
+
+    def _festes_stueck(self, auftrag: Auftrag, satz: str, absatzende: bool,
+                       vorn: bool) -> tuple:
+        """Plan-Eintrag eines festen Stücks: mit Ton aus dem Vorrat samt Pause, sonst ohne Ton;
+        merkt den Schlüssel in auftrag.fest. Vorn bekommt ein Ton aus dem Vorrat bei
+        eingeschaltetem Dämpfen DAEMPFEN_VORLAUF Stille davor."""
+        try:
+            kennung = vorrat.schluessel(satz, auftrag.stimme, auftrag.tempo, auftrag.lauter,
+                                        auftrag.mit_atem, tempo_weg(auftrag.tempo),
+                                        self.atem_kennung)
+        except OSError as e:
+            log.warning("Vorrat: Stimme %s nicht lesbar: %s", auftrag.stimme, e)
+            return (satz, absatzende)
+        auftrag.fest[satz] = kennung
+        ton = self.vorrat.ton(kennung)
+        if ton is None:
+            return (satz, absatzende)
+        teile = [ton, np.zeros(int(qwen.SAMPLE_RATE * (PAUSE_ABSATZ if absatzende
+                                                       else PAUSE_SATZ)), np.float32)]
+        if vorn and LETZTE_PCM.with_name(DAEMPFEN).exists():
+            teile.insert(0, np.zeros(int(qwen.SAMPLE_RATE * DAEMPFEN_VORLAUF), np.float32))
+        # Ein eigenes Array je Auftrag: _anhalten erkennt Stücke im Puffer an ihrer Identität
+        return (satz, absatzende, np.ascontiguousarray(np.concatenate(teile), np.float32))
+
+    def _vorrat_ablegen(self, auftrag: Auftrag, satz: str, audio: np.ndarray, weg: list,
+                        abgesenkt: bool) -> None:
+        """Ein gerechnetes festes Stück (nachbearbeitet, ohne Pause) prüfen und ablegen. Nur,
+        wenn das Tempo den Weg nahm, den der Schlüssel annimmt, und der Atem wie verlangt
+        abgesenkt wurde: Sonst landete ein anderer Klang unter diesem Schlüssel."""
+        kennung = auftrag.fest.get(satz)
+        if kennung is None or auftrag.vorbei(self.runde):
+            return
+        if weg != [tempo_weg(auftrag.tempo)] or not (auftrag.mit_atem or abgesenkt):
+            log.info("Vorrat: %.40s nicht abgelegt, anders gerechnet", satz)
+            return
+        grund = vorrat.pruefen(audio, satz, auftrag.tempo)
+        if grund:
+            log.info("Vorrat: %.40s nicht abgelegt: %s", satz, grund)
+            return
+        if self.vorrat.ablegen(kennung, audio):
+            log.info("Vorrat: %.40s abgelegt", satz)
 
     def _atem_laden(self):
         """attenuate aus atem.py samt geladenen Gewichten, oder None, wenn die Erkennung fehlt.
@@ -1457,7 +1589,7 @@ class Dienst:
             quelle=auftrag.quelle, ansage=auftrag.ansage, eingang=auftrag.eingang,
             fertig=auftrag.fertig, abbruch=auftrag.abbruch, ergebnis=auftrag.ergebnis,
             fortsetzung=True, plan=plan, nummer=auftrag.nummer, vorrang=auftrag.vorrang,
-            projekt=auftrag.projekt)
+            projekt=auftrag.projekt, fest=auftrag.fest)
         # Erst einreihen, dann als angehalten markieren: Sonst setzte niemand fertig, wenn
         # dazwischen etwas schiefginge
         self.auftraege.put(fortsetzung)
@@ -1805,6 +1937,7 @@ class Dienst:
             if (i and anhalten and self._vorrang_wartet(auftrag)
                     and self._anhalten(auftrag, plan[i:], eingereiht)):
                 break
+            roh = None  # gerechnetes festes Stück ohne Pause, für den Vorrat
             if vorab is not None:
                 audio = vorab
             else:
@@ -1841,7 +1974,10 @@ class Dienst:
                         self.attenuate = attenuate = None
                         atemzuege = None
                     atem += time.monotonic() - t
-                audio = nachbearbeiten(audio, auftrag.tempo, auftrag.lauter)
+                weg: list = []
+                audio = nachbearbeiten(audio, auftrag.tempo, auftrag.lauter, weg)
+                if satz in auftrag.fest:
+                    roh = audio
                 pause = PAUSE_ABSATZ if absatzende else PAUSE_SATZ
                 # float32 und einteilig: Dann reiht queue_audio genau dieses Objekt ein, und
                 # _anhalten erkennt es im Puffer wieder
@@ -1866,11 +2002,22 @@ class Dienst:
                             self.geraetesperre.spielt()
                         self.player.queue_audio(audio)
                         eingereiht.append([audio, satz, absatzende, False, False])
+                        if (vorab is not None and satz in auftrag.fest
+                                and not self.player.playing):
+                            # Der Player startet sonst erst ab 1,5 s im Puffer (mlx-audio
+                            # AudioPlayer.min_buffer_seconds), nach dem Rechnen des nächsten
+                            # Stücks; ein fertiger Ton soll gleich klingen
+                            self.player.start_stream()
                 if pausiert:
                     # Den fertigen Ton dieses Satzes nimmt die Fortsetzung mit
                     self._anhalten(auftrag, [(satz, absatzende, audio), *plan[i + 1:]],
                                    eingereiht, MIKROFON)
                     break
+            # Erst nach dem Einreihen: Prüfen und Schreiben sollen den Ton nicht aufhalten
+            if roh is not None:
+                self._vorrat_ablegen(auftrag, satz, roh, weg, attenuate is not None)
+            elif vorab is not None and satz in auftrag.fest:
+                self.vorrat.letzte_merken(auftrag.fest[satz])
             audio_s += len(audio) / qwen.SAMPLE_RATE
             if erster_ton is None:
                 # Eine Fortsetzung ab ihrer Übernahme: Ab dem Eingang des Originals zählte
@@ -2382,6 +2529,9 @@ def main() -> int:
                              "einer anderen Quelle, die der Dienst gerade selbst spielt, hält "
                              "nach dem laufenden Satz an und folgt danach (für Rückfragen und "
                              "Freigaben)")
+    parser.add_argument("--fest", default="", metavar="TEIL",
+                        help="fester Teil des Textes, etwa der Anfang einer Freigabe: Der Dienst "
+                             "spielt ihn aus dem Vorrat, sobald er einmal gerechnet ist")
     parser.add_argument("--leerlauf", type=float, default=None, help=argparse.SUPPRESS)
     args = parser.parse_args()
 
@@ -2468,6 +2618,8 @@ def main() -> int:
                "mit_atem": args.mit_atem}
     if args.vorrang:
         anfrage["vorrang"] = True
+    if args.fest.strip():
+        anfrage["fest"] = args.fest
     if projekt and not args.datei:
         anfrage["projekt"] = projekt
     if args.liefern:

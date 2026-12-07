@@ -202,6 +202,10 @@ eine neue Eingabe löscht den Vermerk). Den Text mit der Marke vor dem Aufruf sc
 verzögert ins Transkript, beim Aufruf von PreToolUse stand er noch nicht dort. `frage` und
 `freigabe` warten deshalb bis zu drei Sekunden, bis der Aufruf im Transkript steht; steht er dann
 noch nicht da, sprechen sie ohne Marke, und `notification` spricht die Marke danach allein.
+Eine Freigabe aus einem Subagenten steht nie dort, sondern in dessen eigenem Transkript
+(`<sitzung>/subagents/agent-*.jsonl`); `freigabe` sucht auch in den fünf jüngsten davon und
+wartet nicht weiter, sobald der Aufruf dort steht. Am 07.12.2026 kamen 156 von 163 gesprochenen
+Freigaben aus Subagenten, und jede wartete bis dahin die vollen drei Sekunden.
 PermissionRequest kommt nur, wenn wirklich ein Dialog
 erscheint: Im Modus `auto` blieben sechs Befehle, die ohne Dialog liefen, ohne Aufruf. Eine
 unbeantwortete Rückfrage lief nach über zwei Minuten nicht von selbst weiter. Notification löst
@@ -820,6 +824,31 @@ dort Programme gedämpft, stellt `daempfen aus` sie zurück, wenn keine Wache l�
 Wache. `daempfen kurzbefehle` richtet in dieser Fassung nichts ein und sagt warum. Ohne laufende
 App, unter Linux und unter Windows dämpft nichts.
 
+## Vorrat fester Ansagen
+
+Standardmäßig an. Rückfragen, Freigaben, Abbrüche und der Ersatzsatz ohne Marke bestehen aus
+wenigen festen Sätzen, etwa „Claude wartet auf deine Freigabe für einen Befehl:“. Der Hook gibt
+den festen Teil mit (`sprechen.sh --fest`), der Dienst rechnet ihn einmal, prüft die Aufnahme
+und legt sie ab; danach klingt er ohne Rechnen. Bei einer Freigabe mit Beschreibung kommt der
+Anfang aus dem Vorrat, die Beschreibung rechnet der Dienst, während der Anfang klingt.
+
+- **Prüfung vor dem Ablegen:** Qwen3-TTS spricht jeden Satz etwas anders, und rund jede vierte
+  Aufnahme endete am 07.12.2026 mitten im letzten Laut (11 von 50). Solche Aufnahmen und welche,
+  deren Dauer nicht zum Text passt, kommen nicht in den Vorrat; der Satz wird beim nächsten Mal
+  neu gerechnet. Eine falsche Betonung erkennt die Prüfung nicht.
+- **Neu vertont** wird von selbst nach 30 Tagen, nach einem Wechsel von Stimme, Tempo, Lautheit
+  (`SPRECHEN_LAUTER`) oder der Version von mlx-audio. Von Hand: `claude_sprechen.py vorrat
+  letzte-neu` löscht die zuletzt gespielte Aufnahme, `vorrat leeren` alle; in der Mac-App
+  „Gesprächsmodus“ > „Feste Ansagen“.
+- **Ausschalten:** `claude_sprechen.py vorrat aus` oder der Schalter „Vorrätig halten“ in der
+  App; das ist die Datei `~/.cache/stimmwerk/vorrat-aus`. Aus klingt alles wie ohne Vorrat.
+- **Ort:** `~/Library/Caches/stimmwerk/vorrat/` auf dem Mac, `~/.cache/stimmwerk/vorrat/` unter
+  Linux, auf dem Gerät, das rechnet. Je Aufnahme eine WAV-Datei von rund 300 KB.
+- **Wann er nichts bringt:** im Fernbetrieb (`SPRECHEN_ENTFERNT`), denn ein älteres `sprechen.sh`
+  auf dem rechnenden Rechner kennte `--fest` nicht; unter Windows; bei einer Beschreibung unter
+  20 Zeichen, die bleibt mit dem Anfang ein Stück wie bisher. Steht vor dem festen Teil eine
+  Marke, wird sie zuerst gerechnet; der feste Teil spart dann nur seine eigene Rechenzeit.
+
 ## Pause bei belegtem Mikrofon
 
 Nur unter macOS ab 14.2, standardmäßig aus. Eingeschaltet mit
@@ -1019,6 +1048,7 @@ nur die Datei.
 
 | Fehlerbild | Ursache | Lösung |
 |---|---|---|
+| Nichts zu hören, obwohl `sprechdienst.log` jeden Auftrag mit `audio_s` über 0 und `"abgebrochen": false` meldet | Die Tonausgabe des Macs hängt unterhalb von Stimmwerk. Am 07.12.2026 war es SoundSource: Music und Browser klangen, Python, `afplay` und Telegram blieben stumm, auch über den eingebauten Lautsprecher | SoundSource beenden und neu starten; danach klang der laufende Dienst ohne eigenen Neustart wieder. Gegenprobe: `afplay /System/Library/Sounds/Ping.aiff` |
 | Keine Ansage, wenn Claude fragt oder auf eine Freigabe wartet | Hooks PreToolUse und PermissionRequest fehlen und die Freigabe kam vor Ablauf von rund sechs Sekunden, oder die Sitzung ist nicht im Gesprächsmodus | `pruefen`; den Grund nennen die Zeilen `Ansage … ohne Ton` und `Hinweis … ohne Ton` auf stderr der Hooks. Im Fernbetrieb brauchen sie dieselben Variablen wie der Stop-Hook |
 | Rückfrage nur als „Claude hat eine Frage an dich.“ | PreToolUse-Hook fehlt, die Ansage wäre länger als 400 Zeichen, oder der Text sah nach Zugangsdaten aus (dann eine Zeile in `wiedergabe.log`) | `pruefen`, `eintragen --ansage-warten` |
 | Kein Ton, wenn Claude am Nutzungslimit oder an einem Fehler der API stehen bleibt | StopFailure-Hook fehlt (ältere Einrichtung), derselbe Abbruch klang in den zehn Minuten davor schon, oder Claude läuft mit `claude -p` | `pruefen` (Hinweis), `eintragen`; die Zeilen `Abbruch durch Fehler …` in `wiedergabe.log` nennen den Grund |

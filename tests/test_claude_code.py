@@ -9,6 +9,7 @@ Usage:
     .venv/bin/python -m unittest tests.test_claude_code -v
 """
 
+import importlib.util
 import io
 import json
 import os
@@ -589,8 +590,8 @@ class Hook(unittest.TestCase):
     def test_freigabe_spricht_festen_satz(self):
         # Mit Vorrang: Wer auf eine Antwort wartet, kommt vor wartende Antworten anderer Sitzungen
         self.assertEqual(self._hinweis(START),
-                         "-v kollege -t 1.1 --lauter 8 --quelle abc --vorrang -\n"
-                         "Claude wartet auf deine Freigabe.")
+                         "-v kollege -t 1.1 --lauter 8 --quelle abc --vorrang --fest Claude wartet "
+                         "auf deine Freigabe. -\nClaude wartet auf deine Freigabe.")
 
     def test_vorrang_nur_mit_festem_satz(self):
         # Hat frage schon angesagt, spricht notification nur noch die Marke: eine gewöhnliche
@@ -615,7 +616,7 @@ class Hook(unittest.TestCase):
             claude_sprechen.vertonen("Frage.", "kollege", "abc", vorrang=True)
         args = starten.call_args.args
         self.assertNotIn("--vorrang", args[0])
-        self.assertTrue(args[-1])  # vorrang, für den Zweig hier in abspielen
+        self.assertTrue(args[4])  # vorrang, für den Zweig hier in abspielen
         gerufen = []
         with mock.patch.object(claude_sprechen, "aufrufen",
                                side_effect=lambda a, t: gerufen.append(a) or 0), \
@@ -628,6 +629,67 @@ class Hook(unittest.TestCase):
             claude_sprechen.abspielen({"args": ["-v", "kollege"], "text": "Frage.",
                                        "quelle": "abc", "vorrang": True})
         self.assertEqual(gerufen, [["-v", "kollege", "--vorrang", "-"]])
+
+    def test_fester_teil(self):
+        import claude_sprechen as c
+        satz = "Claude wartet auf deine Freigabe für einen Befehl"
+        for text, fest in (
+                ("Claude wartet auf deine Freigabe.", "Claude wartet auf deine Freigabe."),
+                (f"Ich lösche gleich. {satz}.", f"{satz}."),
+                (f"{satz}: Dateien auflisten.", f"{satz}:"),
+                (f"Erst das. {satz}: Dateien auflisten.", f"{satz}:"),
+                ("Claude wartet auf deine Freigabe: Etwas tun.",
+                 "Claude wartet auf deine Freigabe:"),
+                ("Claude fragt: Welche Farbe?", ""),
+                ("Fertig, die Antwort steht im Text.", "Fertig, die Antwort steht im Text."),
+                ("Ganz normale Antwort.", "")):
+            self.assertEqual(c.fester_teil(text), fest, text)
+        self.assertEqual(len(c.feste_saetze()), 17)
+        self.assertEqual(len(c.freigabe_anfaenge()), 8)
+
+    def test_fest_nur_an_das_eigene_sprechen_sh(self):
+        # Wie vorrang: ein älteres sprechen.sh auf dem rechnenden Rechner bräche an --fest ab
+        import claude_sprechen
+        fest = ["--fest", "Teil."]
+        gerufen = []
+        with mock.patch.object(claude_sprechen, "aufrufen",
+                               side_effect=lambda a, t: gerufen.append(a) or 0), \
+                mock.patch.object(claude_sprechen, "geraete", return_value=[]), \
+                mock.patch.object(claude_sprechen, "stumm_seit", return_value=None), \
+                mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("SPRECHEN_ENTFERNT", None)
+            claude_sprechen.vertonen("Text Teil.", "kollege", "", fest="Teil.")
+        self.assertEqual(gerufen[0][-3:], [*fest, "-"])
+        gerufen.clear()
+        with mock.patch.object(claude_sprechen, "aufrufen",
+                               side_effect=lambda a, t: gerufen.append(a) or 0), \
+                mock.patch.object(claude_sprechen, "geraete", return_value=["hier"]), \
+                mock.patch.object(claude_sprechen, "geraet_waehlen", return_value="hier"), \
+                mock.patch.object(claude_sprechen, "zustand_ordner", return_value=self.tmp), \
+                mock.patch.object(claude_sprechen, "stumm_seit", return_value=None), \
+                mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("SPRECHEN_ENTFERNT", None)
+            claude_sprechen.abspielen({"args": ["-v", "kollege"], "text": "Text Teil.",
+                                       "quelle": "abc", "fest": "Teil."})
+        self.assertEqual(gerufen, [["-v", "kollege", *fest, "-"]])
+        # abspielen ohne Gerätewahl liefert über rechen_befehl: lokal mit, über ssh ohne
+        befehle = []
+        for entfernt in ("", "mac"):
+            with mock.patch.object(claude_sprechen, "rechen_befehl",
+                                   side_effect=lambda a: befehle.append(a) or ["false"]), \
+                    mock.patch.object(claude_sprechen, "geraete", return_value=[]), \
+                    mock.patch.object(claude_sprechen, "zustand_ordner", return_value=self.tmp), \
+                    mock.patch.object(claude_sprechen, "stumm_seit", return_value=None), \
+                    mock.patch.object(claude_sprechen, "player_befehl", return_value=["true"]), \
+                    mock.patch.object(claude_sprechen, "player_sperre",
+                                      return_value=self.tmp / "player.lock"), \
+                    mock.patch.dict(os.environ, {"SPRECHEN_ENTFERNT": entfernt}):
+                if not entfernt:
+                    os.environ.pop("SPRECHEN_ENTFERNT")
+                claude_sprechen.abspielen({"args": ["-v", "kollege"], "text": "Text Teil.",
+                                           "quelle": "abc", "fest": "Teil."})
+        self.assertIn("--fest", befehle[0])
+        self.assertNotIn("--fest", befehle[1])
 
     def test_rueckfrage_von_claude(self):
         # So kam AskUserQuestion am 27.11.2026 in T3 Code an
@@ -873,6 +935,33 @@ class Hook(unittest.TestCase):
         datei.write_text(f"{time.time() - 300:.0f}\n", encoding="utf-8")
         self.assertTrue(self._hinweis(START).endswith("Claude wartet auf deine Freigabe."))
 
+    def test_freigabe_eines_subagenten_wartet_nicht(self):
+        # Der Aufruf steht im Transkript des Subagenten, nie in transcript_path (gemessen
+        # 07.12.2026); dort zu warten brächte keine Marke, nur drei Sekunden
+        ordner = self.tmp / "sitzung" / "subagents"
+        ordner.mkdir(parents=True)
+        werte = {"command": "ls", "description": "Dateien auflisten"}
+        aufruf = {"type": "assistant", "message": {"role": "assistant", "content": [
+            {"type": "tool_use", "id": "toolu_1", "name": "Bash", "input": werte}]}}
+        (ordner / "agent-a1.jsonl").write_text(
+            json.dumps({"type": "user", "message": {"content": "Prüfe das"}}) + "\n"
+            + json.dumps(aufruf) + "\n", encoding="utf-8")
+        beginn = time.monotonic()
+        self.assertEqual(self._warten("freigabe", "Bash", werte, aufruf_da=False),
+                         "Claude wartet auf deine Freigabe für einen Befehl: Dateien auflisten.")
+        self.assertLess(time.monotonic() - beginn, 2.5)
+
+    def test_freigabe_ohne_aufruf_beim_subagenten_wartet(self):
+        # Ein anderer Aufruf im Subagenten zählt nicht: Im Hauptfaden bleibt das Warten
+        ordner = self.tmp / "sitzung" / "subagents"
+        ordner.mkdir(parents=True)
+        fremd = {"type": "assistant", "message": {"role": "assistant", "content": [
+            {"type": "tool_use", "id": "toolu_9", "name": "Bash", "input": {"command": "pwd"}}]}}
+        (ordner / "agent-a2.jsonl").write_text(json.dumps(fremd) + "\n", encoding="utf-8")
+        beginn = time.monotonic()
+        self._warten("freigabe", "Bash", {"command": "ls"}, aufruf_da=False)
+        self.assertGreaterEqual(time.monotonic() - beginn, 3)
+
     def test_freigabe_mit_beschreibung_ohne_befehl(self):
         aufruf = self._warten("freigabe", "Bash", {"command": "rm -rf build/",
                                                    "description": "Build-Ordner löschen"})
@@ -913,8 +1002,8 @@ class Hook(unittest.TestCase):
         eingabe = {"type": "user", "message": {"role": "user", "content": "Weiter"}}
         frage = "<!-- sprechen: Passwort: Sommer2026! Passt das? -->"
         self.assertEqual(self._rueckfrage(START, eingabe, self._claude(frage)),
-                         "-v kollege -t 1.1 --lauter 8 --quelle abc --vorrang -\n"
-                         "Claude hat eine Frage an dich.")
+                         "-v kollege -t 1.1 --lauter 8 --quelle abc --vorrang --fest Claude hat "
+                         "eine Frage an dich. -\nClaude hat eine Frage an dich.")
         # Auch der Stop-Hook spricht sie danach nicht, und kein Ersatzsatz
         self.assertEqual(self._stop(frage), "")
 
@@ -1113,8 +1202,8 @@ class Hook(unittest.TestCase):
         self._start("abc", "startup")
         rc, aufruf = self._lauf("stop", {"session_id": "abc", "last_assistant_message": "Text."})
         self.assertEqual(rc, 0)
-        self.assertEqual(aufruf, "-v kollege -t 1.1 --lauter 8 --quelle abc -\n"
-                                 "Fertig, die Antwort steht im Text.")
+        self.assertEqual(aufruf, "-v kollege -t 1.1 --lauter 8 --quelle abc --fest Fertig, die "
+                                 "Antwort steht im Text. -\nFertig, die Antwort steht im Text.")
         self.assertRegex(self._log(), r"\d\d:\d\d:\d\d claude_sprechen: Antwort ohne Sprechmarke")
 
     def test_marke_nur_als_beispiel_spricht_den_ersatzsatz_mit_eigener_zeile(self):
@@ -1144,9 +1233,10 @@ class Hook(unittest.TestCase):
         # error_details); der Fehlertext ist fremder Text und klingt nicht
         self._start("abc", "startup")
         aufruf = self._abbruch("abc", "server_error", "API Error: 529 Overloaded. Schlüssel x")
-        self.assertEqual(aufruf, "-v kollege -t 1.1 --lauter 8 --quelle abc -\nClaude ist wegen "
-                         "eines Fehlers der API stehen geblieben. Schreib weiter, dann versucht "
-                         "Claude es neu.")
+        satz = ("Claude ist wegen eines Fehlers der API stehen geblieben. Schreib weiter, dann "
+                "versucht Claude es neu.")
+        self.assertEqual(aufruf,
+                         f"-v kollege -t 1.1 --lauter 8 --quelle abc --fest {satz} -\n{satz}")
         self.assertRegex(self._log(), r"Abbruch durch Fehler server_error \(\w+\), angesagt")
 
     def test_abbruch_ohne_gespraechsmodus_still_mit_zeile(self):
@@ -4245,6 +4335,77 @@ class Lautstaerke(unittest.TestCase):
         self.assertEqual(werte.get("lautstaerkeDatei"), self.c.LAUTSTAERKE)
 
 
+class Vorrat(unittest.TestCase):
+    """vorrat [an|aus|leeren|letzte-neu] [--json]: Schalter neben player.lock, Aufnahmen im
+    Cache des Dienstes; Ort und Namen wie im Dienst und in der App."""
+
+    def setUp(self):
+        import claude_sprechen
+        self.c = claude_sprechen
+        self.tmp = Path(tempfile.mkdtemp(prefix="vorrat"))
+        self.addCleanup(shutil.rmtree, self.tmp)
+        self.ordner = self.tmp / "vorrat"
+        self.ordner.mkdir()
+        for name, wert in (("player_sperre", self.tmp / "stimmwerk" / "player.lock"),
+                           ("vorrat_ordner", self.ordner)):
+            patch = mock.patch.object(claude_sprechen, name, return_value=wert)
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def _aufruf(self, *argumente: str) -> tuple[int, dict | str]:
+        aus = io.StringIO()
+        with mock.patch("sys.stdout", aus), mock.patch("sys.stderr", io.StringIO()):
+            try:
+                rc = self.c.vorrat_befehl(list(argumente))
+            except SystemExit as e:
+                rc = e.code
+        text = aus.getvalue()
+        return rc, json.loads(text) if "--json" in argumente and text else text
+
+    def test_an_aus(self):
+        self.assertEqual(self._aufruf("--json"),
+                         (0, {"vorrat": True, "aufnahmen": 0, "geloescht": 0}))
+        self.assertEqual(self._aufruf("aus", "--json")[1]["vorrat"], False)
+        self.assertTrue((self.tmp / "stimmwerk" / "vorrat-aus").exists())
+        self.assertEqual(self._aufruf("an", "--json")[1]["vorrat"], True)
+        self.assertEqual(self._aufruf("weg")[0], 2)
+
+    def test_leeren_und_letzte(self):
+        namen = [f"{z * 32}.wav" for z in "abc"]
+        for name in namen:
+            (self.ordner / name).write_bytes(b"x")
+        (self.ordner / "letzte").write_text(namen[1] + "\n", encoding="utf-8")
+        self.assertEqual(self._aufruf("letzte-neu", "--json")[1],
+                         {"vorrat": True, "aufnahmen": 2, "geloescht": 1})
+        self.assertFalse((self.ordner / namen[1]).exists())
+        # Ein Name, der kein Dateiname des Dienstes ist, löscht nichts
+        (self.ordner / "letzte").write_text("../player.lock\n", encoding="utf-8")
+        self.assertEqual(self._aufruf("letzte-neu", "--json")[1]["geloescht"], 0)
+        self.assertEqual(self._aufruf("leeren", "--json")[1],
+                         {"vorrat": True, "aufnahmen": 0, "geloescht": 2})
+        self.assertTrue((self.ordner / "letzte").exists())
+
+    def test_dienst_und_app_nennen_dasselbe(self):
+        import re
+        sys.path.insert(0, str(SKRIPT.parent.parent.parent / "werkzeuge"))
+        try:
+            import vorrat
+        except ImportError as e:
+            self.skipTest(f"werkzeuge/vorrat.py nicht ladbar: {e}")
+        self.assertEqual(self.c.VORRAT_AUS, vorrat.VORRAT_AUS)
+        self.assertEqual(self.c.VORRAT_LETZTE, vorrat.LETZTE)
+        mock.patch.stopall()
+        if importlib.util.find_spec("numpy") and importlib.util.find_spec("soundfile"):
+            import sprechdienst
+            self.assertEqual(self.c.vorrat_ordner(), sprechdienst.VORRAT_ORDNER)
+            self.assertEqual(self.c.player_sperre().with_name(self.c.VORRAT_AUS),
+                             sprechdienst.VORRAT_SCHALTER)
+        kennung = (SKRIPT.parent.parent.parent / "app" / "Quellen" / "Stimmwerk"
+                   / "Kennung.swift").read_text(encoding="utf-8")
+        werte = dict(re.findall(r'static let (\w+) = "([^"]*)"', kennung))
+        self.assertEqual(werte.get("vorratAusDatei"), self.c.VORRAT_AUS)
+
+
 class Mikrofon(unittest.TestCase):
     """mikrofon [an|aus] [--json]: der Schalter der Pause bei belegtem Mikrofon neben
     player.lock, die Ausnahmeliste nur aus der Einstellungsdatei und die Zeile in pruefen."""
@@ -4689,7 +4850,8 @@ class ProjektStumm(unittest.TestCase):
                                            "transcript_path": str(transkript)}, env=geerbt)
         self.assertEqual(lauf.returncode, 0)
         self.assertEqual(self._aufruf(), "|-v kollege -t 1.1 --lauter 8 --quelle xyz --ansage "
-                         "Aus Notizen. --vorrang -\nClaude wartet auf deine Freigabe.")
+                         "Aus Notizen. --vorrang --fest Claude wartet auf deine Freigabe. -\n"
+                         "Claude wartet auf deine Freigabe.")
 
     def test_fernbetrieb_schickt_das_merkmal_als_env(self):
         # Weg über abspielen und ssh; hier prüft nichts, die Datei liegt auf dem Rechner dort

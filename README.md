@@ -83,7 +83,7 @@ Claude prüft deinen Mac, richtet alles ein, fragt nach deinen Texten und macht 
 
 ### Mac-App für den Gesprächsmodus
 
-Wer nur will, dass Claude Code seine Antworten vorliest, braucht den Klon nicht. Die App für die Menüleiste bringt ein eigenes Python mit, braucht weder Homebrew noch ffmpeg, lädt die Modelle beim ersten Start und trägt die Hooks in Claude Code nach einer Rückfrage ein. Im Menü stehen ein Regler für die Lautstärke der Stimme (nicht des Macs), Stumm (auch für eine gewählte Dauer), einzelne Projekte auf Zeit stumm, Stopp, Nochmal, Verlauf, Stimme, Tempo und Probe, eine Pause, solange ein anderes Programm das Mikrofon benutzt, ein Schalter samt Regler, der Musik und Videos anderer Programme leiser macht, solange Stimmwerk spricht (ruht, solange SoundSource läuft), dazu ein Schalter, der in Apps wie T3 Code unter der Antwort zeigt, was vorgelesen wird; der Verlauf vertont frühere Antworten neu, auch solche, die still blieben, und liest mit ⌥ die ganze Antwort vor statt der Kurzfassung. Hörbücher macht weiter der Klon.
+Wer nur will, dass Claude Code seine Antworten vorliest, braucht den Klon nicht. Die App für die Menüleiste bringt ein eigenes Python mit, braucht weder Homebrew noch ffmpeg, lädt die Modelle beim ersten Start und trägt die Hooks in Claude Code nach einer Rückfrage ein. Im Menü stehen ein Regler für die Lautstärke der Stimme (nicht des Macs), Stumm (auch für eine gewählte Dauer), einzelne Projekte auf Zeit stumm, Stopp, Nochmal, Verlauf, Stimme, Tempo und Probe, eine Pause, solange ein anderes Programm das Mikrofon benutzt, ein Schalter samt Regler, der Musik und Videos anderer Programme leiser macht, solange Stimmwerk spricht (ruht, solange SoundSource läuft), dazu ein Schalter, der in Apps wie T3 Code unter der Antwort zeigt, was vorgelesen wird, und der Vorrat fester Ansagen, aus dem Freigaben und Rückfragen ohne Rechnen klingen (einzelne Aufnahmen lassen sich neu vertonen); der Verlauf vertont frühere Antworten neu, auch solche, die still blieben, und liest mit ⌥ die ganze Antwort vor statt der Kurzfassung. Hörbücher macht weiter der Klon.
 
 ```bash
 brew tap fidpa/stimmwerk
@@ -167,6 +167,8 @@ Der erste Aufruf startet im Hintergrund einen Dienst (`werkzeuge/sprechdienst.py
 
 **Mehrere Aufrufer:** Nutzen mehrere Sitzungen eines Assistenten denselben Dienst, gibt jede mit `--quelle ID` eine Kennung mit, beim Sprechen wie beim Stoppen. `--stopp --quelle ID` bricht dann nur die Aufträge dieser Sitzung ab, die Antworten der anderen laufen weiter. `--stopp` ohne `--quelle` bricht alles ab. Mit `--sonst-aktuell` dazu trifft ein Stopp, der für die Quelle nichts findet, den Auftrag einer anderen, den der Dienst gerade selbst abspielt (nicht einen mit `--liefern`), und der Aufruf gibt aus, was er getroffen hat (`eigene`, `aktuell`, `nichts`). Mit `--ansage "Aus Projekt X."` stellt der Dienst diesen Satz voran, wenn zuletzt eine andere Quelle sprach; so hört man, von wem die Antwort kommt. Mit `--vorrang` kommt ein Auftrag vor die wartenden Aufträge anderer Quellen, die wartenden seiner eigenen Quelle nimmt er mit nach vorn. Spricht der Dienst gerade selbst eine Antwort einer anderen Quelle, hält sie nach dem laufenden Satz an; was schon gerechnet ist, aber noch nicht klingt, folgt mit dem Rest nach dem Auftrag mit Vorrang, wieder mit Ansage. Gedacht ist das für Rückfragen und Freigaben, auf die jemand antworten soll. Für einen Auftrag mit `--liefern` gilt `--vorrang` nicht, er klingt auf einem anderen Gerät.
 
+**Vorrat fester Ansagen:** Mit `--fest TEIL` nennt der Aufrufer einen festen Teil des Textes, etwa „Claude wartet auf deine Freigabe für einen Befehl:“. Der Dienst rechnet ihn einmal, prüft die Aufnahme auf Dauer und ein sauberes Ende und legt sie unter `~/Library/Caches/stimmwerk/vorrat/` ab (unter Linux `~/.cache/stimmwerk/vorrat/`); danach spielt er sie ohne Rechnen, den Rest des Textes rechnet er, während sie klingt. Eine neue Stimme, ein anderes Tempo oder ein Update von mlx-audio ergibt neue Aufnahmen, nach 30 Tagen wird jede neu gerechnet. Liegt die Datei `~/.cache/stimmwerk/vorrat-aus`, spricht der Dienst wie ohne Vorrat. Einzelheiten stehen in [integrationen/claude-code/README.md](integrationen/claude-code/README.md#vorrat-fester-ansagen).
+
 **Für ein anderes Gerät rechnen:** Mit `--liefern` spielt der Dienst nichts ab, sondern schreibt den Ton Satz für Satz als 16-Bit-PCM (24 kHz, mono) nach stdout. Über ssh aufgerufen, rechnet der Mac oder ein Linux-Rechner mit NVIDIA-Karte, und ein Player auf dem anderen Gerät spielt ab, auch auf einem Gerät, das selbst nicht rechnen kann:
 
 ```bash
@@ -236,6 +238,7 @@ requirements.txt            getestete Paketversionen
 stimmen/<name>.wav, .txt    Stimmen: Aufnahme und gesprochener Text
 werkzeuge/qwen.py           Vertonung in Stücken, mit Prüfung und zweitem Versuch je Stück
 werkzeuge/sprechdienst.py   Dienst mit geladenem Modell: Satz für Satz in den Lautsprecher
+werkzeuge/vorrat.py         Vorrat fester Ansagen des Dienstes: prüfen, ablegen, ohne Rechnen spielen
 werkzeuge/modelle.py        Sprachmodelle vorab prüfen und laden, mit Fortschritt
 werkzeuge/atem.py           Atemzüge erkennen und absenken; auch einzeln für fertige Dateien
 werkzeuge/zeiten.py         Zeitmarken je Stück in Sekunden der MP3 (vorlesen.sh -z)
@@ -244,7 +247,7 @@ werkzeuge/pdf_zu_text.py    Fließtext aus PDF (PyMuPDF, für Scans Tesseract)
 werkzeuge/pruefen.py        Problemstellen finden, Länge und Rechenzeit schätzen
 integrationen/claude-code/  Gesprächsmodus für Claude Code: Hook-Skript, /sprechen, Anleitung
 app/                        Mac-App für die Menüleiste: Bau, Signatur, Hülle in Swift, App-Icon
-tests/                      Test-PDF und erwartete Hörfassung; Sprechdienst, Hook-Skript, modelle.py und Atemerkennung ohne Modell
+tests/                      Test-PDF und erwartete Hörfassung; Sprechdienst, Vorrat, Hook-Skript, modelle.py und Atemerkennung ohne Modell
 ```
 
 ## Wie geprüft wurde
@@ -262,6 +265,8 @@ Die Atemerkennung rechnet mit numpy und scipy. Gegen einen Nachbau desselben Net
 Die Hörfassung prüft zusätzlich ein automatischer Test bei jeder Änderung. Ein selbst erzeugtes Test-PDF läuft durch `hoerfassung.py` und `pruefen.py`. Beide Ausgaben müssen Zeichen für Zeichen den Dateien in `tests/erwartet/` entsprechen. Die Vertonung prüft der Test nicht, weil sie nur auf Apple Silicon läuft. Die Zeitmarken prüft er trotzdem an einem echten Lauf von `qwen.py`: Liegen alle Stücke schon fertig im Stückordner, lädt `qwen.py` kein Modell, und der Test vergleicht jede Marke samt Pausen.
 
 Für den Sprechdienst prüfen die Tests alles außer der Sprache selbst: wie der Text in Stücke zerfällt, wie der Dienst über den Socket antwortet und falsche Anfragen abweist, dass ein Stopp nur die eigene Quelle trifft und dass das Hook-Skript für Claude Code nie mit einem Fehlercode endet, der eine Eingabe sperren würde. Sie laufen ohne Modell und bis auf einen, der mlx-audio braucht, auch in der CI. Gesprochen hat der Dienst auf dem Mac mini M4 Pro; auf dem MacBook Pro M1 ist er nicht ausprobiert. Unter Linux (Ubuntu, RTX 2000 Ada) sind Einrichtung, Dienst, `--liefern` zu einem Mac, `--datei`, 300 Sätze am Stück und ein Hörbuch von 41 Minuten geprüft; die eigene Wiedergabe dort nicht, weil der Server kein Audiosystem hat.
+
+Den Vorrat fester Ansagen hat am 07.12.2026 eine Messung auf dem Mac mini M4 Pro geprüft, vom Aufruf des Hooks für eine Freigabe bis zum ersten Ton am Player, ohne Gerätewahl über ssh, je fünfmal: vorher 4,9 bis 5,7 Sekunden, mit Vorrat im Median 0,24 Sekunden, bei einer Freigabe für einen Befehl samt Beschreibung wie bei einer für eine Datei. Von 50 Probeaufnahmen der festen Sätze endeten 11 mitten im letzten Laut; die Prüfung vor dem Ablegen lässt solche Aufnahmen nicht in den Vorrat.
 
 Unter Windows 11 lief am 01.12.2026 alles auf einer virtuellen Maschine mit einer Intel Arc A310 (4 GB) über Vulkan: `einrichten.sh` in Git Bash samt Download der Modelldateien und Probe, 300 Sätze am Stück ohne Fehler (0,83 Sekunden Ton je Sekunde Rechenzeit, 1,97 GB Grafikspeicher, rund 5,8 GB Arbeitsspeicher in zwei Prozessen), zwei Stücke mit über 400 Zeichen, `--liefern` mit Umlauten und mit Schrägstrichen im Text, `--datei`, ein Stopp mitten im Satz, ein hartes Ende des Dienstes mit `taskkill /F` (kein Prozess bleibt zurück) und eine verborgene Karte (Abbruch mit Hinweis auf den Fernbetrieb). In der Rücktranskription kamen die Sätze so vollständig an wie vom Mac, und der Klang war beim Anhören derselbe. Karten von NVIDIA und AMD unter Windows sind ungeprüft. Die CI richtet unter Windows ohne Grafikkarte ein und prüft, dass `einrichten.sh` dann mit dem Hinweis auf den Fernbetrieb endet.
 

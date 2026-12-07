@@ -48,6 +48,9 @@ Usage (als Hook, Eingabe ist das Hook-JSON auf stdin; Einrichtung: README.md dan
     python3 integrationen/claude-code/claude_sprechen.py mikrofon [an|aus] [--json]
         Pause, solange ein anderes Programm das Mikrofon benutzt, nur macOS; Exit 1, wenn das
         hier nicht geht
+    python3 integrationen/claude-code/claude_sprechen.py vorrat [an|aus|leeren|letzte-neu]
+        [--json]   Vorrat fester Ansagen im Dienst hier: schalten, alle oder die letzte
+        Aufnahme löschen; gelöschte rechnet der Dienst beim nächsten Mal neu
     python3 integrationen/claude-code/claude_sprechen.py daempfen [an|aus|wache|kurzbefehle]
         [--json]   andere Töne leiser, solange hier Stimmwerk klingt, nur macOS und nur mit der
         Mac-App; kurzbefehle richtet die Kurzbefehle für SoundSource ein, wenn der Weg nicht ruht
@@ -356,6 +359,13 @@ ABBRUCH_FENSTER = 600  # Sekunden
 # Sekunden, die frage und freigabe warten, bis der Werkzeugaufruf im Transkript steht: Am
 # 02.12.2026 stand die Marke davor beim Aufruf von PreToolUse noch nicht auf der Platte
 TRANSKRIPT_WARTEN = 3.0
+# Eine Freigabe aus einem Subagenten steht nie in transcript_path, sondern in dessen eigenem
+# Transkript unter <sitzung>/subagents/agent-*.jsonl: Am 07.12.2026 waren 156 von 163 gesprochenen
+# Freigaben so, und jede wartete die vollen TRANSKRIPT_WARTEN Sekunden. freigabe sucht deshalb
+# auch in den jüngsten Transkripten von Subagenten und wartet nicht weiter, sobald der Aufruf dort
+# steht; eine Marke des Hauptfadens kommt durch Warten dann nicht mehr dazu
+SUBAGENTEN_PRUEFEN = 5  # jüngste Transkripte von Subagenten, gesetzt, nicht gemessen
+SUBAGENT_FENSTER = 256 * 1024  # Bytes vom Ende; der Aufruf ist dort der jüngste Eintrag
 # Zugangsdaten in einer Sprechmarke oder in tool_input: Eine Marke mit Treffer verwirft der Hook
 # ganz und spricht den Ersatzsatz; schwärzen klänge nach einem Fehler. Schlüsselwörter zählen nur
 # mit einem Wert, der eine Ziffer enthält, damit „Token: abgelaufen“ durchgeht
@@ -601,6 +611,10 @@ MARKE_ZEIGEN = "marke"
 DAEMPFEN = "daempfen"
 DAEMPFUNG = "daempfung"
 DAEMPFUNG_VORGABE = 50  # Prozent, wie STAERKE_VORGABE in daempfen.py
+# Vorrat fester Ansagen im Dienst dieses Geräts (vorrat_befehl, werkzeuge/vorrat.py): Schalter wie
+# VORRAT_AUS dort, ohne Datei an; die Aufnahmen liegen im Cache des Dienstes (vorrat_ordner)
+VORRAT_AUS = "vorrat-aus"
+VORRAT_LETZTE = "letzte"  # wie LETZTE in vorrat.py
 STUMM_RC = 75  # kein Fehler des Players, abspielen meldet es als stumm
 SPERRE_ALTER = 600  # Sekunden; eine gesprochene Antwort dauert selten eine Minute
 SPERRE_PY = (
@@ -1527,10 +1541,11 @@ def _kennung(quelle: str) -> str:
 
 
 def wiedergabe_starten(args: list[str], text: str, quelle: str, kennung: str = "",
-                       vorrang: bool = False) -> None:
+                       vorrang: bool = False, fest: str = "") -> None:
     """Wiedergabe an einen eigenen Prozess in eigener Sitzung übergeben und zurückkehren:
     Ein Hook, der bis zum Ende der Ausgabe liefe, stieße an das Zeitlimit von Claude Code.
-    kennung nennt den Eintrag im Verlauf, in dem der Prozess eine stille Antwort vermerkt."""
+    kennung nennt den Eintrag im Verlauf, in dem der Prozess eine stille Antwort vermerkt.
+    vorrang und fest hängt abspielen nur an, wo es das sprechen.sh dieses Geräts aufruft."""
     ordner = zustand_ordner()
     ordner.mkdir(parents=True, exist_ok=True)
     with open(ordner / "wiedergabe.log", "a", encoding="utf-8") as protokoll:
@@ -1538,7 +1553,8 @@ def wiedergabe_starten(args: list[str], text: str, quelle: str, kennung: str = "
                                 stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
                                 stderr=protokoll, **_hintergrund())
     kind.stdin.write(json.dumps({"args": args, "text": text, "quelle": quelle,
-                                 "kennung": kennung, "vorrang": vorrang}).encode())
+                                 "kennung": kennung, "vorrang": vorrang,
+                                 "fest": fest}).encode())
     kind.stdin.close()
 
 
@@ -1556,6 +1572,9 @@ def abspielen(auftrag: dict) -> int:
         marke.touch()
     beginn = time.monotonic()
     log.info("Auftrag: %d Zeichen", len(auftrag.get("text", "")))
+    # Fester Teil für den Vorrat, nur an das sprechen.sh dieses Geräts (vertonen)
+    fest = str(auftrag.get("fest") or "")
+    fest = ["--fest", fest] if fest and not WINDOWS else []
     try:
         geraet = None
         if geraete():
@@ -1573,7 +1592,7 @@ def abspielen(auftrag: dict) -> int:
             # Rechnet und spielt dieses Gerät, spielt der Dienst selbst wie ohne Gerätewahl.
             # Unter Windows spielt der Dienst nie selbst; dort liefert er an den Player unten
             vorrang = ["--vorrang"] if auftrag.get("vorrang") is True else []
-            rc = aufrufen([*auftrag["args"], *vorrang, "-"], auftrag["text"])
+            rc = aufrufen([*auftrag["args"], *vorrang, *fest, "-"], auftrag["text"])
             if rc == 0:
                 log.info("an den Dienst hier übergeben")
             elif rc == STUMM_PROJEKT_RC:
@@ -1599,7 +1618,9 @@ def abspielen(auftrag: dict) -> int:
             if WINDOWS:
                 _spielt_pfad().write_text(_ich(), encoding="utf-8")
             log.info("Wiedergabe auf %s, gerechnet auf %s", geraet or HIER, ziel or HIER)
-            ssh = _popen(rechen_befehl([*auftrag["args"], "--liefern", "-"]),
+            # Ohne SPRECHEN_ENTFERNT ruft rechen_befehl das sprechen.sh dieses Geräts auf
+            ssh = _popen(rechen_befehl([*auftrag["args"], *([] if ziel else fest),
+                                        "--liefern", "-"]),
                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
             faeden = []
             if WINDOWS and player[0] == "ssh":
@@ -2704,6 +2725,60 @@ def mikrofon_befehl(argumente: list[str]) -> int:
     return 0
 
 
+def vorrat_ordner() -> Path:
+    """VORRAT_ORDNER des Dienstes: in dessen Cache, unter Linux ohne XDG_CACHE_HOME wie dort."""
+    if sys.platform == "darwin":
+        return Path.home() / "Library" / "Caches" / "stimmwerk" / "vorrat"
+    return Path.home() / ".cache" / "stimmwerk" / "vorrat"
+
+
+def vorrat_an() -> bool:
+    return not player_sperre().with_name(VORRAT_AUS).exists()
+
+
+def vorrat_befehl(argumente: list[str]) -> int:
+    """vorrat [an|aus|leeren|letzte-neu] [--json]: Vorrat fester Ansagen im Dienst dieses Geräts
+    ein- oder ausschalten, alle Aufnahmen löschen oder nur die zuletzt gespielte. Gelöschte
+    Aufnahmen rechnet der Dienst beim nächsten Mal neu. Gibt den Stand aus, mit --json als
+    {"vorrat": true|false, "aufnahmen": N, "geloescht": N}; Exit 2 bei falschem Aufruf."""
+    parser = argparse.ArgumentParser(prog="claude_sprechen.py vorrat",
+                                     description="Vorrat fester Ansagen")
+    parser.add_argument("aktion", nargs="?", choices=("an", "aus", "leeren", "letzte-neu"),
+                        help="ohne Angabe nur lesen")
+    parser.add_argument("--json", action="store_true", help="Ergebnis als JSON")
+    args = parser.parse_args(argumente)
+    schalter = player_sperre().with_name(VORRAT_AUS)
+    ordner = vorrat_ordner()
+    geloescht = 0
+    try:
+        if args.aktion == "an":
+            schalter.unlink(missing_ok=True)
+        elif args.aktion == "aus":
+            _ersetzen(schalter, b"")
+        elif args.aktion == "leeren":
+            for pfad in [*ordner.glob("*.wav"), *ordner.glob("*.wav.tmp")]:
+                pfad.unlink(missing_ok=True)
+                geloescht += pfad.suffix == ".wav"
+        elif args.aktion == "letzte-neu":
+            letzte = ordner / VORRAT_LETZTE
+            name = letzte.read_text(encoding="utf-8").strip() if letzte.is_file() else ""
+            # Nur ein Name wie vom Dienst geschrieben, kein Pfad
+            if re.fullmatch(r"[0-9a-f]{32}\.wav", name) and (ordner / name).is_file():
+                (ordner / name).unlink()
+                geloescht = 1
+    except OSError as e:
+        log.error("Vorrat nicht änderbar: %s", e)
+        return 1
+    an = vorrat_an()
+    aufnahmen = len(list(ordner.glob("*.wav")))
+    if args.json:
+        print(json.dumps({"vorrat": an, "aufnahmen": aufnahmen, "geloescht": geloescht}))
+    else:
+        print(f"Vorrat fester Ansagen {'an' if an else 'aus'}, {aufnahmen} Aufnahmen"
+              + (f", {geloescht} gelöscht" if args.aktion in ("leeren", "letzte-neu") else ""))
+    return 0
+
+
 def daempfen_an() -> bool:
     return player_sperre().with_name(DAEMPFEN).exists()
 
@@ -2854,6 +2929,32 @@ def daempfung_befehl(argumente: list[str]) -> int:
     return 0
 
 
+def feste_saetze() -> set[str]:
+    """Die festen Sätze, mit denen der Hook Rückfragen, Freigaben, Abbrüche und eine Antwort ohne
+    Marke ansagt. Nicht dabei: Sätze mit Uhrzeit, Frage oder Beschreibung."""
+    zwecke = {*FREIGABE_ZWECK.values(), FREIGABE_MCP}
+    return {*HINWEISE.values(), RUECKFRAGE, PLAN, ERSATZ, *ABBRUCH_SAETZE.values(),
+            ABBRUCH_KONTO_SATZ, ABBRUCH_SONST, f"{FREIGABE}.",
+            *(f"{FREIGABE} {zweck}." for zweck in zwecke)}
+
+
+def freigabe_anfaenge() -> set[str]:
+    """Der feste Anfang einer Freigabe, der vor einer Beschreibung steht (freigabe_satz)."""
+    zwecke = {*FREIGABE_ZWECK.values(), FREIGABE_MCP}
+    return {f"{FREIGABE}:", *(f"{FREIGABE} {zweck}:" for zweck in zwecke)}
+
+
+def fester_teil(text: str) -> str:
+    """Der feste Teil eines Auftrags für den Vorrat des Dienstes (sprechdienst.py --fest): ein
+    fester Satz am Ende oder der feste Anfang einer Freigabe vor ihrer Beschreibung; leer ohne.
+    Der Dienst teilt an der letzten Fundstelle, eine zitierte Ansage in der Marke davor stört
+    also nicht."""
+    treffer = [s for s in feste_saetze() if text == s or text.endswith(f" {s}")]
+    treffer += [a for a in freigabe_anfaenge()
+                if text.startswith(f"{a} ") or f" {a} " in text]
+    return max(treffer, key=len, default="")
+
+
 def sprechen_lassen(eingabe: dict, text: str, marke: str = "", vorrang: bool = False,
                     antwort: str = "") -> None:
     """Text mit Stimme, Sitzung und Ansage an den Dienst. marke ist der Teil des Textes, der aus
@@ -2863,16 +2964,19 @@ def sprechen_lassen(eingabe: dict, text: str, marke: str = "", vorrang: bool = F
     name = ansage(eingabe) if sitzung and os.environ.get("SPRECHEN_ANSAGE") != "0" else ""
     stimme = projekt_stimme(eingabe)
     kennung = verlauf_merken(eingabe, marke, stimme, antwort=antwort) if marke else ""
-    vertonen(text, stimme, sitzung, name, kennung, vorrang)
+    vertonen(text, stimme, sitzung, name, kennung, vorrang, fester_teil(text))
 
 
 def vertonen(text: str, stimme: str, quelle: str, name: str = "", kennung: str = "",
-             vorrang: bool = False) -> int:
+             vorrang: bool = False, fest: str = "") -> int:
     """Text an den Dienst, über Gerätewahl oder Fernbetrieb in einem Hintergrundprozess, sonst
     direkt. kennung nennt den Eintrag im Verlauf, den eine stille Antwort vermerkt. vorrang gilt
     nur, wo dieses Gerät seinen eigenen Dienst spielen lässt: Im Weg über --liefern ordnen die
     Sperren am Player die Reihenfolge, und ein älteres sprechen.sh auf dem rechnenden Rechner
-    bräche an der Option ab. Exit-Code: 0 übergeben oder still, sonst 1."""
+    bräche an der Option ab. fest (der feste Teil für den Vorrat) geht nur an das sprechen.sh
+    dieses Geräts, aus demselben Grund nie über ssh. Exit-Code: 0 übergeben oder still, sonst 1."""
+    if WINDOWS:
+        fest = ""  # Der Dienst dort liefert nur, einen Vorrat hat er nicht
     sprechen = ["-v", stimme,
                 "-t", os.environ.get("SPRECHEN_TEMPO", TEMPO),
                 "--lauter", os.environ.get("SPRECHEN_LAUTER", LAUTER),
@@ -2885,7 +2989,7 @@ def vertonen(text: str, stimme: str, quelle: str, name: str = "", kennung: str =
         # Unter Windows auch ohne Fernbetrieb: Der Dienst dort liefert nur, gespielt wird im
         # Hintergrundprozess mit ffplay wie im Fernbetrieb
         try:
-            wiedergabe_starten(sprechen, text, quelle, kennung, vorrang)
+            wiedergabe_starten(sprechen, text, quelle, kennung, vorrang, fest)
         except OSError as e:
             log.error("Wiedergabe nicht startbar: %s", e)
             return 1
@@ -2894,7 +2998,8 @@ def vertonen(text: str, stimme: str, quelle: str, name: str = "", kennung: str =
         log.info("stumm geschaltet, die Antwort bleibt still")
         verlauf_still(kennung, STILL_STUMM)
         return 0
-    rc = aufrufen([*sprechen, *(["--vorrang"] if vorrang else []), "-"], text)
+    rc = aufrufen([*sprechen, *(["--vorrang"] if vorrang else []),
+                   *(["--fest", fest] if fest else []), "-"], text)
     if rc == STUMM_PROJEKT_RC:
         _projekt_still_vermerken(kennung)
         return 0
@@ -3746,14 +3851,14 @@ def abbruch_ansage(eingabe: dict) -> str:
     return abbruch_satz(eingabe)
 
 
-def _zug_rueckwaerts(transcript: str):
+def _zug_rueckwaerts(transcript: str, fenster: int = ZUG_FENSTER):
     """Die Blöcke der Einträge von Claude seit der letzten Eingabe, vom Ende her, je Eintrag
-    als Liste. Gelesen wird nur das Ende des Transkripts (ZUG_FENSTER). Eine Eingabe ist ein
+    als Liste. Gelesen wird nur das Ende des Transkripts (fenster Bytes). Eine Eingabe ist ein
     Eintrag des Nutzers, der kein Werkzeugergebnis ist; die Antwort auf AskUserQuestion kommt
     als Werkzeugergebnis."""
     with open(transcript, "rb") as datei:
         datei.seek(0, os.SEEK_END)
-        datei.seek(max(0, datei.tell() - ZUG_FENSTER))
+        datei.seek(max(0, datei.tell() - fenster))
         # Getrennt nur an \n: JSON lässt U+2028 und U+0085 unmaskiert, und splitlines trennte
         # dort einen Eintrag in zwei unlesbare Hälften
         zeilen = datei.read().split(b"\n")
@@ -3787,11 +3892,11 @@ def marke_im_zug(transcript: str) -> str:
     return ""
 
 
-def werkzeug_im_zug(transcript: str, eingabe: dict) -> bool:
+def werkzeug_im_zug(transcript: str, eingabe: dict, fenster: int = ZUG_FENSTER) -> bool:
     """Ob der Aufruf, zu dem frage oder freigabe läuft, schon im Transkript steht: nach
     tool_use_id, ohne sie nach Werkzeug und Eingabe. Steht er dort, steht der Text davor auch."""
     kennung = eingabe.get("tool_use_id")
-    for bloecke in _zug_rueckwaerts(transcript):
+    for bloecke in _zug_rueckwaerts(transcript, fenster):
         for b in bloecke:
             if b.get("type") != "tool_use":
                 continue
@@ -3804,23 +3909,62 @@ def werkzeug_im_zug(transcript: str, eingabe: dict) -> bool:
     return False
 
 
+def subagent_transkripte(transcript: str) -> list[Path]:
+    """Die jüngsten Transkripte der Subagenten dieser Sitzung, das jüngste zuerst, höchstens
+    SUBAGENTEN_PRUEFEN. Claude Code legt sie unter <sitzung>/subagents/agent-*.jsonl ab, neben
+    transcript_path (<sitzung>.jsonl)."""
+    ordner = Path(transcript).with_suffix("") / "subagents"
+    dateien = []
+    try:
+        for pfad in ordner.glob("agent-*.jsonl"):
+            try:
+                dateien.append((pfad.stat().st_mtime, pfad))
+            except OSError:
+                continue  # zwischen glob und stat weggeräumt
+    except OSError:
+        return []
+    return [pfad for _, pfad in sorted(dateien, reverse=True)[:SUBAGENTEN_PRUEFEN]]
+
+
+def aufruf_eines_subagenten(transcript: str, eingabe: dict) -> bool:
+    """Ob der Aufruf, zu dem freigabe läuft, im Transkript eines Subagenten steht."""
+    for pfad in subagent_transkripte(transcript):
+        try:
+            if werkzeug_im_zug(str(pfad), eingabe, SUBAGENT_FENSTER):
+                return True
+        except (OSError, ValueError):
+            continue
+    return False
+
+
 def transkript_abwarten(eingabe: dict) -> None:
     """Für frage und freigabe: Claude Code schreibt das Transkript verzögert, der Text mit der
     Marke vor dem Aufruf fehlt dort womöglich noch (gemessen am 02.12.2026). Wartet höchstens
-    TRANSKRIPT_WARTEN Sekunden; die Hooks laufen asynchron, das Fenster wartet nicht mit."""
+    TRANSKRIPT_WARTEN Sekunden; die Hooks laufen asynchron, das Fenster wartet nicht mit. Eine
+    Freigabe aus einem Subagenten wartet nur, bis ihr Aufruf in dessen Transkript steht."""
     transcript = str(eingabe.get("transcript_path") or "")
     if not transcript:
         return
-    frist = time.monotonic() + TRANSKRIPT_WARTEN
+    # Rückfrage und Plan gibt es nur im Hauptfaden
+    subagenten = eingabe.get("tool_name") not in FRAGE_WERKZEUGE
+    beginn = time.monotonic()
+    frist = beginn + TRANSKRIPT_WARTEN
     while True:
         try:
             if werkzeug_im_zug(transcript, eingabe):
                 return
         except (OSError, ValueError):
             return  # offene_marke meldet den Fehler
+        if subagenten and aufruf_eines_subagenten(transcript, eingabe):
+            # Feld agent_id nur mitgeschrieben: Ob es den Subagenten verlässlich ausweist, ist
+            # nicht gemessen
+            log.info("Aufruf nach %.1f s im Transkript eines Subagenten, Ansage ohne Warten "
+                     "(agent_id %s)", time.monotonic() - beginn,
+                     "da" if eingabe.get("agent_id") else "fehlt")
+            return
         if time.monotonic() >= frist:
-            log.info("Aufruf nach %.0f s nicht im Transkript, Ansage ohne Warten",
-                     TRANSKRIPT_WARTEN)
+            log.info("Aufruf nach %.0f s nicht im Transkript, Ansage ohne Warten (agent_id %s)",
+                     TRANSKRIPT_WARTEN, "da" if eingabe.get("agent_id") else "fehlt")
             return
         time.sleep(0.1)
 
@@ -5239,6 +5383,9 @@ def main() -> int:
     if sys.argv[1:2] == ["mikrofon"]:
         logging.basicConfig(stream=sys.stderr, level=logging.INFO, format="%(message)s")
         return mikrofon_befehl(sys.argv[2:])
+    if sys.argv[1:2] == ["vorrat"]:
+        logging.basicConfig(stream=sys.stderr, level=logging.INFO, format="%(message)s")
+        return vorrat_befehl(sys.argv[2:])
     if sys.argv[1:2] == ["marke"]:
         logging.basicConfig(stream=sys.stderr, level=logging.INFO, format="%(message)s")
         return marke_befehl(sys.argv[2:])

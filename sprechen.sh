@@ -12,6 +12,7 @@
 #   ./sprechen.sh --datei "Text"                    # als MP3 ablegen, Pfad ausgeben
 #   ./sprechen.sh --quelle ID --ansage "Aus X." -   # Kennung des Aufrufers mitgeben
 #   ./sprechen.sh --quelle ID --vorrang "Frage"     # vor wartende Antworten anderer Quellen
+#   ./sprechen.sh --fest "Teil." "Text Teil."       # fester Teil aus dem Vorrat
 #   ./sprechen.sh --stopp [--quelle ID [--sonst-aktuell]] | --status | --beenden
 #   ./sprechen.sh --vorstart                        # Dienst starten, sofort zurück
 #
