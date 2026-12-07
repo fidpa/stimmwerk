@@ -1044,6 +1044,35 @@ der Stop-Hook danach läuft (Datei, darüber `env`, darüber das Präfix vor dem
 wenn keines ihn setzt); danach setzt die Mac-App ihr Häkchen. Für `SPRECHEN_STUMM_DAUER` gilt
 nur die Datei.
 
+## Wartezeiten messen
+
+Wie lange es vom Ereignis in Claude Code bis zum ersten Ton dauert, zerlegt jeder Auftrag selbst in
+Glieder. Der Hook gibt ihm eine Kennung mit (Umgebung `SPRECHEN_KETTE`, an den Dienst als Feld
+`kette`) und schreibt Zeitpunkte in Millisekunden:
+
+- **`wiedergabe.log`:** eine Zeile `Kette:` des Hooks (stdin gelesen, Warten auf das Transkript
+  samt Ausgang, Übergabe), bei Gerätewahl eine des Hintergrundprozesses (Gerätewahl, Warten auf
+  `wiedergabe.lock`, Aufruf von `sprechen.sh`, Weg), beim Weg über ein anderes Gerät eine weitere
+  zum Ende. Text und Werte aus `tool_input` kommen nicht hinein, nur Name und Kennung des
+  Werkzeugaufrufs.
+- **`sprechdienst.log`:** je Auftrag eine Zeile `Eingang:` und genau eine Endzeile `Auftrag:` mit
+  `grund` (fertig, abgebrochen, angehalten, still, gestoppt, verfallen, fehler) und den Zeitpunkten
+  ab dem Eingang: Warteschlange, Mikrofon-Abfrage, Sperre des Players, erstes Stück gerechnet,
+  Start des Players samt Grund und Pufferstand, erster hörbarer Ton am DAC (`ton_ms`) und die
+  Stille am Anfang des Tons. Auch Aufträge ohne Kennung, etwa von anderen Geräten, bekommen beide
+  Zeilen; so zeigt die Auswertung, hinter wem ein Auftrag wartete.
+
+`werkzeuge/kette.py` verbindet beide und gibt je Glied und Ereignis Median und p90 aus, dazu den
+Anteil der Glieder an den langsamsten 10 % und was nicht in die Zahlen eingeht:
+
+```bash
+.venv/bin/python werkzeuge/kette.py --seit 2026-12-08     # Tabelle
+.venv/bin/python werkzeuge/kette.py --json                # maschinenlesbar
+```
+
+Wo der Ton auf einem anderen Gerät klingt, endet die Messung beim Senden des ersten Stücks; ein
+Dienst auf einem anderen Gerät schreibt sein eigenes Protokoll ohne die Kennung dieses Hooks.
+
 ## Fehlerbilder
 
 | Fehlerbild | Ursache | Lösung |

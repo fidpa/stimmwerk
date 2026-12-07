@@ -1619,7 +1619,11 @@ class MikrofonPause(unittest.TestCase):
             self.dienst._pause_aufraeumen()
         self.assertEqual(self._reihe(), [frage_neu, frisch])
         self.assertTrue(antwort.fertig.is_set() and frage_alt.fertig.is_set())
-        self.assertEqual(sum("verfallen" in z for z in protokoll.output), 2)
+        self.assertEqual(sum("Pause verfallen" in z for z in protokoll.output), 2)
+        # Je verfallenem Auftrag genau eine Endzeile, nicht zusätzlich gestoppt
+        enden = [json.loads(z.split("Auftrag: ", 1)[1]) for z in protokoll.output
+                 if "Auftrag: {" in z]
+        self.assertEqual(sorted(e["grund"] for e in enden), ["verfallen", "verfallen"])
         frage_neu.wartet_seit = time.monotonic() - self.s.MIKROFON_HOECHSTENS_VORRANG - 1
         with self.assertLogs("sprechdienst", "INFO"):
             self.dienst._pause_aufraeumen()
@@ -2429,6 +2433,268 @@ class Bundle(unittest.TestCase):
             self.assertTrue(self.dienst._kern_ersetzt())
         with unittest.mock.patch.object(self.s, "kern_version", return_value="v1.0.0"):
             self.assertFalse(self.dienst._kern_ersetzt())  # derselbe Stand
+
+
+class _Ende(Exception):
+    """Wie CallbackStop des AudioPlayer: der letzte Block."""
+
+
+def _zeit_info(dac: float, jetzt: float):
+    """Zeitangaben des callbacks als echtes cffi-Objekt wie bei sounddevice. cffi kommt mit
+    soundfile, auch in der CI ohne PortAudio."""
+    import cffi
+    ffi = cffi.FFI()
+    ffi.cdef("typedef struct { double inputBufferAdcTime; double currentTime; "
+             "double outputBufferDacTime; } PaStreamCallbackTimeInfo;")
+    return ffi.new("PaStreamCallbackTimeInfo *",
+                   {"inputBufferAdcTime": 0.0, "currentTime": jetzt, "outputBufferDacTime": dac})
+
+
+@unittest.skipUnless(ABHAENGIG, "numpy und soundfile fehlen")
+class KetteImDienst(unittest.TestCase):
+    """Messpunkte der Kette im Dienst: Zeile Eingang je Auftrag, genau eine Endzeile Auftrag mit
+    grund und Zeitpunkten bis zum ersten Ton am DAC. Die Messung im callback und an start_stream
+    darf die Wiedergabe nie stören (sounddevice bricht bei einer Ausnahme mit paAbort ab)."""
+
+    def setUp(self):
+        import numpy as np
+        import sprechdienst
+        self.s = sprechdienst
+        self.np = np
+        self.ordner = Path(tempfile.mkdtemp(prefix="kette"))
+        self.addCleanup(shutil.rmtree, self.ordner, True)
+        self.dienst = sprechdienst.Dienst(self.ordner / "unbenutzt.sock", 60)
+        self.dienst.zustand = "bereit"
+        for patch in (unittest.mock.patch.object(sprechdienst, "LETZTE_PCM",
+                                                 self.ordner / "letzte.pcm"),):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def _basis(self, zeit_info=None, start_fehler=None):
+        np = self.np
+        test = self
+
+        class Basis:
+            """Wie der AudioPlayer von mlx-audio, ohne Gerät: start_stream ruft den callback
+            einmal wie ein Gerät, das den ersten Block anfordert."""
+
+            def __init__(self, sample_rate=24000):
+                self.sample_rate = sample_rate
+                self.arrival_rate = 2 * sample_rate
+                self.min_buffer_seconds = 1.5
+                self.playing = False
+                self.stream = None
+                self.puffer = []
+                self.letzter = False
+
+            def queue_audio(self, audio):
+                self.puffer.append(audio)
+                if not self.playing and (self.buffered_samples()
+                                         >= self.arrival_rate * self.min_buffer_seconds):
+                    self.start_stream()
+
+            def buffered_samples(self):
+                return sum(map(len, self.puffer))
+
+            def start_stream(self):
+                if start_fehler is not None:
+                    raise start_fehler
+                self.playing = True
+                self.stream = unittest.mock.Mock(latency=0.012, device=0)
+                self.callback(np.zeros((8, 1), np.float32), 8, test.zeit_info, None)
+
+            def callback(self, outdata, frames, time_info, status):
+                outdata.fill(1.0)
+                if self.letzter:
+                    raise _Ende()
+
+            def wait_for_drain(self):
+                if not self.playing and self.puffer:
+                    self.start_stream()
+
+            def stop_stream(self, *, abort=False):
+                self.playing = False
+                self.stream = None
+
+            def flush(self):
+                self.puffer.clear()
+
+        self.zeit_info = zeit_info
+        return self.s.mit_lautstaerke(Basis)(sample_rate=24000)
+
+    def _auftrag(self, **weitere):
+        return self.s.Auftrag(text="Ein Satz, der lang genug für ein eigenes Stück ist.",
+                              stimme="erzaehler", tempo=1.0, mit_atem=True,
+                              runde=self.dienst.runde, quelle="sitzung-a", **weitere)
+
+    def _zeilen(self, protokoll, art: str) -> list[dict]:
+        return [json.loads(z.split(f"{art}: ", 1)[1]) for z in protokoll.output
+                if f"{art}: {{" in z]
+
+    def _sprechen(self, auftrag, zeit_info=None) -> dict:
+        np = self.np
+        self.dienst.player = self._basis(zeit_info)
+        # 10 ms Stille, dann Stimme: stille_ms ist 10
+        ton = np.concatenate([np.zeros(240, np.float32), np.full(24000, 0.5, np.float32)])
+        with unittest.mock.patch.object(self.s.qwen, "synthesize_chunk", return_value=ton), \
+                self.assertLogs("sprechdienst", "INFO") as protokoll:
+            self.dienst._sprechen(None, auftrag, None, "", None)
+        zeilen = self._zeilen(protokoll, "Auftrag")
+        self.assertEqual(len(zeilen), 1)
+        return zeilen[0]
+
+    def test_callback_merkt_den_ersten_block_und_wirft_nie(self):
+        np = self.np
+        player = self._basis()
+        block = np.zeros((8, 1), np.float32)
+        player.callback(block, 8, None, None)
+        dac, jetzt, mono = player.erster_block
+        self.assertEqual((dac, jetzt), (None, None))
+        self.assertIsInstance(mono, float)
+        # Nur der erste Block zählt
+        player.callback(block, 8, _zeit_info(5.0, 4.9), None)
+        self.assertEqual(player.erster_block[2], mono)
+        # Ein echtes cffi-Objekt wie bei sounddevice
+        player.erster_block = None
+        player.callback(block, 8, _zeit_info(5.0, 4.9), None)
+        self.assertEqual(player.erster_block[:2], (5.0, 4.9))
+
+        class Kaputt:
+            @property
+            def outputBufferDacTime(self):
+                raise ValueError("kaputt")
+
+        player.erster_block = None
+        player.faktor = 0.25
+        player.callback(block, 8, Kaputt(), None)  # kein Fehler, Lautstärke wirkt weiter
+        self.assertTrue(np.allclose(block[-1], 0.25))
+        # Auch der letzte Block mit CallbackStop des Players kommt durch wie bisher
+        player.letzter = True
+        with self.assertRaises(_Ende):
+            player.callback(block, 8, None, None)
+
+    def test_start_stream_merkt_den_ersten_start_und_den_grund(self):
+        player = self._basis()
+        player.puffer.append(self.np.zeros(12000, self.np.float32))
+        player.start_grund = "vorrat"
+        player.start_stream()
+        info = player.start_info
+        self.assertEqual((info["grund"], info["puffer_ms"], info["noetig_ms"], info["latenz_ms"]),
+                         ("vorrat", 500, 3000, 12))
+        self.assertIsNone(player.start_grund)
+        player.start_stream()  # Unterlauf: ein zweiter Start ändert die Werte nicht
+        self.assertEqual((player.starts, player.start_info), (2, info))
+
+    def test_fehler_der_messung_verhindern_den_start_nicht(self):
+        player = self._basis()
+        player.buffered_samples = unittest.mock.Mock(side_effect=RuntimeError("kaputt"))
+        player.start_stream()
+        self.assertTrue(player.playing)
+
+    def test_fehler_beim_start_kommt_beim_aufrufer_an(self):
+        self.dienst.player = self._basis(start_fehler=OSError("kein Ausgabegerät"))
+        with self.assertRaises(OSError):
+            self.dienst.player.start_stream()
+
+    def test_endzeile_mit_zeiten_bis_zum_ton(self):
+        auftrag = self._auftrag(kette="0a1b2c3d")
+        zeile = self._sprechen(auftrag)
+        self.assertEqual((zeile["grund"], zeile["kette"], zeile["start_grund"],
+                          zeile["stille_ms"], zeile["ton_quelle"], zeile["erstes_vorrat"]),
+                         ("fertig", "0a1b2c3d", "kurz", 10, "callback", False))
+        reihe = [zeile[f"{n}_ms"] for n in ("sperre", "gerechnet", "eingereiht", "start",
+                                            "callback")]
+        self.assertEqual(reihe, sorted(reihe))
+        self.assertGreaterEqual(zeile["ton_ms"], zeile["callback_ms"])
+        # Die Schnittstelle (ergebnis, status) bleibt ohne die Messpunkte
+        self.assertNotIn("grund", auftrag.ergebnis)
+        self.assertNotIn("ton_ms", self.dienst.letzter)
+
+    def test_ton_am_dac_wenn_die_uhr_passt(self):
+        jetzt = time.monotonic()
+        zeile = self._sprechen(self._auftrag(), _zeit_info(jetzt + 0.05, jetzt))
+        self.assertEqual((zeile["ton_quelle"], zeile["dac_ms"]), ("dac", 50))
+        # DAC plus 10 ms Stille, gegen den Aufruf des callbacks: rund 60 ms später
+        self.assertAlmostEqual(zeile["ton_ms"] - zeile["callback_ms"], 60, delta=15)
+        # Eine andere Uhr: Rückfall auf den callback
+        zeile = self._sprechen(self._auftrag(), _zeit_info(1000.05, 1000.0))
+        self.assertEqual(zeile["ton_quelle"], "callback")
+        self.assertNotIn("dac_ms", zeile)
+
+    def test_stille_leer_wenn_nichts_hoerbar_ist(self):
+        self.assertIsNone(self.s._stille_ms(self.np.zeros(100, self.np.float32)))
+        self.assertEqual(self.s._stille_ms(self.np.r_[self.np.zeros(48), 0.5]), 2)
+
+    def test_eingang_mit_kennung_und_ohne(self):
+        jetzt = self.s._ms_epoch()
+        anfrage = {"cmd": "sprich", "text": "Hallo Welt.", "quelle": "sitzung-a",
+                   "kette": f"0a1b2c3d {jetzt - 300}", "kette_senden_ms": jetzt - 20,
+                   "kette_dienst_gestartet": True}
+        with self.assertLogs("sprechdienst", "INFO") as protokoll:
+            self.assertTrue(self.dienst._bearbeiten(anfrage)["ok"])
+            # Eine Kennung, die nicht passt, weist den Auftrag nicht ab
+            self.assertTrue(self.dienst._bearbeiten({**anfrage, "kette": "x; rm"})["ok"])
+            self.assertTrue(self.dienst._bearbeiten({**anfrage, "kette": 5})["ok"])
+        mit, ohne, zahl = self._zeilen(protokoll, "Eingang")
+        self.assertEqual((mit["nr"], mit["kette"], mit["dienst_gestartet"], mit["vor_ihm"],
+                          mit["in_arbeit"], mit["quelle_k"]),
+                         (1, "0a1b2c3d", True, 0, False,
+                          self.s._quelle_kennung("sitzung-a")))
+        self.assertGreaterEqual(mit["client_ms"], 300)
+        self.assertGreaterEqual(mit["senden_ms"], 20)
+        self.assertEqual((ohne["nr"], ohne["vor_ihm"]), (2, 1))
+        self.assertNotIn("kette", ohne)
+        self.assertNotIn("kette", zahl)
+        self.assertNotIn("x; rm", "".join(protokoll.output))
+
+    def test_fortsetzung_erbt_nr_und_kennung(self):
+        auftrag = self._auftrag(kette="0a1b2c3d", nr=7)
+        auftrag.zeiten["abgeholt"] = time.monotonic()
+        self.assertTrue(self.dienst._anhalten(auftrag, [("Noch ein Satz.", True)], [],
+                                              self.s.MIKROFON))
+        fortsetzung = self.dienst.auftraege.get_nowait()
+        self.assertEqual((fortsetzung.nr, fortsetzung.kette, fortsetzung.zeiten),
+                         (7, "0a1b2c3d", {}))
+
+    def test_eine_endzeile_je_auftrag(self):
+        auftrag = self._auftrag()
+        with self.assertLogs("sprechdienst", "INFO") as protokoll:
+            self.dienst._ende(auftrag, "verfallen")
+            self.dienst._ende(auftrag, "gestoppt")
+        self.assertEqual([z["grund"] for z in self._zeilen(protokoll, "Auftrag")],
+                         ["verfallen"])
+
+    def test_client_reicht_die_kennung_weiter(self):
+        gesendet = []
+
+        def starten(warten=True, gestartet=None):
+            if gestartet is not None:
+                gestartet.append(True)
+            return True
+
+        def senden(anfrage, timeout=10.0):
+            gesendet.append(anfrage)
+            return {"ok": True}
+
+        for umgebung in ({self.s.KETTE_VARIABLE: "0a1b2c3d 1796676022944"}, {}):
+            with unittest.mock.patch.object(sys, "argv", ["sprechdienst.py", "Hallo."]), \
+                    unittest.mock.patch.dict(os.environ, umgebung), \
+                    unittest.mock.patch.object(self.s, "dienst_starten", side_effect=starten), \
+                    unittest.mock.patch.object(self.s, "senden", side_effect=senden):
+                if not umgebung:
+                    os.environ.pop(self.s.KETTE_VARIABLE, None)
+                self.assertEqual(self.s.main(), 0)
+        mit, ohne = gesendet
+        self.assertEqual((mit["kette"], mit["kette_dienst_gestartet"]),
+                         ("0a1b2c3d 1796676022944", True))
+        self.assertIsInstance(mit["kette_senden_ms"], int)
+        self.assertFalse({"kette", "kette_senden_ms", "kette_dienst_gestartet"} & set(ohne))
+
+    def test_dienst_erbt_die_kennung_nicht(self):
+        with unittest.mock.patch.dict(os.environ, {self.s.KETTE_VARIABLE: "0a1b2c3d 1"}), \
+                unittest.mock.patch.object(self.s.subprocess, "Popen") as popen:
+            self.s._dienst_prozess(None)
+        self.assertNotIn(self.s.KETTE_VARIABLE, popen.call_args.kwargs["env"])
 
 
 if __name__ == "__main__":

@@ -82,6 +82,12 @@ Aufbau:
       stumm ist, endet bei der Übernahme (_projekt_still); was schon klingt, spielt zu Ende.
       --projekte, --projekt-stumm, --projekt-laut und --projekte-laut lesen und schalten die
       Datei für ein anderes Gerät, dessen Hook-Skript hier rechnen lässt.
+      Messpunkte der Kette vom Hook bis zum ersten Ton: Das Hook-Skript gibt je Auftrag eine
+      Kennung mit (Umgebung KETTE_VARIABLE, "<8 Hex> <Epoch-ms>"), der Aufruf reicht sie als
+      Feld kette weiter. Der Dienst schreibt je Auftrag eine Zeile "Eingang: {...}" und genau
+      eine Endzeile "Auftrag: {...}" mit grund (fertig, abgebrochen, angehalten, still,
+      gestoppt, verfallen, fehler) und Zeitpunkten in ms ab dem Eingang, bis zum ersten
+      hörbaren Ton am DAC (Feld ton_ms); auch ohne Kennung. Ausgewertet von kette.py.
       Die Lautstärke dieses Geräts (Datei LAUTSTAERKE daneben, 0 bis 100 Prozent) wendet er
       beim Abspielen an (mit_lautstaerke) und liest sie neu, solange er spielt; Ton für
       --liefern, --datei und LETZTE_PCM bleibt unverändert.
@@ -110,8 +116,11 @@ Aufbau:
 Protokoll: eine JSON-Zeile je Verbindung, eine JSON-Zeile als Antwort.
     {"cmd": "sprich", "text": "...", "stimme": "erzaehler", "tempo": 1.2, "lauter": 0,
      "quelle": "", "ansage": "", "mit_atem": false, "warten": false, "vorrang": false,
-     "projekt": "", "fest": ""}
+     "projekt": "", "fest": "", "kette": "", "kette_senden_ms": 0,
+     "kette_dienst_gestartet": false}
     {"cmd": "stopp", "quelle": "", "sonst_aktuell": false} | {"cmd": "status"} | {"cmd": "beenden"}
+    kette und die beiden Felder danach dienen nur dem Protokoll; ein kette, das nicht dem Muster
+    "<8 Hex> <13 Ziffern>" folgt, übergeht der Dienst, ohne den Auftrag abzuweisen.
     Die Antwort auf status nennt zustand, fehler, ladezeit_s, spricht, warteschlange,
     letzter_auftrag, dazu version (VERSION im Bundle, im Klon leer), kern (Pfad dieser Datei)
     und atem ("lädt", "an", "fehlt", "fehler"; "ungeprüft", wenn schon das Modell nicht lud),
@@ -147,6 +156,7 @@ Protokoll: eine JSON-Zeile je Verbindung, eine JSON-Zeile als Antwort.
 """
 
 import argparse
+import hashlib
 import hmac
 import importlib.util
 import io
@@ -257,6 +267,17 @@ PROJEKT_VARIABLE = "SPRECHEN_PROJEKT"  # wie im Hook-Skript
 STUMM_PROJEKT_RC = 76  # wie im Hook-Skript: Auftrag nicht angenommen, das Projekt ist stumm
 STILL_PROJEKT = "projekt"  # Vermerk im Verlauf, wie im Hook-Skript
 _projekte_stand: tuple = (None, {})  # (Kennung der Datei, Schlüssel zu Frist), _projekte_stumm
+# Messpunkte der Kette vom Hook bis zum ersten Ton: Kennung je Auftrag aus dem Hook-Skript,
+# "<8 Hex> <Epoch-ms des Aufrufs>", wie im Hook-Skript. Der Dienst schreibt je Auftrag eine Zeile
+# Eingang und eine Endzeile Auftrag ins Protokoll; ein Wert, der nicht passt, bleibt leer
+KETTE_VARIABLE = "SPRECHEN_KETTE"
+KETTE_MUSTER = re.compile(r"[0-9a-f]{8} \d{13}")
+# Erste Probe über diesem Betrag gilt als hörbar (-40 dBFS). Gemessen am 07.12.2026: Die Stille
+# vor der Stimme liegt bei höchstens 0,0002, der Einsatz steigt binnen 15 ms über 0,01
+TON_SCHWELLE = 0.01
+# PortAudio meldet unter macOS Zeiten auf der Uhr von time.monotonic (mach_absolute_time). Weicht
+# currentTime weiter davon ab, gilt die Zeit am DAC als nicht vergleichbar
+DAC_UHR_TOLERANZ = 0.2
 
 
 def _projekt_schluessel(name: str) -> str:
@@ -360,8 +381,54 @@ def mit_lautstaerke(basis):
             # _lautstaerke_wache faktor alle LAUTSTAERKE_RUNDE neu schreibt
             self.blende = 1.0
             self._angewendet = 1.0
+            # Messpunkte der Kette, je Auftrag von Dienst._ausgeben zurückgesetzt: Grund des
+            # nächsten Starts (gesetzt vom Dienst, sonst die Schwelle von queue_audio), Werte des
+            # ersten Starts, Zeiten des ersten Blocks, Zahl der Starts (mehr als einer: Unterlauf)
+            self.start_grund = None
+            self.start_info = None
+            self.erster_block = None
+            self.starts = 0
+
+        def start_stream(self):
+            # Die Messung in eigenen try-Blöcken vor und nach dem Start: Sie darf ihn nie
+            # verhindern. Der Start selbst steht außerhalb, ein Fehler dort (kein Ausgabegerät)
+            # soll wie bisher den Auftrag scheitern lassen
+            grund, self.start_grund = self.start_grund, None
+            erster = False
+            try:
+                self.starts += 1
+                if self.start_info is None:
+                    erster = True
+                    rate = self.sample_rate
+                    self.start_info = {
+                        "zeit": time.monotonic(), "grund": grund or "schwelle",
+                        "puffer_ms": round(self.buffered_samples() * 1000 / rate),
+                        "noetig_ms": round(self.arrival_rate * self.min_buffer_seconds
+                                           * 1000 / rate),
+                        "faktor": round(self.faktor * self.blende, 3)}
+            except Exception:  # jeder Fehler der Messung, der Start geht vor
+                pass
+            super().start_stream()
+            if erster:
+                try:
+                    stream = self.stream
+                    self.start_info["latenz_ms"] = round(stream.latency * 1000)
+                    sd = sys.modules.get("sounddevice")
+                    if sd is not None:
+                        self.start_info["ausgabe"] = str(sd.query_devices(stream.device)["name"])
+                except Exception:  # Gerätename und Latenz sind nur Beiwerk
+                    pass
 
         def callback(self, outdata, frames, time_info, status):
+            if self.erster_block is None:
+                # Nur Zeiten merken, sonst nichts, und nie eine Ausnahme: sounddevice legt den
+                # callback mit error=paAbort an, der Stream bräche für alle Sitzungen ab
+                try:
+                    self.erster_block = (getattr(time_info, "outputBufferDacTime", None),
+                                         getattr(time_info, "currentTime", None),
+                                         time.monotonic())
+                except Exception:
+                    pass
             # finally: Mit dem letzten Block endet der callback des AudioPlayer mit
             # CallbackStop, auch dieser Block soll leiser klingen
             try:
@@ -785,6 +852,35 @@ def _feld(anfrage: dict, name: str, typ: type, vorgabe):
     raise TypeError(f"{name} muss {_TYPNAME[typ]} sein")
 
 
+def _ms_epoch() -> int:
+    """Uhrzeit in ms, für die Zuordnung zu den Zeilen des Hook-Skripts in einem anderen Prozess."""
+    return time.time_ns() // 1_000_000
+
+
+def _quelle_kennung(quelle: str) -> str:
+    """Kennung einer Quelle (Sitzung) fürs Protokoll, wie _kennung im Hook-Skript."""
+    return hashlib.sha256(quelle.encode()).hexdigest()[:16] if quelle else "ohne"
+
+
+def _stille_ms(audio) -> int | None:
+    """Abstand der ersten Probe über TON_SCHWELLE vom Anfang in ms, vor der Lautstärke; None,
+    wenn keine darüber liegt."""
+    treffer = np.flatnonzero(np.abs(np.asarray(audio, dtype=np.float32)) > TON_SCHWELLE)
+    if not len(treffer):
+        return None
+    return round(int(treffer[0]) * 1000 / qwen.SAMPLE_RATE)
+
+
+def _kette_lesen(anfrage: dict) -> tuple[str, int]:
+    """Kennung und Epoch-ms des Aufrufs aus dem Feld kette; leer, wenn es fehlt oder nicht passt.
+    Nie ein Grund, den Auftrag abzuweisen."""
+    wert = anfrage.get("kette")
+    if not isinstance(wert, str) or not KETTE_MUSTER.fullmatch(wert):
+        return "", 0
+    kennung, ms = wert.split()
+    return kennung, int(ms)
+
+
 @dataclass
 class Auftrag:
     text: str
@@ -829,6 +925,16 @@ class Auftrag:
     # festes Stück den Schlüssel seiner Aufnahme, die Fortsetzung erbt ihn
     fest_text: str = ""
     fest: dict = field(default_factory=dict)
+    # Messpunkte der Kette (Zeilen Eingang und Auftrag im Protokoll, nie in ergebnis): nr zählt
+    # der Dienst je Eingang, eine Fortsetzung erbt nr und kette; zeiten sind Zeitpunkte aus
+    # time.monotonic, messung weitere Werte; ende_gemeldet verhindert eine zweite Endzeile
+    nr: int = 0
+    kette: str = ""
+    kette_aufruf_ms: int = 0
+    eingang_ms: int = field(default_factory=_ms_epoch)
+    zeiten: dict = field(default_factory=dict)
+    messung: dict = field(default_factory=dict)
+    ende_gemeldet: bool = False
 
     def vorbei(self, runde: int) -> bool:
         return self.runde != runde or self.abbruch.is_set()
@@ -875,6 +981,10 @@ class Dienst:
         self.ende = threading.Event()
         self.player = None
         self.aktuell: Auftrag | None = None
+        # Für die Zeile Eingang: Zähler je Auftrag, und der Auftrag, den der Sprecher gerade in
+        # der Hand hat, ab dem Abholen (aktuell ist während der Mikrofon-Abfrage noch leer)
+        self._nr = itertools.count(1)
+        self.in_arbeit: Auftrag | None = None
         self.letzte_quelle = ""  # Quelle des zuletzt hoerbar gesprochenen Auftrags
         self._gestoppt: dict[str, float] = {}  # Quelle -> Zeitpunkt ihres letzten Stopps
         # Stopp kommt aus einem Verbindungs-Thread, Wiedergabe laeuft im Sprecher-Thread;
@@ -1135,6 +1245,7 @@ class Dienst:
                           runde=self.runde, lauter=lauter, quelle=quelle, ansage=ansage,
                           ziel=conn if liefern else None, vorrang=vorrang and not liefern,
                           projekt=projekt, fest_text=fest)
+        self._eingang_melden(auftrag, anfrage)
         if liefern:
             return self._liefern(auftrag, conn)
         self.auftraege.put(auftrag)
@@ -1153,6 +1264,7 @@ class Dienst:
         try:
             conn.sendall((json.dumps(kopf) + "\n").encode())
         except OSError:
+            self._ende(auftrag, "fehler")
             return None
         # Ein Stueck Audio kann laenger dauern als die 10 s fuer Anfragen, und sendall
         # wartet, solange der Aufrufer nicht liest
@@ -1162,6 +1274,88 @@ class Dienst:
             if self.ende.is_set():
                 break
         return None
+
+    # Messpunkte der Kette: je Auftrag eine Zeile beim Eingang und genau eine am Ende, auch ohne
+    # Kennung, damit die Auswertung sieht, wer vor wem wartete; ohne Endzeile gilt er als offen
+    def _eingang_melden(self, auftrag: Auftrag, anfrage: dict) -> None:
+        auftrag.nr = next(self._nr)
+        auftrag.kette, auftrag.kette_aufruf_ms = _kette_lesen(anfrage)
+        werte = {"nr": auftrag.nr, "quelle_k": _quelle_kennung(auftrag.quelle),
+                 "geliefert": auftrag.ziel is not None, "vorrang": auftrag.vorrang,
+                 "vor_ihm": self.auftraege.qsize(), "in_arbeit": self.in_arbeit is not None,
+                 "kalt": self.zustand == "lädt", "eingang_ms": auftrag.eingang_ms,
+                 "mono_ms": round(auftrag.eingang * 1000)}
+        if auftrag.kette:
+            werte["kette"] = auftrag.kette
+            werte["client_ms"] = auftrag.eingang_ms - auftrag.kette_aufruf_ms
+            senden_ms = anfrage.get("kette_senden_ms")
+            if isinstance(senden_ms, int) and not isinstance(senden_ms, bool):
+                werte["senden_ms"] = auftrag.eingang_ms - senden_ms
+            werte["dienst_gestartet"] = anfrage.get("kette_dienst_gestartet") is True
+        log.info("Eingang: %s", json.dumps(werte))
+
+    def _ende(self, auftrag: Auftrag, grund: str, werte: dict | None = None) -> None:
+        """Endzeile Auftrag mit grund (fertig, abgebrochen, angehalten, still, gestoppt,
+        verfallen, fehler), höchstens einmal je Auftrag; werte kommen davor (ein fertiger
+        Auftrag hat seine Zeiten wie bisher)."""
+        if auftrag.ende_gemeldet:
+            return
+        auftrag.ende_gemeldet = True
+        auftrag.zeiten.setdefault("ende", time.monotonic())
+        zeile = dict(werte or {})
+        zeile.update({"nr": auftrag.nr, "grund": grund, "eingang_ms": auftrag.eingang_ms})
+        if auftrag.kette:
+            zeile["kette"] = auftrag.kette
+        if auftrag.fortsetzung:
+            zeile["fortsetzung"] = True
+        for name, zeit in auftrag.zeiten.items():
+            zeile[f"{name}_ms"] = round((zeit - auftrag.eingang) * 1000)
+        zeile.update(auftrag.messung)
+        log.info("Auftrag: %s", json.dumps(zeile, ensure_ascii=False))
+
+    def _player_messung_zuruecksetzen(self) -> None:
+        player = self.player
+        if player is not None and hasattr(player, "start_info"):
+            player.start_grund = None
+            player.start_info = None
+            player.erster_block = None
+            player.starts = 0
+
+    def _start_grund(self, grund: str) -> None:
+        """Grund für den nächsten start_stream, den der Dienst selbst auslöst."""
+        if hasattr(self.player, "start_info"):
+            self.player.start_grund = grund
+
+    def _player_messung(self, auftrag: Auftrag) -> None:
+        """Nach stop_stream: Start und ersten Block des Players in die Messung des Auftrags. Der
+        erste Ton ist die Zeit am DAC des ersten Blocks plus die Stille am Anfang des ersten
+        Stücks; ist die Uhr von PortAudio nicht als die von time.monotonic belegt, die Zeit des
+        callbacks (ton_quelle)."""
+        player = self.player
+        info = getattr(player, "start_info", None)
+        if not isinstance(info, dict) or "eingereiht" not in auftrag.zeiten:
+            return
+        m = auftrag.messung
+        if "zeit" in info:
+            auftrag.zeiten["start"] = info["zeit"]
+        for name in ("grund", "puffer_ms", "noetig_ms", "faktor", "latenz_ms", "ausgabe"):
+            if name in info:
+                m["start_grund" if name == "grund" else name] = info[name]
+        m["starts"] = getattr(player, "starts", 0)
+        block = getattr(player, "erster_block", None)
+        if not block:
+            return
+        dac, jetzt, mono = block
+        auftrag.zeiten["callback"] = mono
+        if (isinstance(dac, float) and isinstance(jetzt, float) and dac > 0
+                and abs(jetzt - mono) < DAC_UHR_TOLERANZ):
+            basis, m["ton_quelle"] = dac, "dac"
+            m["dac_ms"] = round((dac - jetzt) * 1000)
+        else:
+            basis, m["ton_quelle"] = mono, "callback"
+        stille = m.get("stille_ms")
+        if stille is not None:
+            auftrag.zeiten["ton"] = basis + stille / 1000
 
     def _stoppen(self, quelle: str = "", sonst_aktuell: bool = False) -> str:
         """Ausgabe abbrechen. Mit quelle nur die Auftraege dieses Aufrufers, sonst alle:
@@ -1217,6 +1411,8 @@ class Dienst:
                         # Das Ergebnis teilt sie mit dem Original, dort stand noch nicht
                         # abgebrochen; --warten meldete sonst eine fertige Antwort
                         wartend.ergebnis["abgebrochen"] = True
+                    # Nach einem Ladefehler leert dieser Stopp die Schlange
+                    self._ende(wartend, "fehler" if self.zustand == "fehler" else "gestoppt")
                     wartend.fertig.set()
                 aktuell = self.aktuell
                 if aktuell is not None:
@@ -1254,6 +1450,7 @@ class Dienst:
         if not auftrag.projekt or not _projekt_stumm(auftrag.projekt):
             return False
         log.info("Projekt %s ist stumm, Auftrag verworfen", auftrag.projekt)
+        self._ende(auftrag, "still")
         # An Ort und Stelle: Eine Fortsetzung teilt das Ergebnis mit dem Original
         auftrag.ergebnis["abgebrochen"] = True
         auftrag.fertig.set()
@@ -1272,6 +1469,7 @@ class Dienst:
                 # Das Ergebnis teilt sie mit dem Original, dort stand noch nicht abgebrochen
                 auftrag.ergebnis["abgebrochen"] = True
                 log.info("Fortsetzung verworfen (gestoppt)")
+            self._ende(auftrag, "gestoppt")
             auftrag.fertig.set()
             return False
         return True
@@ -1319,17 +1517,31 @@ class Dienst:
                 auftrag = self.auftraege.get(timeout=1.0)
             except queue.Empty:
                 continue
+            # Messpunkte: abgeholt beim ersten Abholen, mikrofon nach dem Zurückstellen, das ihn
+            # durchlässt (zurueck zählt die Runden davor), uebernahme danach
+            auftrag.zeiten.setdefault("abgeholt", time.monotonic())
+            self.in_arbeit = auftrag
             # Ein stummes Projekt vor dem Zurückstellen: Sonst wartete es die Pause bei belegtem
             # Mikrofon ab und verfiele dann
-            if (self._projekt_still(auftrag) or self._zurueckstellen(auftrag)
-                    or not self._uebernehmen(auftrag)):
+            if self._projekt_still(auftrag):
+                self.in_arbeit = None
                 continue
+            if self._zurueckstellen(auftrag):
+                auftrag.messung["zurueck"] = auftrag.messung.get("zurueck", 0) + 1
+                self.in_arbeit = None
+                continue
+            auftrag.zeiten["mikrofon"] = time.monotonic()
+            if not self._uebernehmen(auftrag):
+                self.in_arbeit = None
+                continue
+            auftrag.zeiten["uebernahme"] = time.monotonic()
             self.spricht = True
             self._zustand_melden()
             try:
                 if auftrag.stimme not in refs:
                     refs[auftrag.stimme] = qwen.referenz_laden(model, auftrag.stimme)
                 auftrag.beginn = time.monotonic()
+                auftrag.zeiten["beginn"] = auftrag.beginn
                 if auftrag.fest_text and auftrag.plan is None:
                     auftrag.plan = self._plan_mit_vorrat(auftrag)
                 if auftrag.plan is not None:
@@ -1337,6 +1549,7 @@ class Dienst:
                                                    self._vorrat_fuer(auftrag))
                 else:
                     auftrag.text = text_mit_ansage(auftrag, self.letzte_quelle)
+                auftrag.zeiten["plan"] = time.monotonic()
                 self._sprechen(model, auftrag, *refs[auftrag.stimme],
                                None if auftrag.mit_atem else self.attenuate)
                 if auftrag.ergebnis.get("audio_s"):
@@ -1345,6 +1558,7 @@ class Dienst:
                 # Ohne das endete der Sprecher-Thread, etwa wenn kein Ausgabegeraet da ist,
                 # und der Dienst naehme weiter Auftraege an, ohne je zu sprechen
                 log.exception("Auftrag gescheitert")
+                self._ende(auftrag, "fehler")
                 # An Ort und Stelle: Eine Fortsetzung teilt das Ergebnis mit dem Original
                 auftrag.ergebnis.clear()
                 auftrag.ergebnis.update({"abgebrochen": True, "fehler": str(e)})
@@ -1358,6 +1572,7 @@ class Dienst:
                         log.exception("Player nicht zurückgesetzt")
             finally:
                 self.aktuell = None
+                self.in_arbeit = None
                 self._eingereiht = None
                 self.spricht = False
                 self.aktiv = time.monotonic()
@@ -1484,6 +1699,8 @@ class Dienst:
         # Gesperrt wird vor dem ersten Stück: Wartet der Auftrag, kostet das Rechnen danach
         # nur die Zeit bis zum ersten Ton, und der Stummschalter greift noch vor ihm
         gesperrt = self._sperre_nehmen(auftrag) if auftrag.ziel is None else False
+        if auftrag.ziel is None:
+            auftrag.zeiten["sperre"] = time.monotonic()
         try:
             self._ausgeben(model, auftrag, ref_audio, ref_text, attenuate)
         finally:
@@ -1589,7 +1806,8 @@ class Dienst:
             quelle=auftrag.quelle, ansage=auftrag.ansage, eingang=auftrag.eingang,
             fertig=auftrag.fertig, abbruch=auftrag.abbruch, ergebnis=auftrag.ergebnis,
             fortsetzung=True, plan=plan, nummer=auftrag.nummer, vorrang=auftrag.vorrang,
-            projekt=auftrag.projekt, fest=auftrag.fest)
+            projekt=auftrag.projekt, fest=auftrag.fest, nr=auftrag.nr, kette=auftrag.kette,
+            kette_aufruf_ms=auftrag.kette_aufruf_ms, eingang_ms=auftrag.eingang_ms)
         # Erst einreihen, dann als angehalten markieren: Sonst setzte niemand fertig, wenn
         # dazwischen etwas schiefginge
         self.auftraege.put(fortsetzung)
@@ -1879,6 +2097,8 @@ class Dienst:
                 self.auftraege.queue.remove(a)
         for a in verfallen:
             log.info("Auftrag nach %.0f s Pause verfallen: %.60s", jetzt - a.wartet_seit, a.text)
+            # Vor _uebernehmen, das sonst gestoppt meldete; eine Endzeile je Auftrag
+            self._ende(a, "verfallen")
         for a in weg:
             self._uebernehmen(a)
 
@@ -1906,6 +2126,9 @@ class Dienst:
     def _ausgeben(self, model, auftrag: Auftrag, ref_audio, ref_text: str, attenuate) -> None:
         if auftrag.ziel is None:
             self._lautstaerke_setzen()
+            # Der vorige Auftrag hat den Stream gestoppt, der Puffer ist leer: Der erste Block
+            # danach gehört zu diesem Auftrag
+            self._player_messung_zuruecksetzen()
         plan = auftrag.plan if auftrag.plan is not None else stuecke(auftrag.text)
         # Je Satz im Puffer: [Ton, Satz, Absatzende, zurückgenommen, für die Pause vorgemerkt],
         # für _anhalten und LETZTE_PCM (was der Lautsprecher bekommt). Am Dienst, damit die
@@ -1983,12 +2206,20 @@ class Dienst:
                 # _anhalten erkennt es im Puffer wieder
                 audio = np.ascontiguousarray(np.concatenate(
                     [audio, np.zeros(int(qwen.SAMPLE_RATE * pause), np.float32)]), np.float32)
+            if "gerechnet" not in auftrag.zeiten:
+                auftrag.zeiten["gerechnet"] = time.monotonic()
+                auftrag.messung["erstes_zeichen"] = len(satz)
+                auftrag.messung["erstes_vorrat"] = vorab is not None
+                stille = _stille_ms(audio)
+                if stille is not None:
+                    auftrag.messung["stille_ms"] = stille
             if auftrag.ziel is not None:
                 # Ton an den Aufrufer statt in den Lautsprecher. Bricht dessen Verbindung
                 # ab (Player beendet, Netz weg), endet der Auftrag hier
                 if auftrag.vorbei(self.runde) or not _pcm_senden(auftrag.ziel, audio):
                     auftrag.abbruch.set()
                     break
+                auftrag.zeiten.setdefault("eingereiht", time.monotonic())
             else:
                 # Pruefen und Einreihen unter der Sperre, sonst landet nach einem Stopp noch
                 # ein Stueck im Puffer, oder nach dem Beginn der Pause
@@ -2000,6 +2231,8 @@ class Dienst:
                         if not eingereiht:
                             # Erster Ton: Die Wache des Dämpfens wartet nicht länger
                             self.geraetesperre.spielt()
+                            # Vor queue_audio, das den Stream selbst starten kann
+                            auftrag.zeiten["eingereiht"] = time.monotonic()
                         self.player.queue_audio(audio)
                         eingereiht.append([audio, satz, absatzende, False, False])
                         if (vorab is not None and satz in auftrag.fest
@@ -2007,6 +2240,7 @@ class Dienst:
                             # Der Player startet sonst erst ab 1,5 s im Puffer (mlx-audio
                             # AudioPlayer.min_buffer_seconds), nach dem Rechnen des nächsten
                             # Stücks; ein fertiger Ton soll gleich klingen
+                            self._start_grund("vorrat")
                             self.player.start_stream()
                 if pausiert:
                     # Den fertigen Ton dieses Satzes nimmt die Fortsetzung mit
@@ -2031,6 +2265,7 @@ class Dienst:
             with self._player_sperre:
                 if (not auftrag.vorbei(self.runde) and not self.pause
                         and not self.player.playing and self.player.buffered_samples() > 0):
+                    self._start_grund("kurz")
                     self.player.start_stream()
             if not auftrag.vorbei(self.runde):
                 self._ablaufen(auftrag, eingereiht, anhalten)
@@ -2048,6 +2283,8 @@ class Dienst:
                     self.player.stop_stream()
                     self._eingereiht = None
                     break
+            # Nach stop_stream: Danach läuft kein callback mehr
+            self._player_messung(auftrag)
             letzte_schreiben(b"".join(pcm(e[0]) for e in eingereiht if not e[3]))
             audio_s -= sum(len(e[0]) for e in eingereiht if e[3]) / qwen.SAMPLE_RATE
         werte = {
@@ -2066,7 +2303,10 @@ class Dienst:
         auftrag.ergebnis.clear()
         auftrag.ergebnis.update(werte)
         self.letzter = auftrag.ergebnis
-        log.info("Auftrag: %s", json.dumps(werte, ensure_ascii=False))
+        # Die Zeile im Protokoll trägt dazu die Messpunkte; ergebnis und status bleiben ohne
+        grund = ("angehalten" if auftrag.angehalten
+                 else "abgebrochen" if werte["abgebrochen"] else "fertig")
+        self._ende(auftrag, grund, werte)
 
 
 def pcm(audio: np.ndarray) -> bytes:
@@ -2442,8 +2682,9 @@ def _dienst_prozess(logdatei) -> None:
     Prozessgruppe, mit UTF-8 und möglichst außerhalb des Job-Objekts des Aufrufers, das den
     Dienst sonst mit dem Hook beendete; erlaubt der Job das nicht, ohne diese Ablösung."""
     befehl = [sys.executable, str(SCRIPT), "--dienst"]
-    # Ohne das Merkmal des Auftrags, der den Dienst startet: Es gilt je Auftrag (Feld projekt)
-    env = {k: v for k, v in os.environ.items() if k != PROJEKT_VARIABLE}
+    # Ohne Merkmal und Kennung des Auftrags, der den Dienst startet: Beide gelten je Auftrag
+    # (Felder projekt und kette)
+    env = {k: v for k, v in os.environ.items() if k not in (PROJEKT_VARIABLE, KETTE_VARIABLE)}
     env["HF_HUB_VERBOSITY"] = "error"
     if not WINDOWS:
         subprocess.Popen(befehl, stdin=subprocess.DEVNULL, stdout=logdatei, stderr=logdatei,
@@ -2459,12 +2700,15 @@ def _dienst_prozess(logdatei) -> None:
                          creationflags=flags, env=env)
 
 
-def dienst_starten(warten: bool = True) -> bool:
+def dienst_starten(warten: bool = True, gestartet: list | None = None) -> bool:
     """Dienst im Hintergrund starten, falls er nicht läuft; True, sobald er erreichbar ist.
-    Ohne warten kehrt der Aufruf gleich nach dem Start zurück (--vorstart)."""
+    Ohne warten kehrt der Aufruf gleich nach dem Start zurück (--vorstart). gestartet bekommt
+    True angehängt, wenn dieser Aufruf ihn starten musste (Messpunkt der Kette)."""
     pfad = socket_pfad()
     if _erreichbar(pfad):
         return True
+    if gestartet is not None:
+        gestartet.append(True)
     DEFAULT_LOG.parent.mkdir(parents=True, exist_ok=True)
     with open(DEFAULT_LOG, "a", encoding="utf-8") as logdatei:
         _dienst_prozess(logdatei)
@@ -2605,8 +2849,9 @@ def main() -> int:
             fremden_auftrag_merken(text, args.stimme, args.quelle, args.ansage, projekt,
                                    STILL_PROJEKT)
         return STUMM_PROJEKT_RC
+    neu_gestartet: list = []
     try:
-        gestartet = dienst_starten()
+        gestartet = dienst_starten(gestartet=neu_gestartet)
     except OSError as e:
         log.error("Dienst nicht startbar: %s", e)
         return 1
@@ -2616,6 +2861,12 @@ def main() -> int:
     anfrage = {"cmd": "sprich", "text": text, "stimme": args.stimme, "tempo": args.tempo,
                "lauter": args.lauter, "quelle": args.quelle, "ansage": args.ansage,
                "mit_atem": args.mit_atem}
+    # Kennung des Hook-Skripts für die Messpunkte der Kette; der Dienst prüft sie selbst
+    kette = os.environ.get(KETTE_VARIABLE, "").strip()
+    if kette:
+        anfrage["kette"] = kette
+        anfrage["kette_dienst_gestartet"] = bool(neu_gestartet)
+        anfrage["kette_senden_ms"] = _ms_epoch()
     if args.vorrang:
         anfrage["vorrang"] = True
     if args.fest.strip():

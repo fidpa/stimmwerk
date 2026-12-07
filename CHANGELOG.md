@@ -6,6 +6,40 @@ dokumentiert.
 Das Format orientiert sich an [Keep a Changelog](https://keepachangelog.com/de/1.1.0/),
 und dieses Projekt folgt [Semantic Versioning](https://semver.org/lang/de/).
 
+## [0.43.0] - 2026-12-07: Wartezeit bis zum ersten Ton messbar
+
+### Hinzugefügt
+
+- **Messpunkte der ganzen Kette.** Vom Ereignis in Claude Code bis zum ersten hörbaren Ton zerlegt
+  jeder Auftrag seine Wartezeit in Glieder, in Millisekunden. Das Hook-Skript gibt eine Kennung
+  mit (Umgebung `SPRECHEN_KETTE`, an den Dienst als Feld `kette`) und schreibt Zeilen `Kette:`
+  in `wiedergabe.log`: stdin gelesen, Warten auf das Transkript samt Ausgang, Übergabe,
+  Gerätewahl, Warten auf `wiedergabe.lock`, Aufruf von `sprechen.sh`. Text und Werte aus
+  `tool_input` kommen nicht hinein.
+- **Zeilen `Eingang:` und genau eine Endzeile je Auftrag im Protokoll des Dienstes.** Die Endzeile
+  nennt den Grund (fertig, abgebrochen, angehalten, still, gestoppt, verfallen, fehler) und die
+  Zeitpunkte ab dem Eingang: Warteschlange, Mikrofon-Abfrage, Sperre des Players, erstes Stück
+  gerechnet, Start des Players samt Grund und Pufferstand, Stille am Anfang des Tons und den
+  ersten Ton am DAC. Auch Aufträge ohne Kennung, etwa von anderen Geräten, bekommen beide Zeilen;
+  so lässt sich sehen, hinter wem ein Auftrag wartete.
+- **`werkzeuge/kette.py`** verbindet beide Protokolle und gibt je Glied und Ereignis Median und
+  p90 aus, dazu den Anteil der Glieder an den langsamsten 10 % und was nicht in die Zahlen eingeht
+  (ohne Partner, ohne Ende, negative Abstände). Nur Standardbibliothek; `--seit`, `--json`.
+
+### Geändert
+
+- **Die Zeile `Auftrag:` im Protokoll trägt die Messpunkte.** Die Antwort auf `--warten` und
+  `letzter_auftrag` im Status bleiben wie bisher, `erster_ton_s` ebenso. Die Messung im Player
+  fängt jeden eigenen Fehler, damit die Wiedergabe nie daran abbricht.
+
+### Gemessen
+
+- **Auf einem Mac mini M4 Pro mit USB-Lautsprechern**, je fünfmal Stop und Freigabe mit
+  Gerätewahl „hier“ und einmal mit einem zweiten Gerät: Eine Stop-Antwort mit einem Satz unter 100
+  Zeichen erreichte den ersten Ton im Median nach 2,4 s, davon 1,6 s für das erste Stück und 0,5 s
+  Stille am Anfang des Tons. Eine Freigabe aus dem Vorrat klang nach 0,44 s. Die Gerätewahl mit
+  einem zweiten Mac über ssh kostete 0,62 bis 0,66 s, nur „hier“ 0,03 s.
+
 ## [0.42.0] - 2026-12-07: Freigaben klingen sofort
 
 ### Hinzugefügt
@@ -1458,6 +1492,7 @@ es die Referenz bei jedem Satz neu kodiert.
 - **Test der Hörfassung** mit einem selbst erzeugten Test-PDF und erwarteter Ausgabe von
   `hoerfassung.py` und `pruefen.py`, als eigener Job in der CI
 
+[0.43.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.43.0
 [0.42.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.42.0
 [0.41.1]: https://github.com/fidpa/stimmwerk/releases/tag/v0.41.1
 [0.41.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.41.0

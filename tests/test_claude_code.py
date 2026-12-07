@@ -9,6 +9,7 @@ Usage:
     .venv/bin/python -m unittest tests.test_claude_code -v
 """
 
+import hashlib
 import importlib.util
 import io
 import json
@@ -898,6 +899,45 @@ class Hook(unittest.TestCase):
 
     def test_frage_bei_anderem_werkzeug_stumm(self):
         self.assertEqual(self._warten("frage", "Bash", {"command": "ls"}), "")
+
+    # --- Messpunkte der Kette: Zeile „Kette:“ in wiedergabe.log ----------------------------
+
+    def _ketten(self) -> list[dict]:
+        return [json.loads(z.split("claude_sprechen: Kette: ", 1)[1])
+                for z in self._log().splitlines() if "claude_sprechen: Kette: " in z]
+
+    def test_kette_der_freigabe_mit_kennung_im_aufruf(self):
+        kette_datei = self.tmp / "kette.txt"
+        (self.tmp / "sprechen.sh").write_text(
+            f'printf "%s" "$SPRECHEN_KETTE" > "{kette_datei}"\n'
+            f'printf "%s\\n" "$*" > "{self.protokoll}"\ncat >> "{self.protokoll}"\n',
+            encoding="utf-8")
+        werte = {"command": "ls merkwort-verzeichnis", "description": "Liste das Merkwort auf"}
+        self.assertIn("Merkwort", self._warten("freigabe", "Bash", werte))
+        [zeile] = self._ketten()
+        self.assertEqual((zeile["teil"], zeile["ereignis"], zeile["werkzeug"],
+                          zeile["werkzeug_id"], zeile["transkript"], zeile["sitzung_k"]),
+                         ("hook", "freigabe", "Bash", "toolu_1", "haupt",
+                          hashlib.sha256(b"abc").hexdigest()[:16]))
+        reihe = [zeile[f"{n}_ms"] for n in ("stdin", "transkript", "vor_popen", "uebergabe")]
+        self.assertEqual(reihe, sorted(reihe))
+        # Dieselbe Kennung samt Uhrzeit des Aufrufs in der Umgebung von sprechen.sh
+        kennung, ms = kette_datei.read_text(encoding="utf-8").split()
+        self.assertEqual(kennung, zeile["kette"])
+        self.assertGreaterEqual(int(ms), zeile["t0_ms"])
+        # Nichts aus tool_input im Protokoll
+        self.assertNotIn("merkwort", self._log().lower())
+
+    def test_kette_nur_bei_einer_uebergabe(self):
+        # Außerhalb des Gesprächsmodus spricht der Stop-Hook nicht: keine Zeile
+        rc, aufruf = self._lauf("stop", {"session_id": "abc", "last_assistant_message": "Text."})
+        self.assertEqual((rc, aufruf, self._log()), (0, "", ""))
+        rc, _ = self._lauf("stop", {"session_id": "abc",
+                                    "last_assistant_message": "<!-- sprechen: Hallo. -->"})
+        [zeile] = self._ketten()
+        self.assertEqual((zeile["ereignis"], zeile["teil"]), ("stop", "hook"))
+        self.assertNotIn("werkzeug", zeile)
+        self.assertNotIn("transkript", zeile)
 
     def test_frage_ohne_gespraechsmodus_stumm(self):
         self.assertEqual(self._warten("frage", "AskUserQuestion", FARBE,
@@ -3161,8 +3201,13 @@ class Geraetewahl(unittest.TestCase):
                        'esac\n',
             "bin/ioreg": '#!/bin/sh\necho "    | |   \\"HIDIdleTime\\" = $IOREG_NS"\n',
             "generator/sprechen.sh": '#!/bin/sh\nprintf "sprechen.sh %s\\n" "$*" >> "$PROTOKOLL"\n'
+                                     # Nur für die Tests der Kette: Kennung aus der Umgebung
+                                     'if [ -n "${KETTE_DATEI:-}" ]; then\n'
+                                     '  printf "%s\\n" "${SPRECHEN_KETTE:-}" >> "$KETTE_DATEI"\n'
+                                     'fi\n'
                                      'case "$*" in *--liefern*) cat > /dev/null; printf PCM;;\n'
-                                     '*) cat > /dev/null;; esac\n',
+                                     '*) cat > /dev/null;; esac\n'
+                                     'exit "${SPRECHEN_RC:-0}"\n',
         }
         for name, inhalt in dateien.items():
             datei = self.tmp / name
@@ -3221,6 +3266,69 @@ class Geraetewahl(unittest.TestCase):
         self.assertTrue(self._warten(lambda: self._ton("buero").exists()))
         self.assertEqual(self._ton("buero").read_bytes(), b"PCM")
         self.assertIn("sprechen.sh -v", self.protokoll.read_text(encoding="utf-8"))
+
+    # --- Messpunkte der Kette in abspielen ------------------------------------------------
+
+    def _ketten(self) -> list[dict]:
+        if not self.log.exists():
+            return []
+        return [json.loads(z.split("claude_sprechen: Kette: ", 1)[1])
+                for z in self.log.read_text(encoding="utf-8").splitlines()
+                if "claude_sprechen: Kette: " in z]
+
+    def _teil(self, teil: str) -> list[dict]:
+        return [z for z in self._ketten() if z["teil"] == teil]
+
+    def test_kette_hier_mit_kennung_beim_dienst(self):
+        kette_datei = self.tmp / "kette.txt"
+        self._stop(SPRECHEN_GERAETE="hier buero", IOREG_NS="2000000000", LEERLAUF_buero="300",
+                   KETTE_DATEI=str(kette_datei))
+        self.assertTrue(self._warten(lambda: self._teil("abspielen")))
+        [hook], [zeile] = self._teil("hook"), self._teil("abspielen")
+        self.assertEqual((zeile["kette"], zeile["weg"], zeile["geraet"]),
+                         (hook["kette"], "hier", "hier"))
+        reihe = [zeile[f"{n}_ms"] for n in ("beginn", "geraete", "aufruf", "angenommen")]
+        self.assertEqual(reihe, sorted(reihe))
+        self.assertEqual(kette_datei.read_text(encoding="utf-8").split()[0], hook["kette"])
+        self.assertGreaterEqual(zeile["mono_ms"], hook["mono_ms"] + hook["vor_popen_ms"])
+
+    def test_kette_beim_liefern(self):
+        kette_datei = self.tmp / "kette.txt"
+        self._stop(SPRECHEN_GERAETE="hier buero", IOREG_NS="100000000000", LEERLAUF_buero="3",
+                   KETTE_DATEI=str(kette_datei))
+        self.assertTrue(self._warten(lambda: self._teil("fertig")))
+        [hook], [zeile], [fertig] = (self._teil("hook"), self._teil("abspielen"),
+                                     self._teil("fertig"))
+        self.assertEqual((zeile["weg"], zeile["geraet"], fertig["ausgang"]),
+                         ("liefern", "buero", "fertig"))
+        self.assertEqual({zeile["kette"], fertig["kette"]}, {hook["kette"]})
+        self.assertLessEqual(zeile["sperre_ms"], zeile["aufruf_ms"])
+        self.assertEqual(kette_datei.read_text(encoding="utf-8").split()[0], hook["kette"])
+
+    def test_kette_meldet_fehler_des_aufrufs(self):
+        self._stop(SPRECHEN_GERAETE="hier buero", IOREG_NS="2000000000", LEERLAUF_buero="300",
+                   SPRECHEN_RC="1")
+        self.assertTrue(self._warten(lambda: self._teil("abspielen")))
+        self.assertEqual([z["weg"] for z in self._teil("abspielen")], ["fehler"])
+
+    def test_kette_auch_wenn_abspielen_beim_warten_beendet_wird(self):
+        import fcntl
+        import signal
+        ordner = self.tmp / "run" / "stimmwerk"
+        ordner.mkdir(parents=True, exist_ok=True)
+        with open(ordner / "wiedergabe.lock", "w") as sperre:
+            fcntl.flock(sperre, fcntl.LOCK_EX)  # eine andere Sitzung spielt gerade
+            self._stop(SPRECHEN_GERAETE="hier buero", IOREG_NS="100000000000",
+                       LEERLAUF_buero="3")
+            self.assertTrue(self._warten(lambda: self.log.exists() and "Gerätewahl"
+                                         in self.log.read_text(encoding="utf-8")))
+            [marke] = ordner.glob("laeuft-*")
+            time.sleep(0.2)  # wartet jetzt an der Sperre
+            os.kill(int(marke.name.rsplit("-", 1)[1]), signal.SIGTERM)
+            self.assertTrue(self._warten(lambda: self._teil("abspielen")))
+        [zeile] = self._teil("abspielen")
+        self.assertEqual((zeile["weg"], zeile["geraet"]), ("beendet", "buero"))
+        self.assertNotIn("sperre_ms", zeile)
 
     def test_hier_ohne_fernziel_spricht_der_dienst_selbst(self):
         self._stop(SPRECHEN_GERAETE="hier buero", IOREG_NS="2000000000", LEERLAUF_buero="300")

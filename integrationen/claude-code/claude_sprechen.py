@@ -237,6 +237,10 @@ if WINDOWS:
 else:
     import fcntl
 
+# Start dieses Prozesses für die Messpunkte der Kette (Stoppuhr), so früh wie möglich: Uhrzeit und
+# time.monotonic in ms
+_GESTARTET = (time.time_ns() // 1_000_000, time.monotonic_ns() // 1_000_000)
+
 REPO = Path(__file__).resolve().parents[2]
 SKRIPT = Path(__file__).resolve()
 # Socket des Sprechdienstes, wie DEFAULT_SOCKET in sprechdienst.py (für den Vorstart); unter
@@ -1165,6 +1169,42 @@ def protokollieren(meldung: str) -> None:
         log.error("wiedergabe.log nicht beschreibbar: %s", e)
 
 
+# Messpunkte der Kette vom Ereignis in Claude Code bis zum ersten Ton: Kennung je Hook-Aufruf,
+# die abspielen und sprechen.sh weitertragen; im Dienst gleichnamig
+KETTE_VARIABLE = "SPRECHEN_KETTE"
+KETTE_KENNUNG = re.compile(r"[0-9a-f]{8}")
+KETTE_EREIGNISSE = ("stop", "notification", "frage", "freigabe", "abbruch")
+
+
+class Stoppuhr:
+    """Zeitpunkte in ms ab dem Start dieses Prozesses (_GESTARTET) und eine Zeile „Kette:“ in
+    wiedergabe.log, nie auf stderr. Weder Text noch Werte aus tool_input kommen hinein."""
+
+    def __init__(self, kette: str = ""):
+        self.kette = kette if KETTE_KENNUNG.fullmatch(kette) else os.urandom(4).hex()
+        self.t0_ms, self.mono_ms = _GESTARTET
+        self.marken: dict = {}
+        self.geschrieben = False
+
+    def marke(self, name: str) -> None:
+        self.marken[name] = time.monotonic_ns() // 1_000_000 - self.mono_ms
+
+    def umgebung(self) -> dict:
+        """Umgebung für sprechen.sh: die eigene samt Kennung und Uhrzeit des Aufrufs."""
+        return {**os.environ, KETTE_VARIABLE: f"{self.kette} {time.time_ns() // 1_000_000}"}
+
+    def zeile(self, teil: str, **felder) -> None:
+        werte = {"kette": self.kette, "teil": teil, "t0_ms": self.t0_ms, "mono_ms": self.mono_ms}
+        werte.update((f"{name}_ms", wert) for name, wert in self.marken.items())
+        werte.update((name, wert) for name, wert in felder.items() if wert not in (None, ""))
+        protokollieren("Kette: " + json.dumps(werte, ensure_ascii=False))
+
+
+# Die Stoppuhr dieses Prozesses: gesetzt in main für die Hooks der Kette und in abspielen mit der
+# Kennung des Hooks; sonst None, dann misst niemand (nochmal, Verlauf, Befehle)
+_UHR: Stoppuhr | None = None
+
+
 def projekt(eingabe: dict) -> str:
     """Ordnername des Projekts: der letzte Teil von CLAUDE_PROJECT_DIR, das Claude Code den
     Hooks setzt; das cwd der Eingabe kann nach einem cd ein Unterordner sein."""
@@ -1287,9 +1327,12 @@ def aufrufen(args: list[str], text: str | None = None) -> int:
     if not skript.is_file():
         log.error("sprechen.sh fehlt: %s", skript)
         return 1
+    # Mit Stoppuhr die eigene Umgebung samt Kennung der Kette, sonst geerbt wie bisher
+    umgebung = _UHR.umgebung() if _UHR is not None else None
     try:
         lauf = subprocess.run(kern_befehl(args), input=text or "", text=True, encoding="utf-8",
-                              capture_output=True, timeout=TIMEOUT, **_ohne_fenster())
+                              capture_output=True, timeout=TIMEOUT, env=umgebung,
+                              **_ohne_fenster())
     except (OSError, subprocess.TimeoutExpired) as e:
         log.error("sprechen.sh scheiterte: %s", e)
         return 1
@@ -1548,20 +1591,25 @@ def wiedergabe_starten(args: list[str], text: str, quelle: str, kennung: str = "
     vorrang und fest hängt abspielen nur an, wo es das sprechen.sh dieses Geräts aufruft."""
     ordner = zustand_ordner()
     ordner.mkdir(parents=True, exist_ok=True)
+    if _UHR is not None:
+        _UHR.marke("vor_popen")
     with open(ordner / "wiedergabe.log", "a", encoding="utf-8") as protokoll:
         kind = subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "abspielen"],
                                 stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
                                 stderr=protokoll, **_hintergrund())
     kind.stdin.write(json.dumps({"args": args, "text": text, "quelle": quelle,
-                                 "kennung": kennung, "vorrang": vorrang,
-                                 "fest": fest}).encode())
+                                 "kennung": kennung, "vorrang": vorrang, "fest": fest,
+                                 "kette": _UHR.kette if _UHR is not None else ""}).encode())
     kind.stdin.close()
+    if _UHR is not None:
+        _UHR.marke("uebergabe")
 
 
 def abspielen(auftrag: dict) -> int:
     """Im Hintergrundprozess: Gerät wählen, der Reihe nach warten, dann den gelieferten Ton in
     den Player leiten. Die Marke mit der eigenen PID lässt den Prompt-Hook diesen Prozess samt
     ssh und Player beenden; sie fallen in dieselbe Prozessgruppe."""
+    global _UHR
     ziel = os.environ.get("SPRECHEN_ENTFERNT", "")
     ordner = zustand_ordner()
     ordner.mkdir(parents=True, exist_ok=True)
@@ -1572,6 +1620,28 @@ def abspielen(auftrag: dict) -> int:
         marke.touch()
     beginn = time.monotonic()
     log.info("Auftrag: %d Zeichen", len(auftrag.get("text", "")))
+    # Messpunkte nur mit der Kennung eines Hooks; nochmal und Verlauf messen nicht
+    kette = auftrag.get("kette")
+    uhr = _UHR = (Stoppuhr(kette) if isinstance(kette, str) and KETTE_KENNUNG.fullmatch(kette)
+                  else None)
+    if uhr is not None:
+        uhr.marke("beginn")  # nach Start von Python, Import und stdin dieses Prozesses
+    stand: dict = {}
+
+    def melden(weg: str) -> None:
+        """Die Zeile dieses Prozesses, einmal: gleich nach dem Übergeben oder beim Ausgang."""
+        if uhr is not None and not uhr.geschrieben:
+            uhr.geschrieben = True
+            uhr.zeile("abspielen", weg=weg, geraet=stand.get("geraet"))
+
+    if uhr is not None and not WINDOWS:
+        def beendet(signum, frame):
+            # wiedergabe_stoppen beendet diesen Prozess auch beim Warten auf die Gerätewahl oder
+            # auf wiedergabe.lock; dann stünde sonst keine Zeile da. Endet danach so sofort wie
+            # ohne Handler, ohne weitere finally-Blöcke
+            melden("beendet")
+            os._exit(128 + signal.SIGTERM)
+        signal.signal(signal.SIGTERM, beendet)
     # Fester Teil für den Vorrat, nur an das sprechen.sh dieses Geräts (vertonen)
     fest = str(auftrag.get("fest") or "")
     fest = ["--fest", fest] if fest and not WINDOWS else []
@@ -1579,31 +1649,45 @@ def abspielen(auftrag: dict) -> int:
         geraet = None
         if geraete():
             geraet = geraet_waehlen(geraete())
+            stand["geraet"] = geraet or "keins"
+            if uhr is not None:
+                uhr.marke("geraete")
             if geraet is None:
                 log.info("kein Gerät in Benutzung, die Antwort bleibt stumm")
                 verlauf_still(str(auftrag.get("kennung") or ""), STILL_KEIN_GERAET)
+                melden("kein_geraet")
                 return 0
         if geraet in (None, HIER) and stumm_seit() is not None:
             # Spielt ein anderes Gerät, prüft dessen Halter (SPERRE_PY) seine eigene Datei
             log.info("stumm geschaltet, die Antwort bleibt still")
             verlauf_still(str(auftrag.get("kennung") or ""), STILL_STUMM)
+            melden("still")
             return 0
         if geraet == HIER and not ziel and not WINDOWS:
             # Rechnet und spielt dieses Gerät, spielt der Dienst selbst wie ohne Gerätewahl.
             # Unter Windows spielt der Dienst nie selbst; dort liefert er an den Player unten
             vorrang = ["--vorrang"] if auftrag.get("vorrang") is True else []
+            if uhr is not None:
+                uhr.marke("aufruf")
             rc = aufrufen([*auftrag["args"], *vorrang, *fest, "-"], auftrag["text"])
+            if uhr is not None:
+                uhr.marke("angenommen")
             if rc == 0:
                 log.info("an den Dienst hier übergeben")
+                melden("hier")
             elif rc == STUMM_PROJEKT_RC:
+                melden("still")
                 _projekt_still_vermerken(str(auftrag.get("kennung") or ""))
                 return 0
+            else:
+                melden("fehler")
             return rc
         player = player_befehl() if geraet in (None, HIER) else ["ssh", *SSH_OPTIONEN, geraet,
                                                                  FERN_PLAYER]
         if not player:
             log.error("kein Player (paplay, pw-play, aplay, ffmpeg, ffplay, sounddevice, "
                       "SPRECHEN_PLAYER)")
+            melden("fehler")
             return 1
         name = player[0]
         if geraet in (None, HIER) and not WINDOWS:
@@ -1615,13 +1699,23 @@ def abspielen(auftrag: dict) -> int:
             # Zwei Sitzungen auf diesem Gerät: Der Mac liefert schneller, als der Player
             # spielt, und beide Antworten klängen sonst übereinander
             _sperren(sperre)
+            if uhr is not None:
+                uhr.marke("sperre")
             if WINDOWS:
                 _spielt_pfad().write_text(_ich(), encoding="utf-8")
             log.info("Wiedergabe auf %s, gerechnet auf %s", geraet or HIER, ziel or HIER)
-            # Ohne SPRECHEN_ENTFERNT ruft rechen_befehl das sprechen.sh dieses Geräts auf
+            # Ohne SPRECHEN_ENTFERNT ruft rechen_befehl das sprechen.sh dieses Geräts auf; nur
+            # dorthin die Kennung der Kette, ein Dienst auf einem anderen Gerät protokolliert dort
+            if uhr is not None:
+                uhr.marke("aufruf")
             ssh = _popen(rechen_befehl([*auftrag["args"], *([] if ziel else fest),
                                         "--liefern", "-"]),
-                         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                         env=uhr.umgebung() if uhr is not None and not ziel else None)
+            if uhr is not None:
+                uhr.marke("angenommen")
+            melden("liefern")
+            ausgang = "fehler"
             faeden = []
             if WINDOWS and player[0] == "ssh":
                 # Das ssh zum Gerät braucht unter Windows selbst eine Named Pipe (_popen); das
@@ -1645,6 +1739,7 @@ def abspielen(auftrag: dict) -> int:
                 if not _warten(spieler, frist, gnade=2):
                     log.error("Wiedergabe auf %s nach %d s abgebrochen (Obergrenze)",
                               geraet or HIER, frist)
+                    ausgang = "obergrenze"
                     _warten(ssh, 0)
                     return 0
                 if not _warten(ssh, NACHLAUF):
@@ -1655,8 +1750,10 @@ def abspielen(auftrag: dict) -> int:
                 # stummes Projekt zuerst: Dann kam kein Ton, und ein Player, der an leerer Eingabe
                 # scheitert, ist kein Fehler
                 if ssh.returncode == STUMM_PROJEKT_RC:
+                    ausgang = "still"
                     _projekt_still_vermerken(str(auftrag.get("kennung") or ""))
                 elif spieler.returncode == STUMM_RC:
+                    ausgang = "stumm"
                     log.info("%s ist stumm geschaltet, die Antwort bleibt still", geraet or HIER)
                     verlauf_still(str(auftrag.get("kennung") or ""), STILL_STUMM)
                 elif spieler.returncode == 0 and ssh.returncode != 0:
@@ -1664,12 +1761,18 @@ def abspielen(auftrag: dict) -> int:
                 elif spieler.returncode != 0:
                     log.error("Player %s endete mit %s", name, spieler.returncode)
                 else:
+                    ausgang = "fertig"
                     log.info("Wiedergabe auf %s fertig nach %.1f s", geraet or HIER,
                              time.monotonic() - beginn)
             finally:
                 for faden in faeden:
                     faden.join(timeout=2)
+                if uhr is not None:
+                    uhr.marke("fertig")
+                    uhr.zeile("fertig", ausgang=ausgang, geraet=stand.get("geraet"))
     finally:
+        # Ein Ausgang ohne eigene Zeile, etwa eine Ausnahme vor dem Übergeben
+        melden("fehler")
         marke.unlink(missing_ok=True)
         if WINDOWS:
             try:
@@ -2998,8 +3101,12 @@ def vertonen(text: str, stimme: str, quelle: str, name: str = "", kennung: str =
         log.info("stumm geschaltet, die Antwort bleibt still")
         verlauf_still(kennung, STILL_STUMM)
         return 0
+    if _UHR is not None:
+        _UHR.marke("vor_popen")
     rc = aufrufen([*sprechen, *(["--vorrang"] if vorrang else []),
                    *(["--fest", fest] if fest else []), "-"], text)
+    if _UHR is not None:
+        _UHR.marke("uebergabe")
     if rc == STUMM_PROJEKT_RC:
         _projekt_still_vermerken(kennung)
         return 0
@@ -3937,14 +4044,16 @@ def aufruf_eines_subagenten(transcript: str, eingabe: dict) -> bool:
     return False
 
 
-def transkript_abwarten(eingabe: dict) -> None:
+def transkript_abwarten(eingabe: dict) -> str:
     """Für frage und freigabe: Claude Code schreibt das Transkript verzögert, der Text mit der
     Marke vor dem Aufruf fehlt dort womöglich noch (gemessen am 02.12.2026). Wartet höchstens
     TRANSKRIPT_WARTEN Sekunden; die Hooks laufen asynchron, das Fenster wartet nicht mit. Eine
-    Freigabe aus einem Subagenten wartet nur, bis ihr Aufruf in dessen Transkript steht."""
+    Freigabe aus einem Subagenten wartet nur, bis ihr Aufruf in dessen Transkript steht.
+    Gibt den Ausgang für die Messpunkte der Kette zurück: haupt, subagent, zeitablauf,
+    kein_transkript oder fehler."""
     transcript = str(eingabe.get("transcript_path") or "")
     if not transcript:
-        return
+        return "kein_transkript"
     # Rückfrage und Plan gibt es nur im Hauptfaden
     subagenten = eingabe.get("tool_name") not in FRAGE_WERKZEUGE
     beginn = time.monotonic()
@@ -3952,20 +4061,20 @@ def transkript_abwarten(eingabe: dict) -> None:
     while True:
         try:
             if werkzeug_im_zug(transcript, eingabe):
-                return
+                return "haupt"
         except (OSError, ValueError):
-            return  # offene_marke meldet den Fehler
+            return "fehler"  # offene_marke meldet den Fehler
         if subagenten and aufruf_eines_subagenten(transcript, eingabe):
             # Feld agent_id nur mitgeschrieben: Ob es den Subagenten verlässlich ausweist, ist
             # nicht gemessen
             log.info("Aufruf nach %.1f s im Transkript eines Subagenten, Ansage ohne Warten "
                      "(agent_id %s)", time.monotonic() - beginn,
                      "da" if eingabe.get("agent_id") else "fehlt")
-            return
+            return "subagent"
         if time.monotonic() >= frist:
             log.info("Aufruf nach %.0f s nicht im Transkript, Ansage ohne Warten (agent_id %s)",
                      TRANSKRIPT_WARTEN, "da" if eingabe.get("agent_id") else "fehlt")
-            return
+            return "zeitablauf"
         time.sleep(0.1)
 
 
@@ -5447,6 +5556,9 @@ def main() -> int:
         return taste_stopp()
     if args.ereignis == "taste-stumm":
         return taste_stumm()
+    global _UHR
+    if args.ereignis in KETTE_EREIGNISSE:
+        _UHR = Stoppuhr()
 
     try:
         eingabe = json.load(sys.stdin)
@@ -5454,6 +5566,8 @@ def main() -> int:
         eingabe = {}
     if not isinstance(eingabe, dict):
         eingabe = {}
+    if _UHR is not None:
+        _UHR.marke("stdin")
 
     # Ein Dienst ohne Nutzer, der die Einstellungen des Nutzers lädt: kein Modus, kein Ton, und
     # ein „Psst“ in seiner Eingabe geht an Claude. stdin ist gelesen, damit Claude Code beim
@@ -5580,6 +5694,8 @@ def main() -> int:
     vorrang = False
     # Ganze Antwort für den Verlauf (nochmal --ganz), nur aus dem Stop-Zweig
     fuer_verlauf = ""
+    # Ausgang von transkript_abwarten, für die Zeile der Kette
+    transkript = ""
     if args.ereignis == "notification":
         text = hinweis(eingabe)
         # Erst die Antwort, dann der Satz, warum Claude wartet; hinweis prüft den Modus
@@ -5598,7 +5714,9 @@ def main() -> int:
         vorrang = bool(text)
         if text:
             angesagt_merken(sitzung)
-            transkript_abwarten(eingabe)
+            transkript = transkript_abwarten(eingabe)
+            if _UHR is not None:
+                _UHR.marke("transkript")
             marke = offene_marke(eingabe)
             if marke:
                 text = f"{marke} {text}"
@@ -5665,7 +5783,22 @@ def main() -> int:
             marke = ERSATZ if fuer_verlauf else ""
     if text:
         sprechen_lassen(eingabe, text, marke, vorrang, antwort=fuer_verlauf)
+        if _UHR is not None and "uebergabe" in _UHR.marken:
+            kette_melden(_UHR, args.ereignis, sitzung, eingabe, transkript)
     return 0
+
+
+def kette_melden(uhr: Stoppuhr, ereignis: str, sitzung: str, eingabe: dict,
+                 transkript: str) -> None:
+    """Zeile der Kette für diesen Hook. Werkzeug und tool_use_id nur bei Rückfrage und Freigabe:
+    Name und Kennung des Aufrufs, nichts aus tool_input."""
+    werkzeug = werkzeug_id = None
+    if ereignis in ("frage", "freigabe"):
+        name, kennung = eingabe.get("tool_name"), eingabe.get("tool_use_id")
+        werkzeug = name[:100] if isinstance(name, str) else None
+        werkzeug_id = kennung[:100] if isinstance(kennung, str) else None
+    uhr.zeile("hook", ereignis=ereignis, sitzung_k=_kennung(sitzung), werkzeug=werkzeug,
+              werkzeug_id=werkzeug_id, transkript=transkript)
 
 
 if __name__ == "__main__":
