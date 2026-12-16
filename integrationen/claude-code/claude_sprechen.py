@@ -145,9 +145,11 @@ steht in README.md daneben; hier nur das Nötigste zum Lesen des Codes:
   daempfung (Regler der App) die Stärke daneben. Die App startet daempfen wache
   (werkzeuge/daempfen.py), die player.lock beobachtet, ohne die Sperre zu nehmen. Solange hier
   etwas klingt, nimmt die App mit einem Process-Tap von Core Audio allen anderen Programmen den
-  Ton ab. Solange SoundSource läuft, ruht das Dämpfen (SOUNDSOURCE_DAEMPFT in daempfen.py); was
-  eine frühere Fassung dort gedämpft und in daempfen.soundsource gesichert hat, stellt die Wache
-  oder daempfen aus zurück. Ohne App, unter Linux und unter Windows dämpft nichts.
+  Ton ab. Solange SoundSource läuft, dämpft die Wache über zwei Kurzbefehle für SoundSource,
+  aber nur mit ausgeschalteten Live-Aktivitäten für Kurzbefehle (soundsource_daempft() in
+  daempfen.py), sonst ruht das Dämpfen; was dort gedämpft und in daempfen.soundsource gesichert
+  ist, stellt die Wache oder daempfen aus zurück. Ohne App, unter Linux und unter Windows dämpft
+  nichts.
 - marke an (Menü der App) legt die Datei MARKE_ZEIGEN neben player.lock an, auf dem Gerät, auf
   dem Claude Code läuft. Der Hook MessageDisplay (anzeige, eintragen --anzeige) formt dann die
   letzte Marke zur Zeile „> 🔊 …“, aber nur, wenn eine Nachricht auf einmal kommt (index 0 und
@@ -346,12 +348,17 @@ ABBRUCH_KONTO = ("authentication_failed", "oauth_org_not_allowed", "account_on_h
 ABBRUCH_KONTO_SATZ = ("Claude ist stehen geblieben, es gibt ein Problem mit Anmeldung oder Konto. "
                       "Einzelheiten stehen im Fenster.")
 ABBRUCH_SONST = "Claude ist mit einem Fehler stehen geblieben. Einzelheiten stehen im Fenster."
-# Abo-Limit, wie es in last_assistant_message und im Transkript steht (gelesen in Transkripten
-# vom November 2026): „You've hit your 5-hour limit · resets 11:40pm (Europe/Berlin)“. Mit Datum
-# („resets Nov 27 at 3am“) passt es nicht, dann gilt der Satz aus ABBRUCH_SAETZE
-LIMIT_TEXT = re.compile(r"hit your (5-hour|weekly) limit\s*\W\s*resets (\d{1,2})(?::(\d{2}))?"
-                        r"\s*([ap]m)\b", re.IGNORECASE)
+# Abo-Limit, wie es in last_assistant_message und im Transkript steht (125 echte Limits am
+# StopFailure-Hook, 02. bis 15.12.2026): „You've hit your 5-hour limit · resets 11:40pm
+# (Europe/Berlin)“, das Wochenlimit mit Datum: „You've hit your weekly limit · resets Dec 18 at
+# 2pm (Europe/Berlin)“. Passt es nicht, gilt der Satz aus ABBRUCH_SAETZE
+LIMIT_TEXT = re.compile(r"hit your (5-hour|weekly) limit\s*\W\s*resets "
+                        r"(?:([a-z]{3})[a-z]*\.? (\d{1,2}),? at )?"
+                        r"(\d{1,2})(?::(\d{2}))?\s*([ap]m)\b", re.IGNORECASE)
 LIMIT_NAME = {"5-hour": "Das Fünf-Stunden-Limit", "weekly": "Das Wochenlimit"}
+MONATE = {"jan": "Januar", "feb": "Februar", "mar": "März", "apr": "April", "may": "Mai",
+          "jun": "Juni", "jul": "Juli", "aug": "August", "sep": "September", "oct": "Oktober",
+          "nov": "November", "dec": "Dezember"}
 ZAHLWOERTER = ("null", "eins", "zwei", "drei", "vier", "fünf", "sechs", "sieben", "acht", "neun",
                "zehn", "elf", "zwölf", "dreizehn", "vierzehn", "fünfzehn", "sechzehn", "siebzehn",
                "achtzehn", "neunzehn")
@@ -2963,14 +2970,33 @@ def daempfen_befehl(argumente: list[str]) -> int:
     return 0
 
 
+def _soundsource_ruht(modul) -> str:
+    """Warum das Dämpfen über SoundSource ruht, als Satz; leer, wenn es dämpfen darf. Ein
+    daempfen.py ohne live_aktivitaeten() kennt nur SOUNDSOURCE_DAEMPFT."""
+    speicher = ("jeder Aufruf eines Kurzbefehls Speicher in einem Systemprozess belegt, den macOS "
+                "nicht freigibt")
+    weg = "Der Weg über die Kurzbefehle von SoundSource ruht"
+    if not getattr(modul, "SOUNDSOURCE_DAEMPFT", True):
+        return f"{weg} in dieser Fassung, weil {speicher}"
+    live = getattr(modul, "live_aktivitaeten", None)
+    zustand = live() if live is not None else False
+    if zustand is None:
+        return (f"{weg}, weil es auf diesem Mac keinen Schalter für Live-Aktivitäten von "
+                "Kurzbefehlen gibt. Unter macOS 27 kann jeder Aufruf eines Kurzbefehls Speicher "
+                "in einem Systemprozess belegen, den macOS nicht freigibt; abschalten lässt "
+                "sich das erst ab macOS 27.3")
+    if zustand:
+        return (f"{weg}, solange Live-Aktivitäten für Kurzbefehle an sind, weil dann {speicher}. "
+                f"Abhilfe: {modul.LIVE_HINWEIS}")
+    return ""
+
+
 def _kurzbefehle_einrichten(modul, als_json: bool) -> int:
     """daempfen kurzbefehle: einrichten() aus daempfen.py, nur mit laufendem SoundSource. Die
     signierten Dateien liegen nur bis zum Import unter dem Cache des Dienstes."""
-    if not getattr(modul, "SOUNDSOURCE_DAEMPFT", True):
-        ok, meldung = False, ("Das Dämpfen über SoundSource ruht in dieser Fassung: Unter macOS "
-                              "27.2 belegt jeder Aufruf eines Kurzbefehls Speicher in einem "
-                              "Systemprozess, den macOS nicht freigibt. Die Kurzbefehle werden "
-                              "deshalb nicht gebraucht")
+    ruht = _soundsource_ruht(modul)
+    if ruht:
+        ok, meldung = False, f"{ruht}. Bis dahin richtet Stimmwerk die Kurzbefehle nicht ein"
     elif not modul.soundsource_laeuft():
         ok, meldung = False, ("SoundSource läuft nicht. Die Kurzbefehle bedienen SoundSource; "
                               "ohne SoundSource dämpft die App ohne sie")
@@ -3867,19 +3893,34 @@ def _zahlwort(zahl: int) -> str:
     return ("ein" if einer == 1 else ZAHLWOERTER[einer]) + "und" + ZEHNER[zehner]
 
 
+def _ordnungszahl(zahl: int) -> str:
+    """1 bis 31 als Ordnungszahl nach „am“, für den Tag im Monat („am achtzehnten“)."""
+    if zahl >= 20:
+        return _zahlwort(zahl) + "sten"
+    return {1: "ersten", 3: "dritten", 7: "siebten", 8: "achten"}.get(zahl,
+                                                                       ZAHLWOERTER[zahl] + "ten")
+
+
 def _limit_satz(text: str) -> str:
-    """Bei einem Abo-Limit mit Uhrzeit: welches Limit und wann es weitergeht; sonst leer."""
+    """Bei einem Abo-Limit mit Uhrzeit: welches Limit und wann es weitergeht, beim Wochenlimit
+    samt Tag; sonst leer."""
     treffer = LIMIT_TEXT.search(text)
     if not treffer:
         return ""
-    art, stunde, minute, tageszeit = treffer.groups()
+    art, monat, tag, stunde, minute, tageszeit = treffer.groups()
     stunde, minute = int(stunde), int(minute or 0)
     if not (1 <= stunde <= 12 and minute < 60):
         return ""
+    datum = ""
+    if monat:
+        name = MONATE.get(monat.lower())
+        if not name or not 1 <= int(tag) <= 31:
+            return ""
+        datum = f"am {_ordnungszahl(int(tag))} {name} "
     stunde = stunde % 12 + (12 if tageszeit.lower() == "pm" else 0)
     uhr = "ein" if stunde == 1 else _zahlwort(stunde)
     zeit = f"{uhr} Uhr {_zahlwort(minute)}" if minute else f"{uhr} Uhr"
-    return f"{LIMIT_NAME[art.lower()]} ist erreicht. Es geht um {zeit} weiter."
+    return f"{LIMIT_NAME[art.lower()]} ist erreicht. Es geht {datum}um {zeit} weiter."
 
 
 def abbruch_fehler(eingabe: dict) -> str:
@@ -4380,16 +4421,14 @@ def _daempfen_pruefen() -> str:
         modul = daempfen_modul()
         laeuft, _ = modul.sperre_pruefen(player_sperre().with_name(modul.WACHE_SPERRE))
         soundsource = modul.soundsource_laeuft()
-        ruht = soundsource and not getattr(modul, "SOUNDSOURCE_DAEMPFT", True)
+        ruht = _soundsource_ruht(modul) if soundsource else ""
         kurzbefehle = soundsource and not ruht and modul.Kurzbefehle().da()
     # Breit: ein fehlendes oder kaputtes daempfen.py soll nur die Zeile ändern
     except Exception as e:
         return f"{staerke}, aber daempfen.py ist nicht ladbar ({e})"
     if ruht:
         return (f"{staerke}, aber SoundSource läuft: Es spielt auch die Stimme selbst aus, "
-                "deshalb dämpft Stimmwerk nicht, solange SoundSource läuft. Der Weg über die "
-                "Kurzbefehle von SoundSource ruht, weil unter macOS 27.2 jeder Aufruf eines "
-                "Kurzbefehls Speicher in einem Systemprozess belegt, den macOS nicht freigibt")
+                f"deshalb dämpft Stimmwerk nicht, solange SoundSource läuft. {ruht}")
     if soundsource and not kurzbefehle:
         return (f"{staerke}, aber SoundSource läuft, und die Kurzbefehle dafür fehlen: Ohne sie "
                 "dämpft Stimmwerk nicht, solange SoundSource läuft. daempfen kurzbefehle "

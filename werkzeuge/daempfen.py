@@ -12,9 +12,10 @@ auf einem von zwei Wegen:
   bedienen (SoundSourceWeg). Ein Tap geht dann nicht: SoundSource fängt den Ton anderer Programme
   ab und spielt ihn über seinen eigenen Dienst arkaudiod aus, die Stimme eingeschlossen. Ein Tap
   auf alles außer Stimmwerk dämpfte sie mit, einer ohne arkaudiod lief gar nicht, einer nur auf
-  Safari ließ Safari laut (gemessen 05.12.2026). Dieser Weg ruht, solange SOUNDSOURCE_DAEMPFT aus
-  ist (Grund dort): Dann dämpft mit SoundSource nichts, und die Wache stellt nur zurück, was eine
-  frühere Fassung in SoundSource gedämpft und gesichert hat.
+  Safari ließ Safari laut (gemessen 05.12.2026). Dieser Weg ruht, solange Live-Aktivitäten für
+  Kurzbefehle an sind (soundsource_daempft(), Grund bei SOUNDSOURCE_DAEMPFT): Dann dämpft mit
+  SoundSource nichts, und die Wache stellt nur zurück, was in SoundSource gedämpft und gesichert
+  ist.
 
 Wann: Ton von Stimmwerk klingt auf einem Gerät nur unter player.lock, beim Dienst, der selbst
 spielt, und bei SPERRE_PY im Hook-Skript (Ton anderer Rechner, Nochmal). Die Wache fragt alle
@@ -63,8 +64,9 @@ Usage:
         Für Tests und das Terminal; die App ruft das Hook-Skript, das die Pfade kennt.
 
 Zeilen auf stdout, je eine JSON-Zeile:
-    {"wache": "bereit", "version": 3}
-    {"kurzbefehle": true|false}       beim Start und bei jedem Wechsel: beide Kurzbefehle da
+    {"wache": "bereit", "version": 4}
+    {"kurzbefehle": true|false|null}  bei jedem Wechsel: beide Kurzbefehle da; null, sobald der
+                                      Weg über SoundSource ruht (ab VERSION 4), vorher keine Zeile
     {"daempfen": true, "ausnehmen": [PID, ...], "faktor": 0.25}   wieder, sobald sich etwas ändert
     {"daempfen": false}
     {"soundsource": true|false}       beim Start und bei jedem Wechsel; solange true, kein Tap
@@ -106,7 +108,7 @@ LEBT = 1.0  # Sekunden zwischen zwei Lebenszeichen; die App löst den Tap nach 3
 SPERRE_ALTER = 600  # wie im Hook-Skript: ein Halter mit PID, der länger hält, hängt
 STAERKE_VORGABE = 50  # Prozent, quadratisch etwa -12 dB; Regler der App
 SOUNDSOURCE_RUNDE = 2.0  # Sekunden zwischen zwei Blicken auf die Prozessliste
-VERSION = 3  # Stand der Zeilen; die App prüft ihn nicht, er steht für die Fehlersuche
+VERSION = 4  # Stand der Zeilen; die App prüft ihn nicht, er steht für die Fehlersuche
 # Bis so lange wartet eine neue Wache, bis die alte zurückgestellt hat: ein laufendes Dämpfen
 # (dreimal lesen mit Frist, setzen, prüfen) und danach das Zurückstellen
 WACHE_WARTEN = 40.0
@@ -133,15 +135,23 @@ LESEN_VERSUCHE = 3  # ein Lesen ohne Kopfzeile gilt als verloren und wird wieder
 SETZEN_FRIST = 2.0  # Sekunden; die Aktionen brauchen 0,5 s, die Rückmeldung fehlt meist
 NACHHOLEN = 5.0  # Sekunden zwischen zwei Versuchen, eine Quelle zurückzustellen
 AUFGEBEN = 1800  # Sekunden ohne Erfolg, danach nennt nur noch pruefen die Quelle
-# Ob die Wache über SoundSource dämpft. Aus, weil unter macOS 27.2 jeder `shortcuts run` eine
-# Live-Aktivität anlegt, die der Systemprozess WidgetRenderer_Activities nie freigibt: je Aufruf
-# 1 bis 2 MB, auch ohne SoundSource und über „Shortcuts Events“; nach einem Testtag 10,7 GB und
-# zwei volle Kerne im Leerlauf, der ganze Mac reagierte träge (gemessen 06.12.2026). Ohne Dämpfen
-# stellt die Wache nur noch eine liegende Sicherung zurück, und das selten. Wieder an erst, wenn
-# eine neue macOS-Fassung den Verlust behebt oder abschalten lässt (27.3 bringt einen Schalter
-# für Live-Aktivitäten je App) und eine Messung das zeigt
-SOUNDSOURCE_DAEMPFT = False
-NACHHOLEN_RUHEND = 60.0  # Sekunden zwischen zwei Versuchen, solange SOUNDSOURCE_DAEMPFT aus ist
+# Ob die Wache über SoundSource dämpfen darf; wirksam nur zusammen mit live_aktivitaeten_aus(),
+# zusammen soundsource_daempft(). Unter macOS 27 legt jeder `shortcuts run` eine Live-Aktivität
+# an, die der Systemprozess WidgetRenderer_Activities nie freigibt: je Aufruf 1 bis 2 MB, auch
+# ohne SoundSource und über „Shortcuts Events“; nach einem Testtag 10,7 GB und zwei volle Kerne
+# im Leerlauf, der ganze Mac reagierte träge (gemessen 06.12.2026 unter 27.2). Seit 27.3 lassen
+# sich Live-Aktivitäten je App abschalten (Systemeinstellungen > Menüleiste > Live-Aktivitäten).
+# Mit dem Schalter für Kurzbefehle aus blieb der Renderer über 20 Aufrufe gleich, mit ihm an
+# wuchs er um 1,8 MB je Aufruf (gemessen 16.12.2026). Ab Werk ist er an. Ruht der Weg, stellt die
+# Wache nur eine liegende Sicherung zurück, und das selten
+SOUNDSOURCE_DAEMPFT = True
+# Zustand des Schalters: AppAuthorizationRecords, Schlüssel LIVE_KURZBEFEHLE, 0 heißt aus. Vor
+# macOS 27.3 fehlt der Eintrag; dann ruht der Weg, weil dort niemand ohne Verlust gemessen hat
+LIVE_AKTIVITAETEN = Path.home() / "Library" / "Preferences" / "com.apple.liveactivitiesd.plist"
+LIVE_KURZBEFEHLE = "com.apple.shortcuts"
+LIVE_HINWEIS = ("in den Systemeinstellungen unter Menüleiste > Live-Aktivitäten den Schalter für "
+                "Kurzbefehle ausschalten")
+NACHHOLEN_RUHEND = 60.0  # Sekunden zwischen zwei Versuchen, solange der Weg ruht
 KURZBEFEHLE_RUNDE = 10.0  # Sekunden zwischen zwei Blicken auf die Kurzbefehle
 FEHLER_GRENZE = 3  # gescheiterte Aufrufe in Folge, bevor die App „gestört“ zeigt
 EINRICHTEN_FRIST = 30.0  # Sekunden je Aufruf beim Einrichten; die ersten nach dem Import hängen
@@ -265,6 +275,47 @@ def soundsource_laeuft(pfade=None) -> bool:
     Programmen von Rogue Amoeba und läuft weiter, wenn SoundSource beendet ist."""
     pfade = prozesspfade() if pfade is None else pfade
     return any(p.endswith(SOUNDSOURCE) for p in pfade.values())
+
+
+_live_stand: tuple = (None, None)
+
+
+def live_aktivitaeten(pfad: Path | None = None) -> bool | None:
+    """Schalter für Live-Aktivitäten von Kurzbefehlen (LIVE_AKTIVITAETEN): False heißt aus,
+    True an, None kein Schalter (Datei oder Eintrag fehlt, etwa vor macOS 27.3, oder nicht
+    lesbar). Die Wache fragt jede Runde; gelesen wird die Datei nur, wenn sich ihr Zeitstempel
+    ändert. Sie liest die Datei, nicht cfprefsd: Am 16.12.2026 stand ein Umlegen des Schalters
+    dort binnen zwei Minuten, vor dem nächsten Messlauf; schneller gemessen ist es nicht."""
+    pfad = pfad or LIVE_AKTIVITAETEN
+    global _live_stand
+    try:
+        stand = (str(pfad), pfad.stat().st_mtime_ns)
+    except OSError:
+        return None
+    if _live_stand[0] == stand:
+        return _live_stand[1]
+    try:
+        with open(pfad, "rb") as datei:
+            inhalt = plistlib.load(datei)
+    except (OSError, plistlib.InvalidFileException, ValueError):
+        return None
+    eintraege = inhalt.get("AppAuthorizationRecords") if isinstance(inhalt, dict) else None
+    wert = eintraege.get(LIVE_KURZBEFEHLE) if isinstance(eintraege, dict) else None
+    # 0 und False heißen aus; True ist zwar == 1, aber nie == 0
+    zustand = None if not isinstance(wert, (int, bool)) else wert != 0
+    _live_stand = (stand, zustand)
+    return zustand
+
+
+def live_aktivitaeten_aus(pfad: Path | None = None) -> bool:
+    """Ob Live-Aktivitäten für Kurzbefehle aus sind; ohne Schalter False."""
+    return live_aktivitaeten(pfad) is False
+
+
+def soundsource_daempft() -> bool:
+    """Ob die Wache über SoundSource dämpfen darf: SOUNDSOURCE_DAEMPFT und der Schalter für
+    Live-Aktivitäten von Kurzbefehlen aus."""
+    return SOUNDSOURCE_DAEMPFT and live_aktivitaeten_aus()
 
 
 _verantwortlich_fn = None
@@ -919,6 +970,7 @@ class SoundSourceWeg:
         self._zeilen: list = []
         self._faden: threading.Thread | None = None
         self.kurzbefehle: bool | None = None
+        self.kurzbefehle_gemeldet: bool | None = None
         self.kurzbefehle_zuletzt: float | None = None
         self.angewandt = None
         self.pause_bis: float | None = None
@@ -948,13 +1000,15 @@ class SoundSourceWeg:
     def kurzbefehle_pruefen(self) -> None:
         da = self.kb.da()
         self.kurzbefehle_zuletzt = self.uhr()
-        if da != self.kurzbefehle:
-            self.kurzbefehle = da
-            # Ohne Dämpfen über SoundSource keine Zeile: Die App zeigt dann „ruht, SoundSource
-            # läuft“ wie bei einem Kern, der die Kurzbefehle nicht kennt, und keinen Eintrag
-            # zum Einrichten
-            if SOUNDSOURCE_DAEMPFT:
-                self._melden({"kurzbefehle": da})
+        # Ohne Dämpfen über SoundSource steht kurzbefehle auf null: Die App zeigt dann „ruht,
+        # SoundSource läuft“ wie bei einem Kern, der die Kurzbefehle nicht kennt, und keinen
+        # Eintrag zum Einrichten. Gefragt wird auch, wenn sich nur der Schalter für
+        # Live-Aktivitäten ändert
+        self.kurzbefehle = da
+        gemeldet = da if soundsource_daempft() else None
+        if gemeldet != self.kurzbefehle_gemeldet:
+            self.kurzbefehle_gemeldet = gemeldet
+            self._melden({"kurzbefehle": gemeldet})
 
     def _zaehlen(self, ergebnis: str) -> None:
         if ergebnis == FEHLER:
@@ -988,7 +1042,7 @@ class SoundSourceWeg:
             self.kurzbefehle_pruefen()
         if not self.kurzbefehle:
             return
-        if zustand == "daempfen" and SOUNDSOURCE_DAEMPFT:
+        if zustand == "daempfen" and soundsource_daempft():
             self.aufgegeben = False
             self.nachholen_zuletzt = None
             if self.pause_bis is not None and jetzt < self.pause_bis:
@@ -1012,7 +1066,7 @@ class SoundSourceWeg:
         elif zustand == "zurueck":
             self.angewandt = None
             self.pause_bis = None
-            abstand = NACHHOLEN if SOUNDSOURCE_DAEMPFT else NACHHOLEN_RUHEND
+            abstand = NACHHOLEN if soundsource_daempft() else NACHHOLEN_RUHEND
             if self.aufgegeben or (self.nachholen_zuletzt is not None
                                    and jetzt - self.nachholen_zuletzt < abstand):
                 return
@@ -1192,7 +1246,7 @@ class Wache:
             self.weg.wollen("halten", (), 1.0, bool(self.soundsource))
         elif not self.gedaempft:
             self.weg.wollen("zurueck", (), 1.0, bool(self.soundsource))
-        elif klang and self.soundsource and SOUNDSOURCE_DAEMPFT:
+        elif klang and self.soundsource and soundsource_daempft():
             self.weg.wollen("daempfen", self.ausnehmen(inhalt), faktor(staerke_lesen(self.ordner)),
                             True)
         else:

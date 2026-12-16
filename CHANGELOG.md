@@ -6,6 +6,44 @@ dokumentiert.
 Das Format orientiert sich an [Keep a Changelog](https://keepachangelog.com/de/1.1.0/),
 und dieses Projekt folgt [Semantic Versioning](https://semver.org/lang/de/).
 
+## [0.44.0] - 2026-12-16: Dämpfen über SoundSource wieder an
+
+### Geändert
+
+- **Mit SoundSource dämpft die Mac-App wieder**, ab macOS 27.3 und nur, wenn in den
+  Systemeinstellungen unter Menüleiste > Live-Aktivitäten der Schalter für Kurzbefehle aus ist.
+  Seit v0.40.1 ruhte der Weg, weil unter macOS 27 jeder Aufruf eines Kurzbefehls Speicher im
+  Systemprozess `WidgetRenderer_Activities` belegt, den macOS nicht freigibt. Ab Werk ist der
+  Schalter an; dann ruht das Dämpfen weiter, ebenso vor macOS 27.3, wo es den Schalter nicht gibt.
+  Die Wache liest ihn laufend aus der Einstellungsdatei von macOS, ein Neustart ist nicht nötig.
+- **`pruefen` und `daempfen kurzbefehle` nennen den Grund**, wenn das Dämpfen ruht: den Schalter
+  samt Weg in den Systemeinstellungen oder dass es ihn auf diesem Mac nicht gibt. Die Wache meldet
+  der App `kurzbefehle: null`, solange der Weg ruht (Protokoll `version` 4), und das Menü zeigt
+  dann „ruht, SoundSource läuft“ mit einem Hilfetext, der den Schalter nennt.
+- **Hörfassung für Qwen** (`hoerfassung.py` 1.4.0): „KI“ allein und vor einem Ergänzungsstrich
+  wird „Ka-I“, weil Qwen „K-I“ allein englisch las; „Mail“ und „Web“ vorn im zusammengesetzten
+  Wort bekommen einen Bindestrich („Mail-Entwurf“, „Web-Suche“). Deutsche Wörter wie „Webinar“,
+  „Mailand“ oder „Weberei“ und Endungen wie in „E-Mails“, „Weben“ oder „Mailing“ bleiben.
+- **Tabelle „Hörfassung prüfen“ im README** um sieben Fälle aus den Sprechtexten zweier
+  Schulungsvideos ergänzt, etwa lange Ziffernfolgen, Namen in englischer Schreibung, kurze Wörter
+  am Satzende und E-Mail-Adressen. Die Sprechmarke schreibt außerdem „gemörtscht“ und „Mörtsch
+  Rikwest“ nach Gehör.
+
+### Behoben
+
+- **Das Wochenlimit nennt wieder, wann es weitergeht.** Claude Code schreibt es mit Datum
+  („resets Dec 18 at 2pm“), das Muster kannte nur die Uhrzeit, und der Hook sagte den allgemeinen
+  Satz. Jetzt heißt es etwa „Das Wochenlimit ist erreicht. Es geht am achtzehnten Dezember um
+  vierzehn Uhr weiter.“
+
+### Gemessen
+
+- **Live-Aktivitäten unter macOS 27.3** (Mac mini M4 Pro, je 20 Aufrufe von „Stimmwerk lesen“ im
+  Abstand von 3 s): Mit dem Schalter für Kurzbefehle an wuchs `WidgetRenderer_Activities` von 33,6
+  auf 67,3 MB, rund 1,8 MB je Aufruf wie unter 27.2; mit ihm aus blieb er bei 68,1 MB.
+- **Wortlaut des Abo-Limits am StopFailure-Hook**: 125 echte Limits vom 02. bis 15.12.2026, der
+  Text stimmt mit dem Transkript überein; 12 Wochenlimits trugen ein Datum.
+
 ## [0.43.0] - 2026-12-07: Wartezeit bis zum ersten Ton messbar
 
 ### Hinzugefügt
@@ -1492,6 +1530,7 @@ es die Referenz bei jedem Satz neu kodiert.
 - **Test der Hörfassung** mit einem selbst erzeugten Test-PDF und erwarteter Ausgabe von
   `hoerfassung.py` und `pruefen.py`, als eigener Job in der CI
 
+[0.44.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.44.0
 [0.43.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.43.0
 [0.42.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.42.0
 [0.41.1]: https://github.com/fidpa/stimmwerk/releases/tag/v0.41.1

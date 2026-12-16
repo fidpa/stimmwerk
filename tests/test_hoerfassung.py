@@ -67,5 +67,48 @@ class Hoerfassung(unittest.TestCase):
         self._vergleiche(_werkzeug("pruefen.py", str(self.hoerfassung_pfad)), "pruefen.txt")
 
 
+class QwenSchreibweisen(unittest.TestCase):
+    """Ersatzschreibungen nur für Qwen, nach Hörproben vom 13.12.2026."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        sys.path.insert(0, str(REPO / "werkzeuge"))
+        import hoerfassung
+        cls.hoerfassung = hoerfassung
+        cls._engine = hoerfassung._ENGINE
+        hoerfassung._ENGINE = "qwen"
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        cls.hoerfassung._ENGINE = cls._engine
+
+    def _sprich(self, text: str) -> str:
+        return self.hoerfassung.speakable(text)
+
+    def test_ki_allein(self) -> None:
+        self.assertIn("nutzt Ka-I wahrscheinlich",
+                      self._sprich("Er nutzt KI wahrscheinlich trotzdem."))
+        self.assertIn("Hochrisiko-Ka-I?", self._sprich("Ist das Hochrisiko-KI?"))
+        self.assertIn("Ka-I- und", self._sprich("Die KI- und Datenstrategie steht."))
+
+    def test_ki_vor_bindestrich_bleibt(self) -> None:
+        self.assertIn("K-I-Verordnung", self._sprich("Die KI-Verordnung gilt."))
+        self.assertIn("E-U-K-I-Verordnung", self._sprich("Die EU-KI-Verordnung gilt."))
+
+    def test_mail_und_web_im_kompositum(self) -> None:
+        self.assertIn("Mail-Entwurf", self._sprich("Der Mailentwurf ist fertig."))
+        self.assertIn("Web-Suche", self._sprich("Die Websuche ist aus."))
+        self.assertIn("E-Mail-Adresse", self._sprich("Die E-Mailadresse fehlt."))
+        self.assertIn("Mail-Server", self._sprich("Der Mailserver antwortet."))
+        self.assertIn("Web-Seite", self._sprich("Die Webseite lädt."))
+
+    def test_deutsche_woerter_bleiben(self) -> None:
+        for wort in ("Webinar", "Weber", "Webstuhl", "Mailand", "Rundmail", "E-Mail", "Mail",
+                     "E-Mails", "Mails", "Mailing", "Mailinglisten", "Mailen", "Weben", "Webs",
+                     "Weberei", "Webereien"):
+            with self.subTest(wort=wort):
+                self.assertIn(wort, self._sprich(f"Das Wort {wort} bleibt."))
+
+
 if __name__ == "__main__":
     unittest.main()

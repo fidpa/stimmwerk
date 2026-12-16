@@ -65,10 +65,13 @@ die beide Modelle an derselben Stelle machen, liegen im Audio.
 Alle Ersatzschreibungen sind mit `espeak-ng -v de -q -x "Wort"` geprueft, die
 wichtigsten zusaetzlich per Synthese und Ruecktranskription (Whisper).
 
-Version: 1.3.0
-Date: 2026-10-25
+Version: 1.4.0
+Date: 2026-12-16
 
 Changelog:
+    v1.4.0 (2026-12-16): nur --engine qwen: „KI“ allein und vor einem Ergänzungsstrich als
+                         „Ka-I“, „Mail“ und „Web“ vorn im Kompositum mit Bindestrich
+                         („Mail-Entwurf“, „Web-Suche“), Endungen wie in „E-Mails“ ausgenommen
     v1.3.0 (2026-10-25): Gendersprache als generisches Maskulinum, allgemeine Regel fuer
                          alle Genderzeichen und Binnen-I statt Doppelnennung fuer neun
                          feste Woerter
@@ -292,6 +295,13 @@ _QWEN_EXPAND = [
     (r"\bDesignG\b", "Designgesetz"),
     (r"\bG[Rr]C[Hh]\b", "Grundrechtecharta"),
 ]
+# Englischer Wortteil vorn im Kompositum: Qwen las "Mailentwurf" mit deutschem "Mai" und
+# "Websuche" merkwürdig, mit Bindestrich englisch (Hörprobe 13.12.2026). Ausgenommen sind
+# deutsche Wörter, die nur so beginnen, Endungen wie in "E-Mails", "Weben" und "Mailing", und
+# ein Rest unter drei Buchstaben.
+_MAIL_WEB_RE = re.compile(
+    r"\b(Mail|Web)(?!inar|ing|er(?:s|n|in|innen|ei|eien)?\b|e?n?s?\b|stuhl|ländisch|and|änd)"
+    r"([a-zäöüß])(?=[a-zäöüß]{2})")
 _ENGINE = "piper"  # setzt main() aus --engine
 
 # Gendersprache: vorgelesen wird das generische Maskulinum ("Kund*innen" -> "Kunden").
@@ -595,6 +605,12 @@ def speakable(text: str) -> str:
         # espeak liest unbetontes "ge" im Kompositum als langes "geh" und zerreisst
         # "geheim" ("Geschäfts-geh-eimnis"); ein Bindestrich vor dem Wortteil hilft
         t = re.sub(r"(?<=[a-zäöüß])(gesetz(?!t)|geheim|gericht(?!et)|gebiet)", r"-\1", t)  # nicht "eingesetzt"
+    else:
+        # "K-I" allein las Qwen englisch ("Kej-I"), in "K-I-Verordnung" richtig
+        # (Hörprobe 13.12.2026); vor einem Bindestrich mit Wortteil bleibt es deshalb, vor einem
+        # Ergänzungsstrich ("KI- und Datenstrategie") nicht
+        t = re.sub(r"(?<!\w)K-I(?!\w|-\w)", "Ka-I", t)
+        t = _MAIL_WEB_RE.sub(lambda m: f"{m.group(1)}-{m.group(2).upper()}", t)
     # Ordnungszahlen, Formeln, Zeichen
     t = _roman_numerals(t)
     t = _ordinals(t)
@@ -916,7 +932,7 @@ Beispiele:
                     help="Ausgabedatei (nur bei genau einer Eingabe; Default <name>_hoerfassung.txt)")
     ap.add_argument("--engine", choices=["piper", "qwen"], default="qwen",
                     help="Ziel-Sprachausgabe (Default qwen); piper mit espeak-Lautschrift")
-    ap.add_argument("--version", action="version", version="%(prog)s 1.3.0")
+    ap.add_argument("--version", action="version", version="%(prog)s 1.4.0")
     args = ap.parse_args()
     global _ENGINE
     _ENGINE = args.engine

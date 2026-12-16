@@ -45,7 +45,8 @@ final class Daempfer {
         didSet { if soundsource != oldValue { geaendert?() } }
     }
     /// Ob die beiden Kurzbefehle für SoundSource da sind; nil, solange die Wache es nicht
-    /// gemeldet hat (auch bei einem älteren Kern, der sie nicht kennt)
+    /// gemeldet hat, bei einem älteren Kern, der sie nicht kennt, und solange das Dämpfen über
+    /// SoundSource ruht (Zeile mit null)
     private(set) var kurzbefehle: Bool? {
         didSet { if kurzbefehle != oldValue { geaendert?() } }
     }
@@ -226,6 +227,7 @@ final class Daempfer {
     private func zeile(_ objekt: [String: Any]) {
         letztesLeben = Date()
         if let laeuft = objekt["soundsource"] as? Bool { soundsource = laeuft }
+        if objekt["kurzbefehle"] is NSNull { kurzbefehle = nil }
         if let da = objekt["kurzbefehle"] as? Bool { kurzbefehle = da }
         if let fehler = objekt["kurzbefehle_fehler"] as? Bool {
             protokoll(fehler ? "Kurzbefehle für SoundSource scheitern wiederholt"

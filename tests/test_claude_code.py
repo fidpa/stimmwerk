@@ -283,7 +283,22 @@ class Abbruch(unittest.TestCase):
                 ("You've hit your 5-hour limit · resets 12am", "um null Uhr weiter"),
                 ("You've hit your 5-hour limit · resets 12:30pm", "zwölf Uhr dreißig"),
                 ("You've hit your 5-hour limit · resets 9:21pm",
-                 "einundzwanzig Uhr einundzwanzig")):
+                 "einundzwanzig Uhr einundzwanzig"),
+                ("You've hit your weekly limit · resets Dec 18 at 2pm (Europe/Berlin)",
+                 "Das Wochenlimit ist erreicht. Es geht am achtzehnten Dezember um vierzehn Uhr "
+                 "weiter."),
+                ("You've hit your weekly limit · resets Dec 11 at 10pm (Europe/Berlin)",
+                 "am elften Dezember um zweiundzwanzig Uhr weiter"),
+                ("You've hit your weekly limit · resets Nov 27 at 3am", "am siebenundzwanzigsten "
+                 "November um drei Uhr"),
+                ("You've hit your weekly limit · resets Jan 1 at 12:30am", "am ersten Januar um "
+                 "null Uhr dreißig"),
+                ("You've hit your weekly limit · resets Mar 3 at 7am", "am dritten März"),
+                ("You've hit your weekly limit · resets Aug 8 at 7am", "am achten August"),
+                ("You've hit your weekly limit · resets Jul 7 at 7am", "am siebten Juli"),
+                ("You've hit your weekly limit · resets Oct 30 at 7am", "am dreißigsten Oktober"),
+                ("You've hit your weekly limit · resets Sept 31 at 7am", "am "
+                 "einunddreißigsten September")):
             with self.subTest(text=text):
                 self.assertIn(erwartet, self._satz("rate_limit", text))
 
@@ -291,9 +306,12 @@ class Abbruch(unittest.TestCase):
         from claude_sprechen import ABBRUCH_KONTO_SATZ, ABBRUCH_SAETZE, ABBRUCH_SONST
         limit = ABBRUCH_SAETZE["rate_limit"]
         for fehler, text, erwartet in (
-                ("rate_limit", "You've hit your weekly limit · resets Nov 27 at 3am "
-                 "(Europe/Berlin)", limit),
+                ("rate_limit", "You've hit your weekly limit · resets Foo 27 at 3am", limit),
+                ("rate_limit", "You've hit your weekly limit · resets Dec 32 at 3am", limit),
+                ("rate_limit", "You've hit your weekly limit · resets Dec 0 at 3am", limit),
                 ("rate_limit", "Usage credits are required for this model", limit),
+                ("rate_limit", "Fable 5.2 requires usage credits. Switch to another model, or "
+                 "manage usage credits at https://claude.ai/settings/usage, to continue.", limit),
                 ("rate_limit", "API Error: Request rejected (429) · Mock 429", limit),
                 ("rate_limit", "You've hit your 5-hour limit · resets 13:70pm", limit),
                 ("server_error", "", ABBRUCH_SAETZE["server_error"]),
@@ -4715,19 +4733,27 @@ class Daempfen(unittest.TestCase):
             self.assertIn("nur unter macOS", self.c._daempfen_pruefen())
         modul = self.c.daempfen_modul()
         echt = modul.Kurzbefehle
-        for wache, soundsource, da, an, erwartet in (
-                (False, False, False, True, "keine Wache läuft"),
-                (True, False, False, True, "mit 50 %; die Mac-App dämpft"),
-                (True, True, False, True, "die Kurzbefehle dafür fehlen"),
-                (True, True, True, True, "die Mac-App dämpft über SoundSource"),
-                (True, True, True, False, "Der Weg über die Kurzbefehle von SoundSource ruht"),
-                (True, False, False, False, "mit 50 %; die Mac-App dämpft")):
+        # live: Schalter für Live-Aktivitäten von Kurzbefehlen, False aus, True an, None fehlt
+        for wache, soundsource, da, an, live, erwartet in (
+                (False, False, False, True, False, "keine Wache läuft"),
+                (True, False, False, True, False, "mit 50 %; die Mac-App dämpft"),
+                (True, True, False, True, False, "die Kurzbefehle dafür fehlen"),
+                (True, True, True, True, False, "die Mac-App dämpft über SoundSource"),
+                (True, True, True, False, False, "SoundSource ruht in dieser Fassung"),
+                (True, True, True, True, True, "solange Live-Aktivitäten für Kurzbefehle an "
+                 "sind, weil dann jeder Aufruf eines Kurzbefehls Speicher in einem Systemprozess "
+                 "belegt, den macOS nicht freigibt. Abhilfe: in den Systemeinstellungen unter "
+                 "Menüleiste > Live-Aktivitäten den Schalter für Kurzbefehle ausschalten"),
+                (True, True, True, True, None, "weil es auf diesem Mac keinen Schalter für "
+                 "Live-Aktivitäten von Kurzbefehlen gibt"),
+                (True, False, False, False, True, "mit 50 %; die Mac-App dämpft")):
             attrappe = Shortcuts(modul, da=da)
             with mock.patch.object(self.c.sys, "platform", "darwin"), \
                     mock.patch.object(self.c, "daempfen_modul", return_value=modul), \
                     mock.patch.object(modul, "sperre_pruefen", return_value=(wache, "")), \
                     mock.patch.object(modul, "soundsource_laeuft", return_value=soundsource), \
                     mock.patch.object(modul, "SOUNDSOURCE_DAEMPFT", an), \
+                    mock.patch.object(modul, "live_aktivitaeten", return_value=live), \
                     mock.patch.object(modul, "Kurzbefehle", lambda a=attrappe: echt(a)):
                 self.assertIn(erwartet, self.c._daempfen_pruefen())
 
@@ -4763,7 +4789,15 @@ class Daempfen(unittest.TestCase):
             rc, aus = self._aufruf(self.c.daempfen_befehl, "kurzbefehle", "--json")
         self.assertEqual(rc, 1)
         self.assertIn("ruht in dieser Fassung", json.loads(aus)["meldung"])
-        modul.SOUNDSOURCE_DAEMPFT = True
+        # Live-Aktivitäten für Kurzbefehle an (ab Werk): ebenso nichts, mit dem Weg zum Schalter
+        with mock.patch.object(self.c.sys, "platform", "darwin"), \
+                mock.patch.object(self.c, "daempfen_modul", return_value=modul), \
+                mock.patch.object(modul, "live_aktivitaeten", return_value=True), \
+                mock.patch.object(modul, "einrichten", side_effect=AssertionError):
+            rc, aus = self._aufruf(self.c.daempfen_befehl, "kurzbefehle", "--json")
+        self.assertEqual(rc, 1)
+        self.assertIn("Menüleiste > Live-Aktivitäten", json.loads(aus)["meldung"])
+        modul.live_aktivitaeten = lambda: False
         with mock.patch.object(self.c.sys, "platform", "darwin"), \
                 mock.patch.object(self.c, "daempfen_modul", return_value=modul), \
                 mock.patch.object(modul, "soundsource_laeuft", return_value=False):

@@ -819,10 +819,11 @@ oder mit `claude_sprechen.py daempfen an`; der Regler „Andere Töne“ oder `d
 rund 12 dB leiser). Beides gilt nur für das Gerät, auf dem die Dateien liegen, und dort für alles,
 was unter der Sperre des Players klingt: eigene Antworten, Antworten anderer Rechner und Nochmal.
 Wie die App dämpft, steht in [app/README.md](../../app/README.md). Solange SoundSource läuft,
-ruht das Dämpfen; der Weg über dessen Regler ruht auch, Grund ebenda. Hat eine frühere Fassung
-dort Programme gedämpft, stellt `daempfen aus` sie zurück, wenn keine Wache läuft, sonst die
-Wache. `daempfen kurzbefehle` richtet in dieser Fassung nichts ein und sagt warum. Ohne laufende
-App, unter Linux und unter Windows dämpft nichts.
+dämpft die Wache über dessen Regler, aber nur mit ausgeschalteten Live-Aktivitäten für
+Kurzbefehle (ab macOS 27.3, Grund ebenda); sonst ruht das Dämpfen. `daempfen kurzbefehle` richtet
+die beiden Kurzbefehle dafür ein; solange das Dämpfen ruht, richtet es nichts ein und sagt warum.
+Hat die Wache dort Programme gedämpft, stellt `daempfen aus` sie zurück, wenn keine Wache läuft,
+sonst die Wache. Ohne laufende App, unter Linux und unter Windows dämpft nichts.
 
 ## Vorrat fester Ansagen
 

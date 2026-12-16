@@ -34,6 +34,19 @@ sys.path.insert(0, str(REPO / "werkzeuge"))
 
 import daempfen  # noqa: E402
 
+LIVE_AKTIVITAETEN_AUS = daempfen.live_aktivitaeten_aus
+_live_vorgabe = mock.patch.object(daempfen, "live_aktivitaeten_aus", lambda: False)
+
+
+def setUpModule():
+    """Der Schalter für Live-Aktivitäten gilt in allen Tests als an, wie ab Werk, unabhängig vom
+    Mac, auf dem sie laufen; weg_an schaltet ihn je Test aus."""
+    _live_vorgabe.start()
+
+
+def tearDownModule():
+    _live_vorgabe.stop()
+
 
 class Uhr:
     def __init__(self, t: float = 1000.0):
@@ -44,11 +57,12 @@ class Uhr:
 
 
 def weg_an(test: unittest.TestCase) -> None:
-    """Dämpfen über SoundSource für diesen Test einschalten. Es ruht, solange
-    SOUNDSOURCE_DAEMPFT aus ist; die Tests halten den Weg lauffähig, bis er wieder angehen kann."""
-    schalter = mock.patch.object(daempfen, "SOUNDSOURCE_DAEMPFT", True)
-    schalter.start()
-    test.addCleanup(schalter.stop)
+    """Dämpfen über SoundSource für diesen Test einschalten: SOUNDSOURCE_DAEMPFT an und
+    Live-Aktivitäten für Kurzbefehle aus."""
+    for schalter in (mock.patch.object(daempfen, "SOUNDSOURCE_DAEMPFT", True),
+                     mock.patch.object(daempfen, "live_aktivitaeten_aus", lambda: True)):
+        schalter.start()
+        test.addCleanup(schalter.stop)
 
 
 class WegProtokoll:
@@ -325,12 +339,14 @@ class Wache(unittest.TestCase):
 class Ruhend(unittest.TestCase):
     """SOUNDSOURCE_DAEMPFT aus: Mit SoundSource dämpft nichts, keine Zeile zu den Kurzbefehlen,
     eine liegende Sicherung wird selten zurückgestellt. Jeder `shortcuts run` belegt unter macOS
-    27.2 Speicher in WidgetRenderer_Activities, den macOS nicht freigibt (06.12.2026)."""
+    27 Speicher in WidgetRenderer_Activities, den macOS nicht freigibt (06.12.2026). Auch mit
+    ausgeschalteten Live-Aktivitäten, die RuhendLive prüft."""
 
     def setUp(self):
-        schalter = mock.patch.object(daempfen, "SOUNDSOURCE_DAEMPFT", False)
-        schalter.start()
-        self.addCleanup(schalter.stop)
+        for schalter in (mock.patch.object(daempfen, "SOUNDSOURCE_DAEMPFT", False),
+                         mock.patch.object(daempfen, "live_aktivitaeten_aus", lambda: True)):
+            schalter.start()
+            self.addCleanup(schalter.stop)
         self.ordner = Path(tempfile.mkdtemp(prefix="daempfen"))
         self.addCleanup(shutil.rmtree, self.ordner)
         self.attrappe = SoundSourceAttrappe({"Safari": 25, "Music": 50})
@@ -372,6 +388,83 @@ class Ruhend(unittest.TestCase):
         self.uhr.t += daempfen.NACHHOLEN_RUHEND
         self.weg.schritt()
         self.assertGreater(len(self.attrappe.laeufe()), laeufe)
+
+
+class RuhendLive(Ruhend):
+    """SOUNDSOURCE_DAEMPFT an, aber Live-Aktivitäten für Kurzbefehle an (ab Werk): Es gilt
+    dasselbe wie bei Ruhend. Gemessen am 16.12.2026 unter macOS 27.3: mit dem Schalter an 1,8 MB
+    je Aufruf, mit ihm aus kein Wachstum."""
+
+    def setUp(self):
+        super().setUp()
+        for schalter in (mock.patch.object(daempfen, "SOUNDSOURCE_DAEMPFT", True),
+                         mock.patch.object(daempfen, "live_aktivitaeten_aus", lambda: False)):
+            schalter.start()
+            self.addCleanup(schalter.stop)
+
+
+class LiveAktivitaeten(unittest.TestCase):
+    """live_aktivitaeten_aus() liest AppAuthorizationRecords aus der Plist von liveactivitiesd."""
+
+    def setUp(self):
+        self.ordner = Path(tempfile.mkdtemp(prefix="daempfen"))
+        self.addCleanup(shutil.rmtree, self.ordner)
+        self.pfad = self.ordner / "com.apple.liveactivitiesd.plist"
+        daempfen._live_stand = (None, None)
+        self.addCleanup(setattr, daempfen, "_live_stand", (None, None))
+
+    def schreiben(self, inhalt, mtime_ns: int) -> None:
+        with open(self.pfad, "wb") as datei:
+            plistlib.dump(inhalt, datei, fmt=plistlib.FMT_BINARY)
+        os.utime(self.pfad, ns=(mtime_ns, mtime_ns))
+
+    def test_werte(self):
+        for nr, (inhalt, erwartet) in enumerate((
+                ({"AppAuthorizationRecords": {"com.apple.shortcuts": 0}}, True),
+                ({"AppAuthorizationRecords": {"com.apple.shortcuts": False}}, True),
+                ({"AppAuthorizationRecords": {"com.apple.shortcuts": 1}}, False),
+                ({"AppAuthorizationRecords": {"com.apple.shortcuts": True}}, False),
+                ({"AppAuthorizationRecords": {"com.apple.shortcuts": "0"}}, False),
+                ({"AppAuthorizationRecords": {"com.apple.chronod": 0}}, False),
+                ({"AppAuthorizationRecords": [0]}, False),
+                ({"KnownClients": ["com.apple.shortcuts"]}, False),
+                (["com.apple.shortcuts"], False))):
+            with self.subTest(inhalt=inhalt):
+                self.schreiben(inhalt, 1_000_000_000 * (nr + 1))
+                self.assertIs(LIVE_AKTIVITAETEN_AUS(self.pfad), erwartet)
+
+    def test_fehlt_oder_kaputt_gilt_als_an(self):
+        self.assertIs(LIVE_AKTIVITAETEN_AUS(self.pfad), False)
+        self.pfad.write_bytes(b"bplist00kaputt")
+        self.assertIs(LIVE_AKTIVITAETEN_AUS(self.pfad), False)
+
+    def test_drei_zustaende(self):
+        """live_aktivitaeten(): False aus, True an, None ohne Schalter (vor macOS 27.3); die
+        Meldungen in pruefen unterscheiden danach."""
+        self.assertIsNone(daempfen.live_aktivitaeten(self.pfad))
+        for nr, (inhalt, erwartet) in enumerate((
+                ({"AppAuthorizationRecords": {"com.apple.shortcuts": 0}}, False),
+                ({"AppAuthorizationRecords": {"com.apple.shortcuts": 1}}, True),
+                ({"AppAuthorizationRecords": {"com.apple.chronod": 0}}, None),
+                ({"KnownClients": []}, None))):
+            with self.subTest(inhalt=inhalt):
+                self.schreiben(inhalt, 1_000_000_000 * (nr + 1))
+                self.assertIs(daempfen.live_aktivitaeten(self.pfad), erwartet)
+
+    def test_liest_nur_nach_neuem_zeitstempel(self):
+        self.schreiben({"AppAuthorizationRecords": {"com.apple.shortcuts": 0}}, 5_000_000_000)
+        self.assertTrue(LIVE_AKTIVITAETEN_AUS(self.pfad))
+        with mock.patch.object(daempfen.plistlib, "load", side_effect=AssertionError):
+            self.assertTrue(LIVE_AKTIVITAETEN_AUS(self.pfad))
+        self.schreiben({"AppAuthorizationRecords": {"com.apple.shortcuts": 1}}, 6_000_000_000)
+        self.assertFalse(LIVE_AKTIVITAETEN_AUS(self.pfad))
+
+    def test_soundsource_daempft_braucht_beides(self):
+        for an, aus, erwartet in ((True, True, True), (True, False, False),
+                                  (False, True, False)):
+            with mock.patch.object(daempfen, "SOUNDSOURCE_DAEMPFT", an), \
+                    mock.patch.object(daempfen, "live_aktivitaeten_aus", lambda a=aus: a):
+                self.assertIs(daempfen.soundsource_daempft(), erwartet)
 
 
 class Kurzbefehle(unittest.TestCase):
@@ -673,6 +766,27 @@ class Weg(unittest.TestCase):
         self.schritt("daempfen")
         self.assertEqual(self.zeilen(), [{"kurzbefehle": False}])
         self.assertEqual(self.attrappe.laeufe(), [])
+
+    def test_schalter_fuer_live_aktivitaeten_wechselt(self):
+        """Live-Aktivitäten für Kurzbefehle an: kein Aufruf, die App bekommt kurzbefehle null
+        und zeigt „ruht“; wieder aus: kurzbefehle true, und es dämpft wieder."""
+        self.schritt("zurueck")
+        self.assertEqual(self.zeilen(), [{"kurzbefehle": True}])
+        live = {"aus": False}
+        with mock.patch.object(daempfen, "live_aktivitaeten_aus", lambda: live["aus"]):
+            self.uhr.t += daempfen.KURZBEFEHLE_RUNDE
+            self.schritt("zurueck")
+            self.assertEqual(self.zeilen(), [{"kurzbefehle": None}])
+            laeufe = len(self.attrappe.laeufe())
+            self.schritt("daempfen")
+            self.assertEqual(len(self.attrappe.laeufe()), laeufe)
+            self.assertEqual(self.attrappe.quellen["Safari"], 100)
+            live["aus"] = True
+            self.uhr.t += daempfen.KURZBEFEHLE_RUNDE
+            self.schritt("zurueck")
+            self.assertEqual(self.zeilen(), [{"kurzbefehle": True}])
+            self.schritt("daempfen")
+            self.assertEqual(self.attrappe.quellen["Safari"], 25)
 
     def test_regler_100_ohne_aufruf(self):
         self.schritt("zurueck")
@@ -1008,7 +1122,7 @@ class EchteSperre(unittest.TestCase):
         self.assertLess(time.monotonic() - beginn, 2)
         # Solange das Dämpfen über SoundSource ruht, meldet die Wache die Kurzbefehle nicht
         erwartet = [{"wache": "bereit", "version": daempfen.VERSION}]
-        if daempfen.SOUNDSOURCE_DAEMPFT:
+        if daempfen.soundsource_daempft():
             erwartet.append({"kurzbefehle": False})
         self.assertEqual(zeilen, erwartet)
         import signal

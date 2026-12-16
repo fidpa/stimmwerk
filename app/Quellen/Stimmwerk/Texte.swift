@@ -194,12 +194,16 @@ enum Texte {
     static let daempfenGestoertHilfe = "Die Wache endete mehrmals, Core Audio antwortet nicht, "
         + "oder die Kurzbefehle für SoundSource scheitern wiederholt. Das Protokoll steht in "
         + "~/Library/Logs/stimmwerk/daempfen.log; Aus- und wieder Einschalten startet neu."
-    /// Hinweis am Eintrag, solange SoundSource läuft und ein älterer Kern die Kurzbefehle nicht
-    /// kennt (die Wache dämpft dann nicht)
+    /// Hinweis am Eintrag, solange SoundSource läuft und die Wache nicht über SoundSource dämpft:
+    /// ein älterer Kern, der die Kurzbefehle nicht kennt, oder Live-Aktivitäten für Kurzbefehle
+    /// sind an (daempfen.py, soundsource_daempft)
     static let daempfenSoundSource = "Andere Töne dämpfen: ruht, SoundSource läuft"
     static let daempfenSoundSourceHilfe = "SoundSource spielt den Ton aller Programme selbst aus, "
-        + "auch die Stimme von Stimmwerk. Gedämpft würde sie mit, deshalb ruht das Dämpfen, "
-        + "solange SoundSource läuft."
+        + "auch die Stimme von Stimmwerk. Gedämpft wird dann über zwei Kurzbefehle für "
+        + "SoundSource, aber nur ab macOS 27.3 und nur, wenn in den Systemeinstellungen unter "
+        + "Menüleiste > "
+        + "Live-Aktivitäten der Schalter für Kurzbefehle aus ist. Sonst belegt jeder Aufruf "
+        + "Speicher, den macOS nicht freigibt."
     /// Solange SoundSource läuft: Ohne die beiden Kurzbefehle ruht das Dämpfen, mit ihnen stellt
     /// die Wache die Regler von SoundSource leiser
     static let daempfenKurzbefehleFehlen = "Andere Töne dämpfen: ruht, Kurzbefehle fehlen"

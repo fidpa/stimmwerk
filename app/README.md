@@ -166,15 +166,43 @@ anderen Programme wären beim Sprechen dann stumm statt leiser. Die Berechtigung
 Systemeinstellungen unter Datenschutz & Sicherheit. Endet die App, endet der Tap mit ihr.
 Protokoll: `~/Library/Logs/stimmwerk/daempfen.log`.
 
-**Mit SoundSource** von Rogue Amoeba ruht das Dämpfen, und der Eintrag heißt „Andere Töne
-dämpfen: ruht, SoundSource läuft“. Ein Tap geht dort nicht: SoundSource spielt den Ton aller
-Programme selbst aus, auch die Stimme von Stimmwerk, und ein Tap dämpfte sie mit. Der Weg über
-die Regler in SoundSource, den v0.40.0 mitbrachte, ruht ebenfalls: Er braucht für jede Antwort
-mehrere Aufrufe von Kurzbefehlen, und unter macOS 27.2 belegt jeder Aufruf Speicher in einem
-Systemprozess (`WidgetRenderer_Activities`), den macOS nicht wieder freigibt. Nach einem Tag wurde
-der ganze Mac träge. Hat v0.40.0 Programme in SoundSource gedämpft und gesichert
-(`~/.cache/stimmwerk/daempfen.soundsource`), stellt die App sie noch zurück, sobald sie spielen;
-`pruefen` nennt sie samt Wert davor.
+**Mit SoundSource** von Rogue Amoeba geht ein Tap nicht: SoundSource spielt den Ton aller
+Programme selbst aus, auch die Stimme von Stimmwerk, und ein Tap dämpfte sie mit. Solange es
+läuft, stellt die Wache deshalb beim Sprechen die Regler anderer Programme in SoundSource leiser
+und danach zurück. Dafür ruft sie Kurzbefehle auf, mehrmals je Antwort. Unter macOS 27 legt jeder
+Aufruf eine Live-Aktivität an, und der Systemprozess `WidgetRenderer_Activities` gibt ihren
+Speicher nie wieder frei, rund 1,8 MB je Aufruf. Nach einem Tag wurde der ganze Mac träge.
+Abschalten lässt sich das erst ab macOS 27.3: in den Systemeinstellungen unter Menüleiste >
+Live-Aktivitäten den Schalter für Kurzbefehle ausschalten. Ab Werk ist er an. Solange er an ist
+oder fehlt, ruht das Dämpfen, und der Eintrag heißt „Andere Töne dämpfen: ruht, SoundSource
+läuft“; `pruefen` nennt den Grund. Mit dem Schalter aus blieb der Speicher über 20 Aufrufe
+gleich (gemessen am 16.12.2026 unter macOS 27.3). Die Wache liest den Schalter laufend aus der
+Einstellungsdatei, ein Neustart ist nicht nötig; dort stand das Umlegen binnen zwei Minuten.
+
+Die Wache braucht zwei Kurzbefehle, „Stimmwerk lesen“ und „Stimmwerk setzen“. Fehlen sie, heißt
+der Eintrag „Andere Töne dämpfen: ruht, Kurzbefehle fehlen“, und darunter steht „Kurzbefehle für
+SoundSource einrichten“ (`daempfen kurzbefehle`). Der Eintrag erzeugt die Kurzbefehle auf diesem
+Mac, die Kurzbefehle-App zeigt sie zum Import, und nach zwei Klicks ruft Stimmwerk sie einmal auf.
+
+Was dabei anders ist als beim Tap:
+
+- Stimmwerk ändert die Regler in SoundSource und sichert die Werte davor in
+  `~/.cache/stimmwerk/daempfen.soundsource`. Jeder geordnete Weg stellt zurück, auch das Beenden
+  der App. Nur nach einem Absturz des Macs bleiben die Programme leise, bis die App wieder läuft;
+  `pruefen` nennt sie samt Wert davor. Das gilt auch, solange das Dämpfen ruht.
+- Gedämpft wird, was SoundSource als aktiv führt, also was in den letzten 60 Sekunden Ton hatte.
+  Ein Programm, das erst beim Sprechen anfängt, bleibt laut; eines, das beim Sprechen pausiert,
+  kommt zurück, sobald es wieder spielt.
+- Die Stimme erkennt Stimmwerk am Namen in SoundSource. Läuft der Dienst aus dem Terminal oder aus
+  der App, heißt sie dort „python3.12“, beim Ton anderer Rechner „ffmpeg“ oder „sshd-session“.
+  Fremde Programme mit demselben Namen bleiben beim Sprechen laut.
+- Bis die Musik leiser ist, vergehen rund 0,6 s statt 0,3 s, und ohne Übergang. Der Regler
+  wirkt auf den Wert in SoundSource; Programme über 100 % (Boost) bleiben unberührt, und 0 heißt
+  1 %, weil 0 dort stumm schaltet.
+- Bleibt die Musik trotzdem laut, zuerst ins Fenster von SoundSource sehen: Bewegt sich der Pegel
+  neben dem Programm nicht, obwohl es hörbar spielt, sieht SoundSource den Ton selbst nicht und
+  meldet den Kurzbefehlen keine aktive Quelle. So war es nach dem Update auf macOS 27.3 mit
+  SoundSource 6.3.1, ohne Warnung im Fenster; ein Neustart von SoundSource behob es.
 
 Ohne laufende App dämpft nichts, auch wenn die Datei liegt; `pruefen` meldet das. Unter Linux und
 Windows gibt es das Dämpfen nicht.
