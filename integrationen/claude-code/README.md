@@ -329,6 +329,20 @@ Rückfrage dahinter. „Nochmal“ spielt nach einer angehaltenen
 Antwort nur deren letzten Teil; die ganze steht im Verlauf (`nochmal --kennung`). Ein Stoppwort
 in der Sitzung der angehaltenen Antwort trifft ihren Rest, nicht die Ansage, die gerade klingt.
 
+**Erledigte Rückfragen verstummen:** Stop, `frage`, `freigabe` und `abbruch` geben dem Dienst
+mit `--abloesen` den Start des Hooks mit. Er beendet dann die Rückfragen und Freigaben derselben
+Sitzung, die vorher entstanden und noch klingen oder warten, denn die Sitzung ist weitergegangen:
+Ein Stop, eine neue Rückfrage oder ein Abbruch kommt erst, wenn die Rückfrage beantwortet ist.
+Die Ansage bricht ab wie beim Stoppwort, danach folgt der neue Auftrag. Gewöhnliche Antworten
+derselben Sitzung spielen weiter zu Ende, ebenso alles aus anderen Sitzungen; `notification`
+löst nichts ab, weil sie die Marke einer noch offenen Rückfrage tragen kann. Gemessen vom 08.
+bis 17.12.2026: Rückfragen klingen im Median 29 Sekunden, und 49-mal kam der nächste Auftrag
+derselben Sitzung, während ihre Ansage noch klang, mit im Median 6,9 Sekunden Rest. Grenzen: Wie
+`--vorrang` nur, wo der Dienst selbst spielt, nie über `--liefern`. Eine Freigabe kann eine noch
+offene ältere Freigabe derselben Sitzung beenden, etwa bei Subagenten, die gleichzeitig fragen;
+die neue Ansage sagt dann ebenfalls, dass Claude auf eine Freigabe wartet. Die Marke vor einer
+Rückfrage fällt mit weg, wenn sie noch nicht zu Ende klang; sie steht im Verlauf.
+
 **Stummschalter für alle Sitzungen:** `/sprechen stumm` in irgendeiner Sitzung legt die Datei
 `~/.cache/stimmwerk/stumm` an, und zwar auf diesem Gerät, auf jedem Gerät aus
 `SPRECHEN_GERAETE` und auf dem Mac aus `SPRECHEN_ENTFERNT`. Was dort gerade klingt, bricht ab,
@@ -1069,8 +1083,8 @@ Glieder. Der Hook gibt ihm eine Kennung mit (Umgebung `SPRECHEN_KETTE`, an den D
   zum Ende. Text und Werte aus `tool_input` kommen nicht hinein, nur Name und Kennung des
   Werkzeugaufrufs.
 - **`sprechdienst.log`:** je Auftrag eine Zeile `Eingang:` und genau eine Endzeile `Auftrag:` mit
-  `grund` (fertig, abgebrochen, angehalten, still, gestoppt, verfallen, fehler) und den Zeitpunkten
-  ab dem Eingang: Warteschlange, Mikrofon-Abfrage, Sperre des Players, erstes Stück gerechnet,
+  `grund` (fertig, abgebrochen, angehalten, still, gestoppt, abgeloest, verfallen, fehler) und
+  den Zeitpunkten ab dem Eingang: Warteschlange, Mikrofon-Abfrage, Sperre des Players, erstes Stück gerechnet,
   Start des Players samt Grund und Pufferstand, erster hörbarer Ton am DAC (`ton_ms`) und die
   Stille am Anfang des Tons. Dazu `erstes_gestreamt`, die Rechenzeit je Sekunde Ton, nach der der
   Dienst über das Streaming entscheidet (`strom_faktor`), die Starts des Players (`starts`, mehr
@@ -1080,7 +1094,10 @@ Glieder. Der Hook gibt ihm eine Kennung mit (Umgebung `SPRECHEN_KETTE`, an den D
 
 `werkzeuge/kette.py` verbindet beide und gibt je Glied und Ereignis Median und p90 aus, dazu den
 Anteil der Glieder an den langsamsten 10 %, das erste Stück und die Unterläufe getrennt nach
-Streaming und was nicht in die Zahlen eingeht:
+Streaming und was nicht in die Zahlen eingeht. Über alle Eingänge im Dienst, auch die gelieferten
+anderer Geräte, zeigt es die Wartezeit in der Schlange nach Verursacher (gewöhnlich, Vorrang,
+geliefert; eigene oder fremde Sitzung; die Zeit bis zum Ende des Verursachers getrennt) und den
+Rest der eigenen Ansage, der beim Eingang eines Auftrags derselben Sitzung noch klang:
 
 ```bash
 .venv/bin/python werkzeuge/kette.py --seit 2026-12-08     # Tabelle

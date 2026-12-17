@@ -5,7 +5,9 @@ Liest die Zeilen „Kette:“ des Hook-Skripts aus wiedergabe.log und die Zeilen
 „Auftrag:“ des Dienstes aus sprechdienst.log, verbindet sie über die Kennung (kette) und gibt je
 Glied und Ereignis n, Median und p90 in Millisekunden aus. Dazu der Anteil der Glieder an den
 langsamsten 10 % und die Fälle, die nicht in die Zahlen eingehen (ohne Partner, ohne Ende,
-negative Abstände). Nur Standardbibliothek; die Pfade wie im Hook-Skript und im Dienst.
+negative Abstände). Über alle Eingänge im Dienst, auch ohne Kette, die Wartezeit in der Schlange
+nach Verursacher und den Rest der eigenen Ansage beim Eingang (verursacher, Backlog B15). Nur
+Standardbibliothek; die Pfade wie im Hook-Skript und im Dienst.
 
 Usage:
     .venv/bin/python werkzeuge/kette.py [--seit 2026-12-08] [--json]
@@ -53,6 +55,8 @@ GLIEDER = (
     ("eigen", "Eigenlatenz (Summe ohne Warten)"),
 )
 WARTEN = ("schlange", "wiedergabe_lock", "sperre_player", "mikrofon")
+# Längeres Warten in der Schlange zählt verursacher() nicht: Pause am Mikrofon oder Kaltstart
+WARTEN_HOECHSTENS = 600_000  # ms
 
 
 def hook_log() -> Path:
@@ -182,11 +186,13 @@ def auswerten(hooks: list[dict], eingaenge: list[dict], enden: list[dict],
         auftraege[(zeile.get("eingang_ms"), zeile.get("nr"))] = {"eingang": zeile}
         if zeile.get("kette"):
             eingang_je_kette[zeile["kette"]] = zeile
+    teile = []  # (eingang, Endzeile) je Teil, auch Fortsetzungen, für verursacher()
     for zeile in enden:
         schluessel = (zeile.get("eingang_ms"), zeile.get("nr"))
         if schluessel not in auftraege or "grund" not in zeile:
             continue
         zaehlen("ende", zeile["grund"])
+        teile.append((auftraege[schluessel]["eingang"], zeile))
         # Für den ersten Ton zählt der erste Teil, nicht die Fortsetzung
         if not zeile.get("fortsetzung"):
             auftraege[schluessel]["ende"] = zeile
@@ -292,7 +298,60 @@ def auswerten(hooks: list[dict], eingaenge: list[dict], enden: list[dict],
                 schwanz[name] = round(100 * sum(anteile) / len(langsam), 1)
     return {"glieder": {f"{n}|{g}": kennzahlen(w) for (n, g), w in sorted(reihen.items())},
             "schwanz_prozent": schwanz, "schwanz_n": max(1, round(len(summen) * SCHWANZ))
-            if summen else 0, "zaehler": dict(sorted(zaehler.items()))}
+            if summen else 0, "zaehler": dict(sorted(zaehler.items())),
+            **verursacher(auftraege, teile)}
+
+
+def _art(eingang: dict) -> str:
+    return ("vorrang" if eingang.get("vorrang") else
+            "geliefert" if eingang.get("geliefert") else "normal")
+
+
+def verursacher(auftraege: dict, teile: list) -> dict:
+    """Über alle Eingänge im Dienst, auch ohne Kette (gelieferte Aufträge anderer Geräte):
+    Wartezeit in der Schlange je Wartendem, Verursacher und Sitzung (eigene oder fremde),
+    geteilt in die Zeit bis zum Ende des Verursachers und danach (hinter weiteren Wartenden).
+    Verursacher ist der Teil, der den Sprecher beim Eingang belegte (abgeholt bis ende, auch
+    eine Fortsetzung). Dazu der Rest der eigenen Ansage: Kam ein Auftrag, während eine Ansage
+    mit Vorrang derselben Quelle noch klang oder wartete, wie lange sie danach noch dauerte; das
+    Ablösen (sprechdienst.py --abloesen) soll ihn gegen 0 bringen."""
+    belegt = []
+    for eingang, zeile in teile:
+        if None not in (_zahl(zeile, "abgeholt_ms"), _zahl(zeile, "ende_ms")):
+            basis = eingang["eingang_ms"]
+            belegt.append((basis + zeile["abgeholt_ms"], basis + zeile["ende_ms"], eingang))
+    gruppen: dict = {}
+    reste = []
+    for auftrag in auftraege.values():
+        eingang, ende = auftrag["eingang"], auftrag.get("ende") or {}
+        zeit = eingang.get("eingang_ms") or 0
+        vor = next(((bis, anderer) for von, bis, anderer in belegt
+                    if von <= zeit < bis and anderer is not eingang), None)
+        if vor is None:
+            continue
+        bis, anderer = vor
+        eigene = (anderer.get("quelle_k") == eingang.get("quelle_k")
+                  and eingang.get("quelle_k") not in (None, "ohne"))
+        if eigene and anderer.get("vorrang"):
+            reste.append(bis - zeit)
+        gewartet = _zahl(ende, "abgeholt_ms")
+        if gewartet is None or gewartet > WARTEN_HOECHSTENS:
+            continue
+        schluessel = (f"{_art(eingang)} hinter {_art(anderer)}, "
+                      f"{'eigene' if eigene else 'fremde'} Sitzung")
+        g = gruppen.setdefault(schluessel, [0, 0, 0])
+        g[0] += 1
+        g[1] += gewartet
+        g[2] += min(gewartet, bis - zeit)
+    gesamt = sum(g[1] for g in gruppen.values()) or 1
+    tabelle = {k: {"n": n, "summe_s": round(s / 1000), "bis_ende_s": round(b / 1000),
+                   "anteil_prozent": round(100 * s / gesamt, 1)}
+               for k, (n, s, b) in sorted(gruppen.items(), key=lambda x: -x[1][1])}
+    rest = {"n": len(reste)}
+    if reste:
+        rest.update({"summe_s": round(sum(reste) / 1000), "median_ms": round(
+            statistics.median(reste))})
+    return {"verursacher": tabelle, "rest_eigener_ansage": rest}
 
 
 def _zelle(werte: dict | None) -> str:
@@ -323,6 +382,17 @@ def ausgeben(ergebnis: dict) -> None:
         titel = dict(GLIEDER)
         for name, anteil in sorted(ergebnis["schwanz_prozent"].items(), key=lambda x: -x[1]):
             print(f"  {titel[name]}: {anteil} %")
+    if ergebnis.get("verursacher"):
+        print("\nWartezeit in der Schlange nach Verursacher (alle Eingänge im Dienst)")
+        print(f"  {'Wartender hinter Verursacher':<46}{'Fälle':>7}{'Summe s':>9}"
+              f"{'bis Ende s':>12}{'Anteil':>9}")
+        for name, w in ergebnis["verursacher"].items():
+            print(f"  {name:<46}{w['n']:>7}{w['summe_s']:>9}{w['bis_ende_s']:>12}"
+                  f"{w['anteil_prozent']:>8} %")
+    rest = ergebnis.get("rest_eigener_ansage") or {}
+    if rest.get("n"):
+        print(f"\nRest der eigenen Ansage beim Eingang: {rest['n']} Fälle, Summe "
+              f"{rest['summe_s']} s, Median {rest['median_ms']} ms")
     print("\nGezählt, nicht in den Zahlen")
     for name, anzahl in ergebnis["zaehler"].items():
         print(f"  {name}: {anzahl}")

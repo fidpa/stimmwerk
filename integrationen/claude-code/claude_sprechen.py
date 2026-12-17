@@ -77,6 +77,10 @@ steht in README.md daneben; hier nur das Nötigste zum Lesen des Codes:
   nie mit Befehl oder Pfad. freigabe lässt Rückfrage und Plan aus, die bekommt es auch; danach
   schweigt Notification bei permission_prompt (angesagt/, ANSAGE_FENSTER). Mit festem Satz
   geht der Auftrag mit --vorrang an den eigenen Dienst (vertonen), nie über --liefern.
+- Stop, frage, freigabe und abbruch geben --abloesen mit dem Start des Hooks mit
+  (ABLOESEN_EREIGNISSE): Der Dienst beendet dann ältere Rückfragen und Freigaben derselben
+  Sitzung, die noch klingen oder warten, denn die Sitzung ist weitergegangen. Notification
+  nicht, ebenso nie über --liefern.
 - abbruch (StopFailure, kommt statt Stop bei einem Fehler der API) sagt einen festen Satz je
   Feld error, beim Abo-Limit mit der Uhrzeit, ab der es weitergeht; den Fehlertext selbst nie.
   Ein Limit oder Kontofehler klingt einmal für alle Sitzungen, ein anderer Fehler einmal je
@@ -1181,6 +1185,8 @@ def protokollieren(meldung: str) -> None:
 KETTE_VARIABLE = "SPRECHEN_KETTE"
 KETTE_KENNUNG = re.compile(r"[0-9a-f]{8}")
 KETTE_EREIGNISSE = ("stop", "notification", "frage", "freigabe", "abbruch")
+# Ereignisse, deren Auftrag ältere Rückfragen und Freigaben derselben Sitzung ablöst (vertonen)
+ABLOESEN_EREIGNISSE = ("stop", "frage", "freigabe", "abbruch")
 
 
 class Stoppuhr:
@@ -1591,11 +1597,12 @@ def _kennung(quelle: str) -> str:
 
 
 def wiedergabe_starten(args: list[str], text: str, quelle: str, kennung: str = "",
-                       vorrang: bool = False, fest: str = "") -> None:
+                       vorrang: bool = False, fest: str = "", abloesen: int = 0) -> None:
     """Wiedergabe an einen eigenen Prozess in eigener Sitzung übergeben und zurückkehren:
     Ein Hook, der bis zum Ende der Ausgabe liefe, stieße an das Zeitlimit von Claude Code.
     kennung nennt den Eintrag im Verlauf, in dem der Prozess eine stille Antwort vermerkt.
-    vorrang und fest hängt abspielen nur an, wo es das sprechen.sh dieses Geräts aufruft."""
+    vorrang, fest und abloesen hängt abspielen nur an, wo es das sprechen.sh dieses Geräts
+    aufruft."""
     ordner = zustand_ordner()
     ordner.mkdir(parents=True, exist_ok=True)
     if _UHR is not None:
@@ -1606,6 +1613,7 @@ def wiedergabe_starten(args: list[str], text: str, quelle: str, kennung: str = "
                                 stderr=protokoll, **_hintergrund())
     kind.stdin.write(json.dumps({"args": args, "text": text, "quelle": quelle,
                                  "kennung": kennung, "vorrang": vorrang, "fest": fest,
+                                 "abloesen": abloesen,
                                  "kette": _UHR.kette if _UHR is not None else ""}).encode())
     kind.stdin.close()
     if _UHR is not None:
@@ -1674,9 +1682,14 @@ def abspielen(auftrag: dict) -> int:
             # Rechnet und spielt dieses Gerät, spielt der Dienst selbst wie ohne Gerätewahl.
             # Unter Windows spielt der Dienst nie selbst; dort liefert er an den Player unten
             vorrang = ["--vorrang"] if auftrag.get("vorrang") is True else []
+            # Nur hier: Über --liefern bräche ein älteres sprechen.sh an der Option ab, und Ton,
+            # der schon auf einem anderen Gerät im Puffer liegt, hielte der Dienst nicht an
+            ms = auftrag.get("abloesen")
+            abloesen = (["--abloesen", str(ms)] if isinstance(ms, int)
+                        and not isinstance(ms, bool) and ms > 0 else [])
             if uhr is not None:
                 uhr.marke("aufruf")
-            rc = aufrufen([*auftrag["args"], *vorrang, *fest, "-"], auftrag["text"])
+            rc = aufrufen([*auftrag["args"], *vorrang, *abloesen, *fest, "-"], auftrag["text"])
             if uhr is not None:
                 uhr.marke("angenommen")
             if rc == 0:
@@ -3085,25 +3098,29 @@ def fester_teil(text: str) -> str:
 
 
 def sprechen_lassen(eingabe: dict, text: str, marke: str = "", vorrang: bool = False,
-                    antwort: str = "") -> None:
+                    antwort: str = "", abloesen: int = 0) -> None:
     """Text mit Stimme, Sitzung und Ansage an den Dienst. marke ist der Teil des Textes, der aus
     einer Sprechmarke stammt; nur er kommt in den Verlauf, feste Sätze nicht, außer dem
-    Ersatzsatz des Stop-Zweigs. antwort ist dort die ganze Antwort für nochmal --ganz."""
+    Ersatzsatz des Stop-Zweigs. antwort ist dort die ganze Antwort für nochmal --ganz.
+    abloesen (Start des Hooks in Epoch-ms) siehe vertonen."""
     sitzung = str(eingabe.get("session_id") or "")
     name = ansage(eingabe) if sitzung and os.environ.get("SPRECHEN_ANSAGE") != "0" else ""
     stimme = projekt_stimme(eingabe)
     kennung = verlauf_merken(eingabe, marke, stimme, antwort=antwort) if marke else ""
-    vertonen(text, stimme, sitzung, name, kennung, vorrang, fester_teil(text))
+    vertonen(text, stimme, sitzung, name, kennung, vorrang, fester_teil(text), abloesen)
 
 
 def vertonen(text: str, stimme: str, quelle: str, name: str = "", kennung: str = "",
-             vorrang: bool = False, fest: str = "") -> int:
+             vorrang: bool = False, fest: str = "", abloesen: int = 0) -> int:
     """Text an den Dienst, über Gerätewahl oder Fernbetrieb in einem Hintergrundprozess, sonst
     direkt. kennung nennt den Eintrag im Verlauf, den eine stille Antwort vermerkt. vorrang gilt
     nur, wo dieses Gerät seinen eigenen Dienst spielen lässt: Im Weg über --liefern ordnen die
     Sperren am Player die Reihenfolge, und ein älteres sprechen.sh auf dem rechnenden Rechner
     bräche an der Option ab. fest (der feste Teil für den Vorrat) geht nur an das sprechen.sh
-    dieses Geräts, aus demselben Grund nie über ssh. Exit-Code: 0 übergeben oder still, sonst 1."""
+    dieses Geräts, aus demselben Grund nie über ssh. abloesen (Start des Hooks in Epoch-ms, 0
+    ohne) lässt den Dienst ältere Rückfragen und Freigaben derselben Sitzung beenden
+    (sprechdienst.py --abloesen); ebenfalls nur an das sprechen.sh dieses Geräts. Exit-Code: 0
+    übergeben oder still, sonst 1."""
     if WINDOWS:
         fest = ""  # Der Dienst dort liefert nur, einen Vorrat hat er nicht
     sprechen = ["-v", stimme,
@@ -3118,7 +3135,7 @@ def vertonen(text: str, stimme: str, quelle: str, name: str = "", kennung: str =
         # Unter Windows auch ohne Fernbetrieb: Der Dienst dort liefert nur, gespielt wird im
         # Hintergrundprozess mit ffplay wie im Fernbetrieb
         try:
-            wiedergabe_starten(sprechen, text, quelle, kennung, vorrang, fest)
+            wiedergabe_starten(sprechen, text, quelle, kennung, vorrang, fest, abloesen)
         except OSError as e:
             log.error("Wiedergabe nicht startbar: %s", e)
             return 1
@@ -3130,6 +3147,7 @@ def vertonen(text: str, stimme: str, quelle: str, name: str = "", kennung: str =
     if _UHR is not None:
         _UHR.marke("vor_popen")
     rc = aufrufen([*sprechen, *(["--vorrang"] if vorrang else []),
+                   *(["--abloesen", str(abloesen)] if abloesen > 0 and quelle else []),
                    *(["--fest", fest] if fest else []), "-"], text)
     if _UHR is not None:
         _UHR.marke("uebergabe")
@@ -5821,7 +5839,11 @@ def main() -> int:
             # Mit Eintrag, damit sich gerade diese Antwort ganz vorlesen lässt
             marke = ERSATZ if fuer_verlauf else ""
     if text:
-        sprechen_lassen(eingabe, text, marke, vorrang, antwort=fuer_verlauf)
+        # Stop, Rückfrage, Freigabe und Abbruch kommen erst, wenn die Sitzung weitergegangen ist:
+        # Ihre ältere Rückfrage oder Freigabe ist dann beantwortet, der Dienst beendet sie
+        # (--abloesen). Notification nicht, sie trägt die Marke einer offenen Rückfrage
+        abloesen = _GESTARTET[0] if args.ereignis in ABLOESEN_EREIGNISSE else 0
+        sprechen_lassen(eingabe, text, marke, vorrang, antwort=fuer_verlauf, abloesen=abloesen)
         if _UHR is not None and "uebergabe" in _UHR.marken:
             kette_melden(_UHR, args.ereignis, sitzung, eingabe, transkript)
     return 0

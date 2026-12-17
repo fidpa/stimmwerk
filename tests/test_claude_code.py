@@ -446,9 +446,20 @@ class Hook(unittest.TestCase):
                 "HOME": str(self.tmp), "XDG_RUNTIME_DIR": str(self.tmp / "run"), **(env or {})}
 
     def _lauf(self, ereignis: str, eingabe: dict, env: dict | None = None) -> tuple[int, str]:
+        """Exit-Code und Aufruf von sprechen.sh. --abloesen trägt den Start des Hooks, der sich
+        je Lauf ändert: Es fällt aus dem Aufruf heraus, sein Wert steht in self.abloesen
+        (test_abloesen_je_ereignis)."""
         lauf = subprocess.run([sys.executable, str(SKRIPT), ereignis], input=json.dumps(eingabe),
                               text=True, capture_output=True, env=self._env(env))
         aufruf = self.protokoll.read_text(encoding="utf-8") if self.protokoll.exists() else ""
+        teile = aufruf.split("\n", 1)
+        kopf = teile[0].split(" ")
+        self.abloesen = None
+        if "--abloesen" in kopf:
+            i = kopf.index("--abloesen")
+            self.abloesen = int(kopf[i + 1])
+            del kopf[i:i + 2]
+            aufruf = "\n".join([" ".join(kopf), *teile[1:]])
         return lauf.returncode, aufruf
 
     def test_stop_spricht_den_markierten_text(self):
@@ -648,6 +659,94 @@ class Hook(unittest.TestCase):
             claude_sprechen.abspielen({"args": ["-v", "kollege"], "text": "Frage.",
                                        "quelle": "abc", "vorrang": True})
         self.assertEqual(gerufen, [["-v", "kollege", "--vorrang", "-"]])
+
+    def test_abloesen_je_ereignis(self):
+        # Stop, frage, freigabe und abbruch lösen ältere Rückfragen und Freigaben derselben
+        # Sitzung ab, mit dem Start des Hooks; notification nicht (sie trägt die Marke einer
+        # offenen Rückfrage), und ohne Sitzung nichts
+        self._start("abc", "startup")
+        vorher = time.time_ns() // 1_000_000
+        werte = {}
+        self._warten("frage", "AskUserQuestion", FARBE)
+        werte["frage"] = self.abloesen
+        self._warten("freigabe", "Bash", {"command": "ls", "description": "Dateien zeigen"})
+        werte["freigabe"] = self.abloesen
+        self._stop("<!-- sprechen: Fertig. -->")
+        werte["stop"] = self.abloesen
+        self._abbruch("abc", "server_error")
+        werte["abbruch"] = self.abloesen
+        nachher = time.time_ns() // 1_000_000
+        for ereignis, wert in werte.items():
+            self.assertIsNotNone(wert, ereignis)
+            self.assertTrue(vorher <= wert <= nachher, ereignis)
+        self.assertLess(werte["frage"], werte["freigabe"])
+        self.protokoll.unlink(missing_ok=True)
+        eingabe = {"type": "user", "message": {"role": "user", "content": "Weiter"}}
+        self.assertTrue(self._hinweis(START, eingabe,
+                                      self._claude("<!-- sprechen: Erst das hier. -->")))
+        self.assertIsNone(self.abloesen)
+        self.protokoll.unlink(missing_ok=True)
+        rc, aufruf = self._lauf("stop", {"last_assistant_message": "<!-- sprechen: Hallo. -->"})
+        self.assertEqual((rc, aufruf), (0, "-v kollege -t 1.0 --lauter 8 -\nHallo."))
+        self.assertIsNone(self.abloesen)
+
+    def test_abloesen_nur_an_das_eigene_sprechen_sh(self):
+        # Wie vorrang: nie über --liefern, ein älteres sprechen.sh dort bräche an der Option ab
+        import claude_sprechen
+        with mock.patch.object(claude_sprechen, "wiedergabe_starten") as starten, \
+                mock.patch.dict(os.environ, {"SPRECHEN_ENTFERNT": "mac"}):
+            claude_sprechen.vertonen("Fertig.", "kollege", "abc", abloesen=123)
+        args = starten.call_args.args
+        self.assertNotIn("--abloesen", args[0])
+        self.assertEqual(args[6], 123)  # für den Zweig hier in abspielen
+        gerufen = []
+
+        def aufrufen(a, t):
+            gerufen.append(a)
+            return 0
+
+        with mock.patch.object(claude_sprechen, "aufrufen", side_effect=aufrufen), \
+                mock.patch.object(claude_sprechen, "geraete", return_value=["hier"]), \
+                mock.patch.object(claude_sprechen, "geraet_waehlen", return_value="hier"), \
+                mock.patch.object(claude_sprechen, "zustand_ordner", return_value=self.tmp), \
+                mock.patch.object(claude_sprechen, "stumm_seit", return_value=None), \
+                mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("SPRECHEN_ENTFERNT", None)
+            for wert in (123, 0, True, "123", None):
+                claude_sprechen.abspielen({"args": ["-v", "kollege"], "text": "Fertig.",
+                                           "quelle": "abc", "abloesen": wert})
+        self.assertEqual(gerufen, [["-v", "kollege", "--abloesen", "123", "-"]]
+                         + [["-v", "kollege", "-"]] * 4)
+        # Ein anderes Gerät spielt: Der Ton kommt über --liefern, ohne die Option
+        gerechnet = []
+
+        def rechen_befehl(a):
+            gerechnet.append(a)
+            raise RuntimeError("Halt nach dem Aufbau des Befehls")
+
+        with mock.patch.object(claude_sprechen, "rechen_befehl", side_effect=rechen_befehl), \
+                mock.patch.object(claude_sprechen, "geraete", return_value=["macbook"]), \
+                mock.patch.object(claude_sprechen, "geraet_waehlen", return_value="macbook"), \
+                mock.patch.object(claude_sprechen, "zustand_ordner", return_value=self.tmp), \
+                mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("SPRECHEN_ENTFERNT", None)
+            with self.assertRaises(RuntimeError):
+                claude_sprechen.abspielen({"args": ["-v", "kollege"], "text": "Fertig.",
+                                           "quelle": "abc", "abloesen": 123})
+        self.assertEqual(len(gerechnet), 1)
+        self.assertNotIn("--abloesen", gerechnet[0])
+        # Direkt (ohne Gerätewahl und Fernbetrieb), nur mit Quelle
+        gerufen.clear()
+        with mock.patch.object(claude_sprechen, "aufrufen", side_effect=aufrufen), \
+                mock.patch.object(claude_sprechen, "geraete", return_value=[]), \
+                mock.patch.object(claude_sprechen, "stumm_seit", return_value=None), \
+                mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("SPRECHEN_ENTFERNT", None)
+            claude_sprechen.vertonen("Fertig.", "kollege", "abc", abloesen=123)
+            claude_sprechen.vertonen("Fertig.", "kollege", "", abloesen=123)
+        self.assertIn(["--abloesen", "123"], [a[i:i + 2] for a in gerufen[:1]
+                                             for i in range(len(a))])
+        self.assertNotIn("--abloesen", gerufen[1])
 
     def test_fester_teil(self):
         import claude_sprechen as c
@@ -4959,8 +5058,11 @@ class ProjektStumm(unittest.TestCase):
         # Eine Marke mit Verdacht auf Zugangsdaten bleibt aus dem Verlauf wie sonst
         self.assertEqual(self._stop("notizen", "<!-- sprechen: Passwort: Sommer2026! -->"), "")
         self.assertEqual(len(self._verlauf()), 1)
-        # Ein anderes Projekt klingt und trägt sein Merkmal
-        self.assertEqual(self._stop("andere"), "andere|-v kollege -t 1.0 --lauter 8 --quelle abc "
+        # Ein anderes Projekt klingt und trägt sein Merkmal; --abloesen trägt den Start des Hooks
+        vorn, _, hinten = self._stop("andere").partition(" --abloesen ")
+        ms, _, hinten = hinten.partition(" ")
+        self.assertTrue(ms.isdigit())
+        self.assertEqual(f"{vorn} {hinten}", "andere|-v kollege -t 1.0 --lauter 8 --quelle abc "
                          "--ansage Aus Andere. -\nHallo.")
 
     def test_rueckfragen_tragen_nie_das_merkmal(self):

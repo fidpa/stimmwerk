@@ -6,6 +6,38 @@ dokumentiert.
 Das Format orientiert sich an [Keep a Changelog](https://keepachangelog.com/de/1.1.0/),
 und dieses Projekt folgt [Semantic Versioning](https://semver.org/lang/de/).
 
+## [0.46.0] - 2026-12-17: Erledigte Rückfragen verstummen
+
+### Hinzugefügt
+
+- **Eine beantwortete Rückfrage hält die nächste Antwort nicht mehr auf.** Stop-Hook, `frage`,
+  `freigabe` und `abbruch` geben dem Dienst mit `--abloesen` den Start des Hooks mit. Der Dienst
+  beendet dann die Rückfragen und Freigaben derselben Sitzung, die vorher entstanden und noch
+  klingen oder warten: Ein Stop, eine neue Rückfrage oder ein Abbruch kommt erst, wenn die
+  Sitzung weitergegangen ist. Die Ansage bricht ab wie beim Stoppwort, danach folgt der neue
+  Auftrag. Gewöhnliche Antworten derselben Sitzung spielen weiter zu Ende, ebenso alles aus
+  anderen Sitzungen; `notification` löst nichts ab, weil sie die Marke einer noch offenen
+  Rückfrage tragen kann. Wie `--vorrang` gilt es nur, wo der Dienst selbst spielt, nie über
+  `--liefern`.
+- **`sprechen.sh --abloesen MS`** (Epoch-Millisekunden, nur mit `--quelle`), Anfragefeld
+  `abloesen` und Endgrund `abgeloest` im Protokoll des Dienstes. Kommt ein älterer Auftrag erst
+  nach dem jüngeren an, endet er bei der Übernahme.
+- **`werkzeuge/kette.py` zeigt die Wartezeit in der Schlange nach Verursacher**, über alle
+  Eingänge im Dienst, auch die gelieferten anderer Geräte: gewöhnlich, Vorrang oder geliefert,
+  eigene oder fremde Sitzung, die Zeit bis zum Ende des Verursachers getrennt. Dazu der Rest der
+  eigenen Ansage, der beim Eingang eines Auftrags derselben Sitzung noch zu sprechen war.
+
+### Gemessen
+
+- **Vom 08. bis 17.12.2026 auf einem Mac mini M4 Pro** klangen Rückfragen samt Optionen im Median
+  29 s. Von 5 005 s Warten in der Schlange lagen 934 s hinter einer Ansage der eigenen Sitzung,
+  und 49-mal kam der nächste Auftrag einer Sitzung, während ihre Ansage noch im Median 6,9 s zu
+  sprechen hatte.
+- **Mit `--abloesen`** holte der Dienst den neuen Auftrag 112 und 114 ms nach seinem Eingang ab,
+  einmal während die Rückfrage noch gerechnet wurde, einmal als sie schon ganz im Puffer lag; der
+  erste Ton kam nach 1,1 s. Ein Auftrag einer anderen Sitzung löste nichts ab und wartete wie
+  bisher.
+
 ## [0.45.0] - 2026-12-17: Erster Ton nach unter einer Sekunde
 
 ### Hinzugefügt
@@ -1570,6 +1602,7 @@ es die Referenz bei jedem Satz neu kodiert.
 - **Test der Hörfassung** mit einem selbst erzeugten Test-PDF und erwarteter Ausgabe von
   `hoerfassung.py` und `pruefen.py`, als eigener Job in der CI
 
+[0.46.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.46.0
 [0.45.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.45.0
 [0.44.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.44.0
 [0.43.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.43.0

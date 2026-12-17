@@ -9,7 +9,7 @@ nach Abbruch).
 Usage:
     .venv/bin/python werkzeuge/sprechdienst.py [-v STIMME] [-t TEMPO] [--lauter DB] [--mit-atem]
         [--warten | --liefern | --datei] [--quelle ID [--ansage TEXT]] [--vorrang]
-        [--fest TEIL] [TEXT | -]
+        [--abloesen MS] [--fest TEIL] [TEXT | -]
     .venv/bin/python werkzeuge/sprechdienst.py --stopp [--quelle ID [--sonst-aktuell]] | --status
     .venv/bin/python werkzeuge/sprechdienst.py --beenden | --vorstart
     .venv/bin/python werkzeuge/sprechdienst.py --projekte | --projekt-stumm NAME FRIST
@@ -38,6 +38,14 @@ Aufbau:
       jedem Satz und beim Ablaufen (_ablaufen). Greift auf audio_buffer, buffer_lock und
       drain_event des AudioPlayer von mlx-audio zu (geprüft mit 0.6.1 und 0.6.12); fehlen sie,
       hält er nur vor dem nächsten Satz an.
+    - --abloesen MS (Stop, Rückfrage, Freigabe und Abbruch des Hook-Skripts, MS ist der Start des
+      Hooks in Epoch-ms) beendet die Aufträge mit Vorrang derselben Quelle, die älter sind: Sie
+      sind erledigt, denn die Sitzung ist weitergegangen. Getroffen werden wartende, der
+      abgeholte und der, den der Dienst gerade selbst spielt (_abloesen); ein später
+      eintreffender älterer Vorrang endet bei der Übernahme (_uebernehmen). Gewöhnliche Antworten
+      und gelieferte Aufträge bleiben. Gemessen 08. bis 17.12.2026: Rückfragen klingen im Median
+      29 s, und in 49 Fällen kam der nächste Auftrag derselben Sitzung, während ihre Ansage noch
+      klang (Backlog B15).
     - --fest nennt einen festen Teil des Textes, etwa „Claude wartet auf deine Freigabe für
       einen Befehl:“. Der Dienst rechnet ihn einmal, prüft die Aufnahme und legt sie im Vorrat
       unter VORRAT_ORDNER ab; danach spielt er ihn ohne Rechnen (vorrat.py, _plan_mit_vorrat).
@@ -91,7 +99,7 @@ Aufbau:
       Kennung mit (Umgebung KETTE_VARIABLE, "<8 Hex> <Epoch-ms>"), der Aufruf reicht sie als
       Feld kette weiter. Der Dienst schreibt je Auftrag eine Zeile "Eingang: {...}" und genau
       eine Endzeile "Auftrag: {...}" mit grund (fertig, abgebrochen, angehalten, still,
-      gestoppt, verfallen, fehler) und Zeitpunkten in ms ab dem Eingang, bis zum ersten
+      gestoppt, abgeloest, verfallen, fehler) und Zeitpunkten in ms ab dem Eingang, bis zum ersten
       hörbaren Ton am DAC (Feld ton_ms); auch ohne Kennung. Ausgewertet von kette.py.
       Die Lautstärke dieses Geräts (Datei LAUTSTAERKE daneben, 0 bis 100 Prozent) wendet er
       beim Abspielen an (mit_lautstaerke) und liest sie neu, solange er spielt; Ton für
@@ -121,7 +129,7 @@ Aufbau:
 Protokoll: eine JSON-Zeile je Verbindung, eine JSON-Zeile als Antwort.
     {"cmd": "sprich", "text": "...", "stimme": "erzaehler", "tempo": 1.2, "lauter": 0,
      "quelle": "", "ansage": "", "mit_atem": false, "warten": false, "vorrang": false,
-     "projekt": "", "fest": "", "kette": "", "kette_senden_ms": 0,
+     "projekt": "", "fest": "", "abloesen": 0, "kette": "", "kette_senden_ms": 0,
      "kette_dienst_gestartet": false}
     {"cmd": "stopp", "quelle": "", "sonst_aktuell": false} | {"cmd": "status"} | {"cmd": "beenden"}
     kette und die beiden Felder danach dienen nur dem Protokoll; ein kette, das nicht dem Muster
@@ -137,6 +145,10 @@ Protokoll: eine JSON-Zeile je Verbindung, eine JSON-Zeile als Antwort.
     Wurde ein Auftrag für einen Vorrang angehalten, trägt sein erster Teil "angehalten": true,
     die Fortsetzung "fortsetzung": true und "teile"; das Ergebnis mit warten kommt erst nach
     der Fortsetzung und nennt deren Werte. "vorrang" mit "liefern" übergeht der Dienst.
+    "abloesen" ist eine ganze Zahl (Epoch-ms, 0 aus) und wirkt nur mit "quelle": Aufträge mit
+    Vorrang derselben Quelle, die älter sind, enden mit grund abgeloest. Älter heißt: früher
+    nach abloesen, sonst nach der Uhrzeit aus kette, sonst nach dem Eingang; ein Wert nach dem
+    Eingang zählt als Eingang.
     Unter Windows trägt jede Anfrage zusätzlich "token" aus der Adressdatei.
     Neben dem Socket liegt, solange der Dienst läuft, sprechdienst.zustand mit einer JSON-Zeile
     {"zustand": "lädt" | "bereit" | "spricht" | "fehler", "pid": ..., "version": ..., "kern": ...},
@@ -979,7 +991,8 @@ def _atem_fade() -> float:
 
 # --- Dienst ----------------------------------------------------------------------------
 
-_TYPNAME = {str: "eine Zeichenkette", float: "eine Zahl", bool: "true oder false"}
+_TYPNAME = {str: "eine Zeichenkette", float: "eine Zahl", bool: "true oder false",
+            int: "eine ganze Zahl"}
 
 
 def _feld(anfrage: dict, name: str, typ: type, vorgabe):
@@ -995,6 +1008,9 @@ def _feld(anfrage: dict, name: str, typ: type, vorgabe):
                 return float(wert)
             except OverflowError:
                 raise ValueError(f"{name} ist zu groß") from None
+    elif typ is int:
+        if isinstance(wert, int) and not isinstance(wert, bool):
+            return wert
     elif isinstance(wert, typ):
         return wert
     raise TypeError(f"{name} muss {_TYPNAME[typ]} sein")
@@ -1083,9 +1099,21 @@ class Auftrag:
     zeiten: dict = field(default_factory=dict)
     messung: dict = field(default_factory=dict)
     ende_gemeldet: bool = False
+    # Feld abloesen der Anfrage (Start des Hooks in Epoch-ms, 0 ohne): Ein solcher Auftrag
+    # beendet die älteren Aufträge mit Vorrang seiner Quelle (Dienst._abloesen); abgeloest hat
+    # einer, den das traf, und seine Endzeile trägt dann den grund abgeloest
+    abloesen_ms: int = 0
+    abgeloest: bool = False
 
     def vorbei(self, runde: int) -> bool:
         return self.runde != runde or self.abbruch.is_set()
+
+    @property
+    def zeit_ms(self) -> int:
+        """Wann der Auftrag entstand, für „älter“ beim Ablösen: der Start des Hooks, sonst die
+        Uhrzeit des Aufrufs aus kette, sonst der Eingang; nie nach dem Eingang. Eine
+        Fortsetzung erbt die Werte ihres Originals."""
+        return min(self.abloesen_ms or self.kette_aufruf_ms or self.eingang_ms, self.eingang_ms)
 
 
 class Warteschlange(queue.Queue):
@@ -1158,6 +1186,12 @@ class Dienst:
         self.in_arbeit: Auftrag | None = None
         self.letzte_quelle = ""  # Quelle des zuletzt hoerbar gesprochenen Auftrags
         self._gestoppt: dict[str, float] = {}  # Quelle -> Zeitpunkt ihres letzten Stopps
+        # Quelle -> zeit_ms des jüngsten Auftrags mit abloesen: Ein Auftrag mit Vorrang dieser
+        # Quelle, der älter ist, endet bei der Übernahme (_uebernehmen). Das fängt auch einen,
+        # den _abloesen nicht sah (zwischen get und in_arbeit) oder der erst danach eintraf, weil
+        # sich zwei Aufträge derselben Quelle überholt haben. Nicht über _gestoppt, das träfe
+        # den ablösenden Auftrag mit
+        self._abgeloest: dict[str, int] = {}
         # Stopp kommt aus einem Verbindungs-Thread, Wiedergabe laeuft im Sprecher-Thread;
         # ohne Sperre schliessen beide denselben Stream (AttributeError in stop_stream).
         # Jeder Zugriff, der den Stream startet oder schliesst, laeuft deshalb darunter.
@@ -1398,8 +1432,11 @@ class Dienst:
             projekt = _feld(anfrage, "projekt", str, "").strip()
             # Leer oder nicht im Text: Der Auftrag läuft wie ohne, abgewiesen wird er nicht
             fest = _feld(anfrage, "fest", str, "").strip()
+            abloesen = _feld(anfrage, "abloesen", int, 0)
         except (TypeError, ValueError) as e:
             return {"ok": False, "fehler": str(e)}
+        if abloesen < 0:
+            return {"ok": False, "fehler": "abloesen darf nicht negativ sein"}
         if liefern and (warten or conn is None):
             return {"ok": False, "fehler": "liefern geht nicht zusammen mit warten"}
         if WINDOWS and not liefern:
@@ -1423,8 +1460,12 @@ class Dienst:
         auftrag = Auftrag(text=text, stimme=stimme, tempo=tempo, mit_atem=mit_atem,
                           runde=self.runde, lauter=lauter, quelle=quelle, ansage=ansage,
                           ziel=conn if liefern else None, vorrang=vorrang and not liefern,
-                          projekt=projekt, fest_text=fest)
+                          projekt=projekt, fest_text=fest,
+                          abloesen_ms=abloesen if quelle else 0)
         self._eingang_melden(auftrag, anfrage)
+        if auftrag.abloesen_ms:
+            # Vor dem Einreihen: Der neue Auftrag steht so nicht unter den Getroffenen
+            self._abloesen(auftrag)
         if liefern:
             return self._liefern(auftrag, conn)
         self.auftraege.put(auftrag)
@@ -1464,6 +1505,8 @@ class Dienst:
                  "vor_ihm": self.auftraege.qsize(), "in_arbeit": self.in_arbeit is not None,
                  "kalt": self.zustand == "lädt", "eingang_ms": auftrag.eingang_ms,
                  "mono_ms": round(auftrag.eingang * 1000)}
+        if auftrag.abloesen_ms:
+            werte["abloesen"] = True
         if auftrag.kette:
             werte["kette"] = auftrag.kette
             werte["client_ms"] = auftrag.eingang_ms - auftrag.kette_aufruf_ms
@@ -1475,11 +1518,14 @@ class Dienst:
 
     def _ende(self, auftrag: Auftrag, grund: str, werte: dict | None = None) -> None:
         """Endzeile Auftrag mit grund (fertig, abgebrochen, angehalten, still, gestoppt,
-        verfallen, fehler), höchstens einmal je Auftrag; werte kommen davor (ein fertiger
-        Auftrag hat seine Zeiten wie bisher)."""
+        abgeloest, verfallen, fehler), höchstens einmal je Auftrag; werte kommen davor (ein
+        fertiger Auftrag hat seine Zeiten wie bisher). Ein abgelöster Auftrag meldet abgeloest
+        statt abgebrochen oder gestoppt; spielte er noch zu Ende, bleibt es bei fertig."""
         if auftrag.ende_gemeldet:
             return
         auftrag.ende_gemeldet = True
+        if auftrag.abgeloest and grund in ("abgebrochen", "gestoppt"):
+            grund = "abgeloest"
         auftrag.zeiten.setdefault("ende", time.monotonic())
         zeile = dict(werte or {})
         zeile.update({"nr": auftrag.nr, "grund": grund, "eingang_ms": auftrag.eingang_ms})
@@ -1615,6 +1661,34 @@ class Dienst:
                 self.player.flush()
             return getroffen
 
+    def _abloesen(self, neu: Auftrag) -> None:
+        """Die Aufträge mit Vorrang der Quelle von neu beenden, die älter sind (zeit_ms): Eine
+        Rückfrage oder Freigabe ist erledigt, wenn dieselbe Sitzung weitergeht. Zuerst die
+        Grenze, die _uebernehmen prüft; dann unter der Player-Sperre, wie der Stopp je Quelle,
+        die wartenden, den abgeholten und den, der gerade spielt. Nur dann leert flush den
+        Puffer, sonst klänge dort eine andere Antwort. Ein gelieferter Auftrag hat nie Vorrang
+        und bleibt; eine Fortsetzung teilt abbruch mit ihrem Original."""
+        quelle, zeit = neu.quelle, neu.zeit_ms
+        if zeit > self._abgeloest.get(quelle, 0):
+            self._abgeloest[quelle] = zeit
+        getroffen = 0
+        with self._player_sperre:
+            with self.auftraege.mutex:
+                kandidaten = list(self.auftraege.queue)
+            aktuell = self.aktuell
+            for auftrag in {id(a): a for a in (*kandidaten, self.in_arbeit, aktuell)
+                            if a is not None}.values():
+                if (auftrag is neu or not auftrag.vorrang or auftrag.quelle != quelle
+                        or auftrag.zeit_ms >= zeit or auftrag.vorbei(self.runde)):
+                    continue
+                auftrag.abgeloest = True
+                auftrag.abbruch.set()
+                getroffen += 1
+                if auftrag is aktuell and auftrag.ziel is None and self.player is not None:
+                    self.player.flush()
+        if getroffen:
+            log.info("%d Auftrag/Aufträge mit Vorrang derselben Quelle abgelöst", getroffen)
+
     def _sprechendes_projekt(self) -> str:
         """Projekt des Auftrags, den der Dienst gerade spricht oder liefert, wie die Ansage es
         nennt; für die Statuszeile der App. Aus dem Merkmal einer fertigen Antwort, sonst aus
@@ -1646,6 +1720,11 @@ class Dienst:
         # als aktuell, oder sein Zeitpunkt steht schon in _gestoppt
         self.aktuell = auftrag
         if auftrag.quelle and auftrag.eingang <= self._gestoppt.get(auftrag.quelle, -1.0):
+            auftrag.abbruch.set()
+        if (auftrag.vorrang and auftrag.quelle
+                and auftrag.zeit_ms < self._abgeloest.get(auftrag.quelle, 0)):
+            # Ein jüngerer Auftrag derselben Quelle hat ihn schon abgelöst
+            auftrag.abgeloest = True
             auftrag.abbruch.set()
         if auftrag.vorbei(self.runde):
             self.aktuell = None
@@ -1999,7 +2078,8 @@ class Dienst:
             fertig=auftrag.fertig, abbruch=auftrag.abbruch, ergebnis=auftrag.ergebnis,
             fortsetzung=True, plan=plan, nummer=auftrag.nummer, vorrang=auftrag.vorrang,
             projekt=auftrag.projekt, fest=auftrag.fest, nr=auftrag.nr, kette=auftrag.kette,
-            kette_aufruf_ms=auftrag.kette_aufruf_ms, eingang_ms=auftrag.eingang_ms)
+            kette_aufruf_ms=auftrag.kette_aufruf_ms, eingang_ms=auftrag.eingang_ms,
+            abloesen_ms=auftrag.abloesen_ms)
         # Erst einreihen, dann als angehalten markieren: Sonst setzte niemand fertig, wenn
         # dazwischen etwas schiefginge
         self.auftraege.put(fortsetzung)
@@ -3140,6 +3220,10 @@ def main() -> int:
                              "einer anderen Quelle, die der Dienst gerade selbst spielt, hält "
                              "nach dem laufenden Satz an und folgt danach (für Rückfragen und "
                              "Freigaben)")
+    parser.add_argument("--abloesen", type=int, default=0, metavar="MS",
+                        help="mit --quelle: Aufträge mit Vorrang dieser Quelle beenden, die vor "
+                             "MS (Epoch-Millisekunden, etwa der Start des Hooks) entstanden; "
+                             "eine Rückfrage ist erledigt, wenn die Sitzung weitergeht")
     parser.add_argument("--fest", default="", metavar="TEIL",
                         help="fester Teil des Textes, etwa der Anfang einer Freigabe: Der Dienst "
                              "spielt ihn aus dem Vorrat, sobald er einmal gerechnet ist")
@@ -3236,6 +3320,8 @@ def main() -> int:
         anfrage["kette_senden_ms"] = _ms_epoch()
     if args.vorrang:
         anfrage["vorrang"] = True
+    if args.abloesen > 0 and args.quelle:
+        anfrage["abloesen"] = args.abloesen
     if args.fest.strip():
         anfrage["fest"] = args.fest
     if projekt and not args.datei:

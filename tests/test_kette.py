@@ -119,6 +119,40 @@ class Auswertung(unittest.TestCase):
         self.assertEqual(glieder["schlange|hinter_geliefert"]["n"], 1)
         self.assertNotIn("schlange|frei", glieder)
 
+    def test_wartezeit_nach_verursacher_und_rest_der_eigenen_ansage(self):
+        # Eine Rückfrage (30 s Ton) der Sitzung q1; während sie klingt, kommen ein gelieferter
+        # Auftrag einer anderen Sitzung und der Stop von q1. Der Stop wartet 25 s, davon 20 s
+        # bis zum Ende der Rückfrage; ihr Rest beim Eingang des Stops sind 20 s. Ein Warten
+        # über zehn Minuten (Pause am Mikrofon) zählt nicht
+        frage = {"nr": 10, "eingang_ms": 2_000_000, "quelle_k": "q1", "vorrang": True}
+        stop = {"nr": 11, "eingang_ms": 2_010_000, "quelle_k": "q1"}
+        fremd = {"nr": 12, "eingang_ms": 2_005_000, "quelle_k": "q2", "geliefert": True}
+        pause = {"nr": 13, "eingang_ms": 2_001_000, "quelle_k": "q3"}
+        dienst = [("Eingang", e) for e in (frage, fremd, stop, pause)] + [
+            ("Auftrag", {"nr": 10, "grund": "fertig", "eingang_ms": 2_000_000,
+                         "abgeholt_ms": 0, "ende_ms": 30_000}),
+            ("Auftrag", {"nr": 12, "grund": "fertig", "eingang_ms": 2_005_000,
+                         "abgeholt_ms": 25_000, "ende_ms": 26_000}),
+            ("Auftrag", {"nr": 11, "grund": "fertig", "eingang_ms": 2_010_000,
+                         "abgeholt_ms": 25_000, "ende_ms": 40_000}),
+            ("Auftrag", {"nr": 13, "grund": "fertig", "eingang_ms": 2_001_000,
+                         "abgeholt_ms": 700_000, "ende_ms": 710_000})]
+        self._schreiben([], dienst)
+        ergebnis = self._auswerten()
+        self.assertEqual(ergebnis["verursacher"], {
+            "geliefert hinter vorrang, fremde Sitzung":
+                {"n": 1, "summe_s": 25, "bis_ende_s": 25, "anteil_prozent": 50.0},
+            "normal hinter vorrang, eigene Sitzung":
+                {"n": 1, "summe_s": 25, "bis_ende_s": 20, "anteil_prozent": 50.0}})
+        self.assertEqual(ergebnis["rest_eigener_ansage"],
+                         {"n": 1, "summe_s": 20, "median_ms": 20_000})
+        ausgabe = io.StringIO()
+        with contextlib.redirect_stdout(ausgabe):
+            kette.main(["--hook-log", str(self.hook), "--dienst-log", str(self.dienst)])
+        self.assertIn("Rest der eigenen Ansage beim Eingang: 1 Fälle, Summe 20 s, Median 20000 ms",
+                      ausgabe.getvalue())
+        self.assertIn("normal hinter vorrang, eigene Sitzung", ausgabe.getvalue())
+
     def test_gezaehlt_statt_gerechnet(self):
         stop = {**HOOK, "kette": "bbbb0002", "ereignis": "stop", "transkript_ms": None}
         still = {**HOOK, "kette": "cccc0003", "ereignis": "stop"}

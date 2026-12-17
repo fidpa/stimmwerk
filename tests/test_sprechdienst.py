@@ -1179,6 +1179,189 @@ class Vorrang(unittest.TestCase):
             ([(f"Aus A. {self.S3}", True)], False)])
 
 
+@unittest.skipUnless(ABHAENGIG, "numpy und soundfile fehlen")
+class Abloesen(unittest.TestCase):
+    """Ein Auftrag mit abloesen (Stop, Rückfrage, Freigabe, Abbruch einer Sitzung) beendet die
+    älteren Aufträge mit Vorrang derselben Quelle: Sie sind erledigt. Gewöhnliche Antworten,
+    fremde Quellen, gelieferte und jüngere Aufträge bleiben (Backlog B15)."""
+
+    T = 1_797_500_000_000  # Epoch-ms, Start eines Hooks
+
+    def setUp(self):
+        import numpy as np
+        import sprechdienst
+        self.np = np
+        self.s = sprechdienst
+        self.dienst = sprechdienst.Dienst(Path(tempfile.gettempdir()) / "unbenutzt.sock", 60)
+        self.ordner = Path(tempfile.mkdtemp(prefix="abloesen"))
+        patch = unittest.mock.patch.object(sprechdienst, "LETZTE_PCM", self.ordner / "letzte.pcm")
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.addCleanup(shutil.rmtree, self.ordner, ignore_errors=True)
+
+    def _auftrag(self, quelle: str = "a", zeit: int = 0, vorrang: bool = False, **weitere):
+        """Auftrag, der zur Zeit T + zeit (ms) entstand."""
+        return self.s.Auftrag(text=weitere.pop("text", "Claude fragt, welche Farbe es sein soll."),
+                              stimme="erzaehler", tempo=1.0, mit_atem=True,
+                              runde=self.dienst.runde, quelle=quelle, vorrang=vorrang,
+                              eingang_ms=self.T + 60_000, abloesen_ms=self.T + zeit, **weitere)
+
+    def _reihe(self) -> list:
+        with self.dienst.auftraege.mutex:
+            return list(self.dienst.auftraege.queue)
+
+    def _endzeilen(self, protokoll) -> list[dict]:
+        return [json.loads(z.split("Auftrag: ", 1)[1]) for z in protokoll.output
+                if "Auftrag: " in z]
+
+    def test_trifft_wartende_abgeholte_und_laufende_mit_vorrang_derselben_quelle(self):
+        frage = self._auftrag(vorrang=True)
+        antwort = self._auftrag(zeit=1)  # gewöhnlich, bleibt (entschieden v0.7.0)
+        fremd = self._auftrag("b", zeit=2, vorrang=True)
+        for x in (antwort, frage, fremd):
+            self.dienst.auftraege.put(x)
+        # Gewöhnlich, aber vom Vorrang seiner Quelle auf Stufe VORRANG gezogen: zählt nicht
+        self.assertEqual(antwort.stufe, self.s.VORRANG)
+        abgeholt = self.dienst.in_arbeit = self._auftrag(zeit=3, vorrang=True)
+        laufend = self.dienst.aktuell = self._auftrag(zeit=4, vorrang=True)
+        player = self.dienst.player = PufferPlayer()
+        player.queue_audio(self.np.ones(10, self.np.float32))
+        player.start_stream()
+        with self.assertLogs("sprechdienst", "INFO") as protokoll:
+            self.dienst._abloesen(self._auftrag(zeit=10))
+        for x in (frage, abgeholt, laufend):
+            self.assertTrue(x.abgeloest and x.vorbei(self.dienst.runde))
+        for x in (antwort, fremd):
+            self.assertFalse(x.abgeloest or x.vorbei(self.dienst.runde))
+        self.assertEqual(player.buffered_samples(), 0)  # der laufende ist stumm
+        self.assertIn("3 Auftrag/Aufträge", "\n".join(protokoll.output))
+
+    def test_kein_flush_ohne_eigenen_laufenden_auftrag(self):
+        # Gerade spielt eine andere Sitzung: Ihr Ton bleibt, auch wenn Wartende abgelöst werden
+        self.dienst.auftraege.put(self._auftrag(vorrang=True))
+        self.dienst.aktuell = self._auftrag("b", vorrang=True)
+        player = self.dienst.player = PufferPlayer()
+        player.queue_audio(self.np.ones(10, self.np.float32))
+        self.dienst._abloesen(self._auftrag(zeit=10))
+        self.assertEqual(player.buffered_samples(), 10)
+
+    def test_juengere_und_gelieferte_bleiben(self):
+        juenger = self._auftrag(zeit=20, vorrang=True)
+        self.dienst.auftraege.put(juenger)
+        geliefert = self.dienst.aktuell = self._auftrag(ziel=unittest.mock.Mock())
+        self.dienst._abloesen(self._auftrag(zeit=10))
+        self.assertFalse(juenger.vorbei(self.dienst.runde))
+        self.assertFalse(geliefert.vorbei(self.dienst.runde))
+        geliefert.ziel.shutdown.assert_not_called()
+
+    def test_aelterer_der_spaeter_eintrifft_endet_bei_der_uebernahme(self):
+        # Zwei Freigaben derselben Sitzung haben sich auf dem Weg überholt
+        self.dienst._abloesen(self._auftrag(zeit=10))
+        aelter = self._auftrag(zeit=5, vorrang=True)
+        juenger = self._auftrag(zeit=15, vorrang=True)
+        gewoehnlich = self._auftrag(zeit=5)
+        with self.assertLogs("sprechdienst", "INFO") as protokoll:
+            self.assertFalse(self.dienst._uebernehmen(aelter))
+        self.assertTrue(aelter.fertig.is_set())
+        self.assertEqual([z["grund"] for z in self._endzeilen(protokoll)], ["abgeloest"])
+        self.assertTrue(self.dienst._uebernehmen(juenger))
+        self.assertTrue(self.dienst._uebernehmen(gewoehnlich))
+        # Die Grenze geht nie zurück
+        self.dienst._abloesen(self._auftrag(zeit=1))
+        self.assertEqual(self.dienst._abgeloest["a"], self.T + 10)
+
+    def test_luecke_zwischen_abholen_und_in_arbeit(self):
+        frage = self._auftrag(vorrang=True)
+        self.dienst.auftraege.put(frage)
+        self.assertIs(self.dienst.auftraege.get_nowait(), frage)  # in keiner Liste
+        self.dienst._abloesen(self._auftrag(zeit=10))
+        self.assertFalse(frage.vorbei(self.dienst.runde))
+        self.assertFalse(self.dienst._uebernehmen(frage))
+        self.assertTrue(frage.abgeloest)
+
+    def test_fortsetzung_teilt_den_abbruch(self):
+        frage = self._auftrag(vorrang=True)
+        rest = self._auftrag(vorrang=True, fortsetzung=True, plan=[("Satz.", True)],
+                             abbruch=frage.abbruch, fertig=frage.fertig,
+                             ergebnis=frage.ergebnis)
+        self.dienst.auftraege.put(rest)
+        self.dienst._abloesen(self._auftrag(zeit=10))
+        self.assertTrue(frage.vorbei(self.dienst.runde) and rest.vorbei(self.dienst.runde))
+        with self.assertLogs("sprechdienst", "INFO") as protokoll:
+            self.assertFalse(self.dienst._uebernehmen(self.dienst.auftraege.get_nowait()))
+        zeile, = self._endzeilen(protokoll)
+        self.assertEqual((zeile["grund"], zeile.get("fortsetzung")), ("abgeloest", True))
+        self.assertTrue(frage.ergebnis["abgebrochen"])
+
+    def test_zeit_ms(self):
+        a = self.s.Auftrag(text="x", stimme="erzaehler", tempo=1.0, mit_atem=True, runde=0,
+                           eingang_ms=self.T)
+        self.assertEqual(a.zeit_ms, self.T)
+        a.kette_aufruf_ms = self.T - 5
+        self.assertEqual(a.zeit_ms, self.T - 5)
+        a.abloesen_ms = self.T - 9
+        self.assertEqual(a.zeit_ms, self.T - 9)
+        a.abloesen_ms = self.T + 9  # nie nach dem Eingang
+        self.assertEqual(a.zeit_ms, self.T)
+
+    def test_protokoll_und_eingang(self):
+        stimme = self.s.qwen.DEFAULT_VOICE
+        for wert in ("1", True, -1, 1.5):
+            antwort = self.dienst._bearbeiten({"cmd": "sprich", "text": "Hallo.", "quelle": "a",
+                                               "stimme": stimme, "abloesen": wert})
+            self.assertFalse(antwort["ok"], wert)
+        self.assertEqual(self.dienst.auftraege.qsize(), 0)
+        frage = self._auftrag(vorrang=True)
+        self.dienst.auftraege.put(frage)
+        with self.assertLogs("sprechdienst", "INFO") as protokoll:
+            antwort = self.dienst._bearbeiten({"cmd": "sprich", "text": "Fertig.", "quelle": "a",
+                                               "stimme": stimme, "abloesen": self.T + 10})
+        self.assertTrue(antwort["ok"])
+        self.assertTrue(frage.abgeloest)
+        eingang = json.loads(next(z for z in protokoll.output if "Eingang: " in z)
+                             .split("Eingang: ", 1)[1])
+        self.assertTrue(eingang["abloesen"])
+        # Ohne Quelle wirkt abloesen nicht: Es gäbe nichts, dem es gehört
+        andere = self._auftrag("", vorrang=True)
+        self.dienst.auftraege.put(andere)
+        self.dienst._bearbeiten({"cmd": "sprich", "text": "Fertig.", "stimme": stimme,
+                                 "abloesen": self.T + 10})
+        self.assertFalse(andere.abgeloest)
+        self.assertNotIn("", self.dienst._abgeloest)
+
+    def test_im_ablaufen_eines_vorrangs(self):
+        # Ein Vorrang läuft ohne Prüfstellen ab (wait_for_drain); flush beendet das Warten
+        frage = self._auftrag(vorrang=True,
+                              text="Claude fragt, welche Farbe es sein soll. Erstens Rot.")
+        player = self.dienst.player = PufferPlayer()
+        self.dienst.auftraege.put(frage)
+        self.assertIs(self.dienst.auftraege.get_nowait(), frage)
+        self.dienst.aktuell = frage
+        patch = unittest.mock.patch.object(self.s.qwen, "synthesize_chunk",
+                                           return_value=self.np.ones(2400, self.np.float32))
+        patch.start()
+        self.addCleanup(patch.stop)
+        with self.assertLogs("sprechdienst", "INFO") as protokoll:
+            faden = threading.Thread(target=self.dienst._ausgeben,
+                                     args=(None, frage, None, "", None), daemon=True)
+            faden.start()
+            self.assertTrue(_warten_bis(lambda: player.stream is not None))
+            self.dienst._abloesen(self._auftrag(zeit=10))
+            faden.join(timeout=5)
+        self.assertFalse(faden.is_alive())
+        zeile, = self._endzeilen(protokoll)
+        self.assertEqual(zeile["grund"], "abgeloest")
+        self.assertTrue(frage.ergebnis["abgebrochen"])
+        self.assertEqual(player.buffered_samples(), 0)
+
+    def test_fertig_gespielt_bleibt_fertig(self):
+        frage = self._auftrag(vorrang=True)
+        frage.abgeloest = True
+        with self.assertLogs("sprechdienst", "INFO") as protokoll:
+            self.dienst._ende(frage, "fertig")
+        self.assertEqual(self._endzeilen(protokoll)[0]["grund"], "fertig")
+
+
 class Abfrage:
     """Ersatz für mikrofon.py in der Wache: Gerät und Prozesse stellt der Test. Mit einmal
     liefert die Prozessabfrage ihren Treffer nur beim ersten Mal (ein kurzer Zugriff)."""
