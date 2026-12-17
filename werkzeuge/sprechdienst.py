@@ -70,7 +70,9 @@ Aufbau:
       Bundle ersetzt hat, endet der Dienst, sobald er KERN_RUHE Sekunden nichts zu tun hatte;
       der nächste Auftrag startet den neuen Stand.
     - Wiedergabe über den AudioPlayer von mlx-audio (sounddevice, gepuffert), auf dem Gerät aus
-      SPRECHEN_AUSGABE (ausgabe_waehlen), sonst dem Standardgerät. Mit --liefern spielt der
+      SPRECHEN_AUSGABE (ausgabe_waehlen), sonst dem Standardgerät. Lässt sich der Stream nicht
+      öffnen, startet der Dienst PortAudio einmal je Auftrag neu und versucht es noch einmal;
+      eine Folge solcher Aufträge meldet er als gestört (AUSGABE_NEUSTART). Mit --liefern spielt der
       Dienst nichts ab, sondern schreibt den Ton Satz für Satz als 16-Bit-PCM (24 kHz, mono)
       nach stdout. Über ssh aufgerufen, rechnet so ein Mac oder ein Linux-Rechner mit
       NVIDIA-Karte für ein anderes Gerät, das den Ton selbst abspielt; Warteschlange und Stopp
@@ -140,6 +142,10 @@ Protokoll: eine JSON-Zeile je Verbindung, eine JSON-Zeile als Antwort.
     dazu mikrofon mit an (Schalter), abfrage ("ok", "unbekannt", "fehlt"; "ungeprüft" vor der
     ersten Abfrage), belegt (Programme, nur in der Pause) und seit_s (Dauer der Pause oder null),
     dazu projekt: das Projekt des Auftrags, der gerade spricht, wie die Ansage es nennt (sonst "").
+    ausgabe nennt die eigene Tonausgabe: gestoert (ab AUSGABE_GESTOERT_AB lokalen Aufträgen in
+    Folge ohne Stream), fehler_in_folge, seit_ms (Epoch-ms des ersten davon oder null), meldung
+    (die letzte), neustarts (geglückte Neustarts von PortAudio seit dem Start) und haengt
+    (PortAudio hing beim Neustart, der Dienst öffnet keinen Stream mehr).
     letzter_auftrag (wie das Ergebnis mit warten) nennt unter atemzuege die abgesenkten
     Atemzüge; null heißt, es wurde nicht abgesenkt (mit_atem, Absenkung aus oder gescheitert).
     Wurde ein Auftrag für einen Vorrang angehalten, trägt sein erster Teil "angehalten": true,
@@ -152,8 +158,9 @@ Protokoll: eine JSON-Zeile je Verbindung, eine JSON-Zeile als Antwort.
     Unter Windows trägt jede Anfrage zusätzlich "token" aus der Adressdatei.
     Neben dem Socket liegt, solange der Dienst läuft, sprechdienst.zustand mit einer JSON-Zeile
     {"zustand": "lädt" | "bereit" | "spricht" | "fehler", "pid": ..., "version": ..., "kern": ...},
-    in der Pause bei belegtem Mikrofon zusätzlich "mikrofon_belegt": [Programme], ersetzt bei
-    jedem Wechsel und beim Ende gelöscht. Die Mac-App beobachtet sie; nach einem
+    in der Pause bei belegtem Mikrofon zusätzlich "mikrofon_belegt": [Programme], bei gestörter
+    Tonausgabe "ausgabe_gestoert": {"seit_ms": ..., "fehler_in_folge": ...}, ersetzt bei jedem
+    Wechsel und beim Ende gelöscht. Die Mac-App beobachtet sie; nach einem
     Absturz bleibt sie liegen, die pid zeigt dann auf keinen Prozess mehr.
     Ein stopp mit quelle bricht nur die Aufträge mit derselben quelle ab, ohne quelle alle.
     Mit sonst_aktuell trifft er, wenn die quelle nichts hat, den Auftrag einer anderen, den
@@ -220,9 +227,26 @@ else:
                       or Path.home() / ".local" / "state") / "stimmwerk"
 DEFAULT_SOCKET = CACHE_ORDNER / "sprechdienst.sock"
 DEFAULT_LOG = LOG_ORDNER / "sprechdienst.log"
+# Protokolle ohne Grenze wuchsen um rund 3,5 MB je Woche (Backlog E). Ab PROTOKOLL_GRENZE Bytes
+# wird die Datei vor dem Start des Dienstes zu .1, die älteren rücken auf, mehr als
+# PROTOKOLL_ALTE fallen weg (protokoll_kuerzen; wiedergabe.log ebenso im Hook-Skript)
+PROTOKOLL_GRENZE = 2 * 1024 * 1024
+PROTOKOLL_ALTE = 3
 # Ausgabegerät für die eigene Wiedergabe (Name oder Nummer wie in sounddevice). Unter Linux kennt
 # PortAudio nur ALSA und nimmt gern ein HDMI-Gerät; aus der Umgebung oder der Einstellungsdatei
 AUSGABE_NAME = "SPRECHEN_AUSGABE"
+# Tonausgabe (Backlog E, Fehler am 10.12.2026): PortAudio liest die Geräteliste nur beim Import
+# von sounddevice. Bekommt ein Gerät danach eine neue Kennung (USB-Gerät aus und wieder an), meldet
+# jedes Öffnen "!obj" und PaErrorCode -9986, bis der Prozess endet; am 10.12. blieb so jede lokale
+# Antwort zwölf Stunden still. Scheitert das Öffnen, startet der Dienst PortAudio deshalb einmal je
+# Auftrag neu und versucht es noch einmal (Dienst._portaudio_neu, AUSGABE_NEUSTART False schaltet
+# das ab). Scheitern AUSGABE_GESTOERT_AB lokale Aufträge in Folge auch so, gilt die Ausgabe als
+# gestört: Status, Zustandsdatei und pruefen melden es, bis ein Stream wieder aufgeht. Hängt der
+# Neustart länger als PORTAUDIO_FRIST (Core Audio hing am 03.12.2026), fasst der Dienst PortAudio
+# bis zu seinem Ende nicht mehr an
+AUSGABE_NEUSTART = True
+AUSGABE_GESTOERT_AB = 2
+PORTAUDIO_FRIST = 5.0
 DEFAULT_TEMPO = 1.20  # wie vorlesen.sh: rund 150 Woerter pro Minute
 LEERLAUF = 20 * 60  # Sekunden ohne Auftrag, danach beendet sich der Dienst
 # Abweichende Leerlaufzeit (leerlauf_vorgabe): aus der Umgebung oder aus der Einstellungsdatei
@@ -432,11 +456,49 @@ def mit_lautstaerke(basis):
             # bis zum nächsten Start, in Sekunden
             self.leer_seit = None
             self.luecken = 0.0
+            # Tonausgabe, gesetzt vom Dienst: neu_starten(fehler) startet PortAudio neu und gibt
+            # True, wenn ein zweiter Versuch lohnt; geoeffnet() meldet einen offenen Stream.
+            # neustart_versucht gilt je Auftrag (zurückgesetzt mit den Messpunkten),
+            # oeffnen_fehler ist die Ausnahme, mit der das Öffnen zuletzt scheiterte; an ihr
+            # erkennt der Dienst einen Auftrag ohne Stream. gesperrt: PortAudio hing beim
+            # Neustart, jeder weitere Aufruf könnte ebenso hängen
+            self.neu_starten = None
+            self.geoeffnet = None
+            self.neustart_versucht = False
+            self.oeffnen_fehler = None
+            self.gesperrt = False
+
+        def _oeffnen(self):
+            """Stream des AudioPlayer öffnen; scheitert das, einmal je Auftrag PortAudio neu
+            starten und noch einmal versuchen. Die Ausnahme kommt unverändert beim Aufrufer an
+            und steht in oeffnen_fehler."""
+            if self.gesperrt:
+                self.oeffnen_fehler = OSError("PortAudio hing beim Neustart, der Dienst öffnet "
+                                              "keinen Stream mehr; sprechen.sh --beenden")
+                raise self.oeffnen_fehler
+            try:
+                super().start_stream()
+            # Jeder Fehler beim Öffnen: PortAudioError, ValueError bei einem unbekannten Gerät
+            except Exception as e:
+                self.oeffnen_fehler = e
+                if self.neustart_versucht or self.neu_starten is None:
+                    raise
+                self.neustart_versucht = True
+                if not self.neu_starten(e):
+                    raise
+                try:
+                    super().start_stream()
+                except Exception as e2:  # wie oben, nach dem Neustart
+                    self.oeffnen_fehler = e2
+                    raise
+            self.oeffnen_fehler = None
+            if self.geoeffnet is not None:
+                self.geoeffnet()
 
         def start_stream(self):
             # Die Messung in eigenen try-Blöcken vor und nach dem Start: Sie darf ihn nie
             # verhindern. Der Start selbst steht außerhalb, ein Fehler dort (kein Ausgabegerät)
-            # soll wie bisher den Auftrag scheitern lassen
+            # soll den Auftrag scheitern lassen, nach einem Neustart von PortAudio (_oeffnen)
             grund, self.start_grund = self.start_grund, None
             erster = False
             try:
@@ -455,7 +517,7 @@ def mit_lautstaerke(basis):
                         "faktor": round(self.faktor * self.blende, 3)}
             except Exception:  # jeder Fehler der Messung, der Start geht vor
                 pass
-            super().start_stream()
+            self._oeffnen()
             if erster:
                 try:
                     stream = self.stream
@@ -695,9 +757,14 @@ def leerlauf_vorgabe() -> float:
 def ausgabe_waehlen() -> None:
     """Setzt das Ausgabegerät von sounddevice auf AUSGABE_NAME (Umgebung, sonst
     Einstellungsdatei), eine Zahl als Nummer, sonst als Name. Ohne Wert bleibt das Standardgerät.
-    Ein unbekanntes Gerät meldet erst die Wiedergabe; das steht dann im Protokoll."""
+    Ein unbekanntes Gerät meldet erst die Wiedergabe; das steht dann im Protokoll. Nach einem
+    Neustart von PortAudio liest es die Einstellung neu; nennt sie kein Gerät mehr, gilt wieder
+    das Standardgerät."""
     wert = os.environ.get(AUSGABE_NAME) or _aus_konfig(AUSGABE_NAME) or None
     if wert is None:
+        sd = sys.modules.get("sounddevice")
+        if sd is not None:
+            sd.default.device = (None, None)
         return
     import sounddevice as sd
     sd.default.device = (None, int(wert) if wert.isdigit() else wert)
@@ -1234,6 +1301,14 @@ class Dienst:
         self._geweckt = threading.Event()  # weckt den Sprecher am Ende der Pause
         self._abfrage_bitte = threading.Event()  # der Sprecher bittet die Wache um eine Runde
         self._abfrage_fertig = threading.Event()
+        # Tonausgabe (AUSGABE_GESTOERT_AB): lokale Aufträge in Folge, die keinen Stream öffnen
+        # konnten, seit wann (Epoch-ms) und mit welcher Meldung; geglückte Neustarts von
+        # PortAudio; hing einer, bleibt PortAudio bis zum Ende des Dienstes unberührt
+        self.ausgabe_fehler = 0
+        self.ausgabe_seit_ms: int | None = None
+        self.ausgabe_meldung = ""
+        self.portaudio_neustarts = 0
+        self.portaudio_haengt = False
 
     # Netz
     def laufen(self) -> int:
@@ -1341,6 +1416,9 @@ class Dienst:
                       "kern": str(SCRIPT)}
             if self.pause:
                 inhalt["mikrofon_belegt"] = list(self.mikrofon_belegt)
+            if self._ausgabe_gestoert():
+                inhalt["ausgabe_gestoert"] = {"seit_ms": self.ausgabe_seit_ms,
+                                              "fehler_in_folge": self.ausgabe_fehler}
             ziel = self.zustand_datei()
             neu = ziel.with_name(f".{ziel.name}.{os.getpid()}")
             try:
@@ -1400,7 +1478,8 @@ class Dienst:
                     "ladezeit_s": round(self.ladezeit, 1), "spricht": self.spricht,
                     "warteschlange": self.auftraege.qsize(), "letzter_auftrag": self.letzter,
                     "version": self.version, "kern": str(SCRIPT), "atem": self.atem,
-                    "mikrofon": self._mikrofon_status(), "projekt": self._sprechendes_projekt()}
+                    "mikrofon": self._mikrofon_status(), "projekt": self._sprechendes_projekt(),
+                    "ausgabe": self._ausgabe_status()}
         if cmd == "stopp":
             try:
                 quelle = _feld(anfrage, "quelle", str, "")
@@ -1547,6 +1626,9 @@ class Dienst:
             player.starts = 0
             player.leer_seit = None
             player.luecken = 0.0
+            # Je Auftrag ein Neustart von PortAudio (Player._oeffnen)
+            player.neustart_versucht = False
+            player.oeffnen_fehler = None
 
     def _start_grund(self, grund: str) -> None:
         """Grund für den nächsten start_stream, den der Dienst selbst auslöst."""
@@ -1765,6 +1847,8 @@ class Dienst:
         if not WINDOWS:
             ausgabe_waehlen()
             self.player = mit_lautstaerke(AudioPlayer)(sample_rate=qwen.SAMPLE_RATE)
+            self.player.neu_starten = self._portaudio_neu
+            self.player.geoeffnet = self._ausgabe_geoeffnet
             threading.Thread(target=self._lautstaerke_wache, daemon=True).start()
             if self.plattform == "darwin":
                 # Lädt mikrofon.py im eigenen Thread; der Sprecher fragt Core Audio nie selbst
@@ -1826,6 +1910,8 @@ class Dienst:
                 # Ohne das endete der Sprecher-Thread, etwa wenn kein Ausgabegeraet da ist,
                 # und der Dienst naehme weiter Auftraege an, ohne je zu sprechen
                 log.exception("Auftrag gescheitert")
+                if e is getattr(self.player, "oeffnen_fehler", None):
+                    self._ausgabe_gescheitert(e)
                 self._ende(auftrag, "fehler")
                 # An Ort und Stelle: Eine Fortsetzung teilt das Ergebnis mit dem Original
                 auftrag.ergebnis.clear()
@@ -1848,6 +1934,88 @@ class Dienst:
                     # Angehalten: Die Fortsetzung teilt das Event und setzt es am Ende
                     auftrag.fertig.set()
                 self._zustand_melden()
+
+    # Tonausgabe (AUSGABE_NEUSTART, AUSGABE_GESTOERT_AB)
+    def _ausgabe_gestoert(self) -> bool:
+        return self.ausgabe_fehler >= AUSGABE_GESTOERT_AB
+
+    def _ausgabe_status(self) -> dict:
+        return {"gestoert": self._ausgabe_gestoert(), "fehler_in_folge": self.ausgabe_fehler,
+                "seit_ms": self.ausgabe_seit_ms, "meldung": self.ausgabe_meldung,
+                "neustarts": self.portaudio_neustarts, "haengt": self.portaudio_haengt}
+
+    def _ausgabe_gescheitert(self, fehler: Exception) -> None:
+        """Im Sprecher-Thread: Ein lokaler Auftrag endete, weil sich kein Stream öffnen ließ,
+        auch nicht nach dem Neustart von PortAudio. Gelieferte Aufträge öffnen keinen und kommen
+        nicht hierher. Die Zustandsdatei schreibt der Sprecher danach ohnehin."""
+        self.ausgabe_fehler += 1
+        if self.ausgabe_seit_ms is None:
+            self.ausgabe_seit_ms = time.time_ns() // 1_000_000
+        self.ausgabe_meldung = str(fehler)[:300]
+        if self.ausgabe_fehler == AUSGABE_GESTOERT_AB:
+            seit = time.strftime("%H:%M", time.localtime(self.ausgabe_seit_ms / 1000))
+            log.error("Tonausgabe gestört: %d lokale Aufträge in Folge ohne Stream, seit %s; "
+                      "gelieferte Aufträge laufen weiter, sprechen.sh --beenden startet den "
+                      "Dienst neu", self.ausgabe_fehler, seit)
+
+    def _ausgabe_geoeffnet(self) -> None:
+        """Vom Player nach jedem geöffneten Stream: hebt eine Folge von Fehlern auf."""
+        if not self.ausgabe_fehler:
+            return
+        war_gestoert = self._ausgabe_gestoert()
+        log.info("Tonausgabe wieder da nach %d lokalen Aufträgen ohne Stream",
+                 self.ausgabe_fehler)
+        self.ausgabe_fehler, self.ausgabe_seit_ms, self.ausgabe_meldung = 0, None, ""
+        if war_gestoert:
+            self._zustand_melden()
+
+    def _portaudio_neu(self, fehler: Exception) -> bool:
+        """Vom Player, wenn ein Stream nicht aufging (unter _player_sperre, also ohne offenen
+        Stream): PortAudio beenden und neu starten, damit es die Geräteliste neu liest, und das
+        Ausgabegerät neu setzen. True, wenn ein zweiter Versuch lohnt. Nachgestellt am
+        17.12.2026 mit einem Aggregatgerät, das gelöscht und neu angelegt wurde: dieselben
+        Meldungen wie am 10.12. ("!obj", -10851, -9986), nach dem Neustart ging der Stream
+        auf. Rund 0,2 s; in einem eigenen Thread mit PORTAUDIO_FRIST, weil Core Audio hängen
+        kann (03.12.2026)."""
+        sd = sys.modules.get("sounddevice")
+        if not AUSGABE_NEUSTART or self.portaudio_haengt or sd is None:
+            return False
+        log.warning("Stream nicht geöffnet (%s), PortAudio startet neu", fehler)
+        start = time.monotonic()
+        ergebnis: list = []
+
+        def neu() -> None:
+            try:
+                sd._terminate()
+                sd._initialize()
+                ausgabe_waehlen()
+                ergebnis.append(None)
+            # Breit: Jeder Fehler soll beim Sprecher ankommen, der Thread endet sonst still
+            except Exception as e:
+                ergebnis.append(e)
+
+        thread = threading.Thread(target=neu, daemon=True)
+        thread.start()
+        thread.join(PORTAUDIO_FRIST)
+        if thread.is_alive():
+            self.portaudio_haengt = True
+            if self.player is not None:
+                self.player.gesperrt = True
+            log.error("PortAudio antwortet nach %g s nicht; der Dienst öffnet keinen Stream "
+                      "mehr, sprechen.sh --beenden startet ihn neu", PORTAUDIO_FRIST)
+            return False
+        if ergebnis[0] is not None:
+            log.error("PortAudio nicht neu gestartet: %s", ergebnis[0])
+            return False
+        self.portaudio_neustarts += 1
+        try:
+            name = sd.query_devices(sd.default.device[1])["name"]
+        # Nur für das Protokoll; ein unbekanntes Gerät meldet der zweite Versuch
+        except Exception:
+            name = "?"
+        log.info("PortAudio neu gestartet in %d ms, Ausgabe %s",
+                 round((time.monotonic() - start) * 1000), name)
+        return True
 
     def _rechenweg_tot(self) -> bool:
         """Windows: Lebt der Decoder-Prozess nicht mehr, scheitert jeder weitere Satz. Dann meldet
@@ -3123,6 +3291,51 @@ def datei_schreiben(anfrage: dict) -> Path | None:
     return ziel
 
 
+def protokoll_kuerzen(pfad: Path, grenze: int = PROTOKOLL_GRENZE,
+                      alte: int = PROTOKOLL_ALTE) -> None:
+    """Ist pfad größer als grenze, wird er zu pfad.1, pfad.1 zu pfad.2 und so fort; was über
+    alte hinausgeht, fällt weg. Unter einer Sperre auf pfad.lock mit erneuter Prüfung: Zwei
+    Aufrufer zugleich schöben sonst zweimal, und eine Generation ginge verloren; wer die Sperre
+    nicht bekommt, überlässt es dem anderen. Ein Prozess, der die alte Datei noch offen hat,
+    schreibt in pfad.1 weiter. Unter Windows scheitert das Umbenennen einer offenen Datei; dann
+    bleibt sie, und der nächste Aufruf versucht es wieder. Wie protokoll_kuerzen im
+    Hook-Skript."""
+    try:
+        if pfad.stat().st_size <= grenze:
+            return
+        with open(pfad.with_name(pfad.name + ".lock"), "a") as sperrdatei:
+            if not sperre.versuchen(sperrdatei):
+                return
+            if pfad.stat().st_size <= grenze:
+                return
+            for n in range(alte, 1, -1):
+                aelter = pfad.with_name(f"{pfad.name}.{n - 1}")
+                if aelter.exists():
+                    os.replace(aelter, pfad.with_name(f"{pfad.name}.{n}"))
+            os.replace(pfad, pfad.with_name(f"{pfad.name}.1"))
+    except FileNotFoundError:  # noch kein Protokoll
+        pass
+    except OSError as e:
+        log.warning("%s nicht gekürzt: %s", pfad, e)
+
+
+def _protokoll_abkoppeln() -> None:
+    """Nur für den Dienst: Das Protokoll geht über eine Kopie von stderr. sounddevice leitet
+    beim Import und bei jedem Neustart von PortAudio (_portaudio_neu) stderr für die Dauer von
+    Pa_Initialize nach /dev/null um; Zeilen anderer Threads gingen in dieser Zeit verloren, etwa
+    die Zeile Eingang des ersten Auftrags beim Kaltstart (Backlog B15; in einer Probe am
+    17.12.2026 9 Zeilen in rund 180 ms). Was Bibliotheken selbst nach stderr schreiben, bleibt
+    auf dem alten Weg."""
+    try:
+        kopie = os.fdopen(os.dup(sys.stderr.fileno()), "w", buffering=1, encoding="utf-8",
+                          errors="backslashreplace")
+    except (OSError, ValueError, AttributeError):  # stderr ohne Deskriptor
+        return
+    for handler in logging.getLogger().handlers:
+        if isinstance(handler, logging.StreamHandler) and handler.stream is sys.stderr:
+            handler.setStream(kopie)
+
+
 def _dienst_prozess(logdatei) -> None:
     """Dienst als eigenen Prozess starten, ohne geerbte Ein- und Ausgaben des Aufrufers (sonst
     wartet etwa Claude Code auf das Ende der Pipe). Unter Windows ohne Konsolenfenster, in eigener
@@ -3157,6 +3370,8 @@ def dienst_starten(warten: bool = True, gestartet: list | None = None) -> bool:
     if gestartet is not None:
         gestartet.append(True)
     DEFAULT_LOG.parent.mkdir(parents=True, exist_ok=True)
+    # Nur hier: Allein der Dienst schreibt dorthin, und er hält seine Datei bis zum Ende
+    protokoll_kuerzen(DEFAULT_LOG)
     with open(DEFAULT_LOG, "a", encoding="utf-8") as logdatei:
         _dienst_prozess(logdatei)
     if not warten:
@@ -3235,6 +3450,7 @@ def main() -> int:
     log.setLevel(logging.INFO)
 
     if args.dienst:
+        _protokoll_abkoppeln()
         leerlauf = args.leerlauf if args.leerlauf is not None else leerlauf_vorgabe()
         return Dienst(socket_pfad(), leerlauf).laufen()
 

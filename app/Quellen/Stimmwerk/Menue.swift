@@ -297,7 +297,8 @@ final class Menue: NSObject, NSMenuDelegate {
     }
 
     private func symbolSetzen() {
-        item.button?.image = Symbol.orgelpfeifen(zustand.lage, stumm: zustand.stumm)
+        item.button?.image = Symbol.orgelpfeifen(zustand.lage, stumm: zustand.stumm,
+                                                 gestoert: zustand.gestoert)
     }
 
     // MARK: Menü geht auf
@@ -705,13 +706,22 @@ final class Menue: NSObject, NSMenuDelegate {
            let belegt = mikrofon["belegt"] as? [String], !belegt.isEmpty {
             lage = Texte.dienstAngehalten(belegt)
         }
+        // Gestörte Tonausgabe geht vor: Jede Antwort, die hier spielen soll, bleibt still. Ein
+        // älterer Kern kennt das Feld nicht
+        var hilfe = ""
+        if let ausgabe = status["ausgabe"] as? [String: Any], ausgabe["gestoert"] as? Bool == true {
+            let seit = (ausgabe["seit_ms"] as? Double)
+                .map { Date(timeIntervalSince1970: $0 / 1000) }
+            lage = Texte.ausgabeGestoert(seit)
+            hilfe = Texte.ausgabeGestoertHilfe
+        }
         let version = status["version"] as? String ?? ""
         let ausApp = (status["kern"] as? String ?? "").contains(".app/Contents/Resources/")
         // Sichtbar nur der Zustand; Stand und Herkunft des Kerns für die Fehlersuche im Tooltip
         statuszeile.title = lage
-        statuszeile.toolTip = [version, ausApp ? Texte.ausDerApp : Texte.ausDemKlon]
+        kernStand = [version, ausApp ? Texte.ausDerApp : Texte.ausDemKlon]
             .filter { !$0.isEmpty }.joined(separator: " · ")
-        kernStand = statuszeile.toolTip ?? ""
+        statuszeile.toolTip = [hilfe, kernStand].filter { !$0.isEmpty }.joined(separator: "\n")
     }
 
     /// Welcher Kern spricht: der, auf den die Hooks zeigen (pruefen --json, hooks_kern), sonst

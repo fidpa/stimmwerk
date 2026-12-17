@@ -93,7 +93,9 @@ des Macs mit der App.
 **Zustand am Symbol:** Der Dienst schreibt bei jedem Wechsel `sprechdienst.zustand` neben seinen
 Socket (Docstring von `werkzeuge/sprechdienst.py`); die App beobachtet diesen Ordner und
 `~/.cache/stimmwerk/stumm`, statt im Takt zu fragen. Die vier Pfeifen stehen als Umriss für
-„aus“, gefüllt für „bereit“, mit Punkt für „lädt“ oder „spricht“, mit Schrägstrich für „stumm“.
+„aus“, gefüllt für „bereit“, mit Punkt für „lädt“ oder „spricht“, mit Schrägstrich für „stumm“,
+mit Ausrufezeichen rechts oben, solange der Dienst seine Tonausgabe als gestört meldet; die
+Statuszeile nennt dann die Uhrzeit, ab der Antworten auf diesem Mac still bleiben.
 Hat der Stummschalter eine Frist (`/sprechen stumm 30m`), heißt der Menüeintrag etwa „Stumm bis
 17:30“. Zur Frist löscht niemand die Datei; die App liest sie dann einmal neu, mit einem Timer
 auf die Wanduhr, der den Ruhezustand übersteht, und nach dem Aufwachen. Eine abgelaufene Frist

@@ -18,6 +18,8 @@ enum Lage {
 
 final class Zustand {
     private(set) var lage = Lage.aus
+    /// Der Dienst meldet die Tonausgabe als gestört (ausgabe_gestoert in der Zustandsdatei)
+    private(set) var gestoert = false
     private(set) var stumm = false
     /// Ende der Frist des Stummschalters; nil ohne Frist oder wenn nicht stumm
     private(set) var stummBis: Date?
@@ -46,6 +48,7 @@ final class Zustand {
     /// Dateien lesen; eine Zustandsdatei, deren Prozess nicht mehr lebt (Absturz), heißt aus
     func lesen() {
         var neu = Lage.aus
+        var neuGestoert = false
         let datei = Kennung.dienstOrdner.appendingPathComponent(Kennung.zustandDatei)
         if let daten = try? Data(contentsOf: datei),
            let objekt = try? JSONSerialization.jsonObject(with: daten) as? [String: Any],
@@ -57,11 +60,13 @@ final class Zustand {
             case "fehler": neu = .fehler
             default: neu = .aus
             }
+            neuGestoert = objekt["ausgabe_gestoert"] is [String: Any]
         }
         let (neuStumm, neuBis) = Zustand.stummLesen()
         fristStellen(neuBis)
-        if neu != lage || neuStumm != stumm || neuBis != stummBis {
+        if neu != lage || neuGestoert != gestoert || neuStumm != stumm || neuBis != stummBis {
             lage = neu
+            gestoert = neuGestoert
             stumm = neuStumm
             stummBis = neuBis
             geaendert?()

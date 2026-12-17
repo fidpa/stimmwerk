@@ -4,7 +4,8 @@
 // Pfeifen stehen für die Stimmen. Gezeichnet als Template-Bild (nur Schwarz und
 // Transparenz), damit macOS es in hellem und dunklem Modus selbst einfärbt. 18 × 18 Punkte,
 // Koordinaten von oben nach unten. Zustände ohne Farbe: Umriss (Dienst aus oder Fehler),
-// gefüllt (bereit), Punkt links oben (lädt oder spricht), Schrägstrich (stumm).
+// gefüllt (bereit), Punkt links oben (lädt oder spricht), Schrägstrich (stumm), Ausrufezeichen
+// rechts oben über der kürzesten Pfeife (Tonausgabe gestört).
 import AppKit
 
 enum Symbol {
@@ -17,7 +18,8 @@ enum Symbol {
     private static let fussUnten: CGFloat = 16.5  // Spitze des Fußes
     private static let labium = (oben: CGFloat(10.3), hoehe: CGFloat(1.1))  // ausgesparter Mund
 
-    static func orgelpfeifen(_ lage: Lage = .bereit, stumm: Bool = false) -> NSImage {
+    static func orgelpfeifen(_ lage: Lage = .bereit, stumm: Bool = false,
+                             gestoert: Bool = false) -> NSImage {
         let gefuellt = lage == .bereit || lage == .spricht
         let punkt = lage == .laedt || lage == .spricht
         let bild = NSImage(size: NSSize(width: 18, height: 18), flipped: true) { rahmen in
@@ -66,10 +68,17 @@ enum Symbol {
                 strich.lineWidth = 1.4
                 strich.stroke()
             }
+            if gestoert {
+                // Über der rechten Pfeife (Oberkante 7,5) ist Platz; Strich und Punkt wie ein
+                // Ausrufezeichen
+                NSBezierPath(roundedRect: NSRect(x: 14.6, y: 0.3, width: 1.8, height: 3.7),
+                             xRadius: 0.9, yRadius: 0.9).fill()
+                NSBezierPath(ovalIn: NSRect(x: 14.7, y: 4.6, width: 1.6, height: 1.6)).fill()
+            }
             return true
         }
         bild.isTemplate = true
-        bild.accessibilityDescription = Texte.symbolBeschreibung
+        bild.accessibilityDescription = gestoert ? Texte.symbolGestoert : Texte.symbolBeschreibung
         return bild
     }
 

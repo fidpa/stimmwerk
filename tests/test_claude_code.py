@@ -3913,6 +3913,78 @@ class KernImBundle(unittest.TestCase):
                          ("Dienst bereit", False))
 
 
+class Ausgabe(unittest.TestCase):
+    """Backlog E: die Zeile Ausgabe in pruefen aus dem Status des Dienstes (Tonausgabe gestört)
+    und wiedergabe.log mit Grenze (protokoll_kuerzen)."""
+
+    def setUp(self):
+        import claude_sprechen
+        self.c = claude_sprechen
+        self.tmp = Path(tempfile.mkdtemp(prefix="ausgabe"))
+        self.addCleanup(shutil.rmtree, self.tmp)
+
+    def test_zeile_in_pruefen(self):
+        seit = int(time.mktime((2026, 12, 10, 9, 38, 0, 0, 0, -1)) * 1000)
+        ok = {"gestoert": False, "fehler_in_folge": 0, "seit_ms": None, "meldung": "",
+              "neustarts": 0, "haengt": False}
+        status = {"ok": True, "zustand": "bereit", "ausgabe": ok}
+        self.assertIsNone(self.c._ausgabe_pruefen(status))
+        # Ein Dienst vor dieser Fassung, aus oder kaputt: keine Zeile
+        for anders in ({"ok": True, "zustand": "bereit"}, {"ok": True, "zustand": "aus"}, None):
+            self.assertIsNone(self.c._ausgabe_pruefen(anders))
+        text, problem, hinweis = self.c._ausgabe_pruefen(
+            {**status, "ausgabe": {**ok, "fehler_in_folge": 1, "seit_ms": seit,
+                                   "meldung": "PaErrorCode -9986"}})
+        self.assertEqual((problem, hinweis), (False, True))
+        self.assertEqual(text, "zuletzt ein Auftrag ohne Ton seit 09:38 (PaErrorCode -9986)")
+        text, problem, hinweis = self.c._ausgabe_pruefen(
+            {**status, "ausgabe": {**ok, "gestoert": True, "fehler_in_folge": 3,
+                                   "seit_ms": seit, "meldung": "PaErrorCode -9986"}})
+        self.assertEqual((problem, hinweis), (True, False))
+        self.assertTrue(text.startswith("Tonausgabe gestört seit 09:38: 3 lokale Aufträge"))
+        self.assertIn("sprechen.sh --beenden", text)
+        text, problem, _ = self.c._ausgabe_pruefen(
+            {**status, "ausgabe": {**ok, "haengt": True}})
+        self.assertTrue(problem)
+        self.assertIn("PortAudio hing", text)
+        self.assertEqual(self.c._ausgabe_pruefen({**status, "ausgabe": {**ok, "neustarts": 2}}),
+                         ("Tonausgabe ok, PortAudio 2-mal neu gestartet (siehe Protokoll)",
+                          False, False))
+
+    def test_generationen_ruecken_auf(self):
+        log = self.tmp / "wiedergabe.log"
+        for name, inhalt in (("wiedergabe.log", "jetzt" * 10), ("wiedergabe.log.1", "eins"),
+                             ("wiedergabe.log.3", "drei")):
+            (self.tmp / name).write_text(inhalt, encoding="utf-8")
+        self.c.protokoll_kuerzen(log, grenze=20, alte=3)
+        dateien = {p.name: p.read_text(encoding="utf-8") for p in self.tmp.iterdir()
+                   if not p.name.endswith(".lock")}
+        self.assertEqual(dateien, {"wiedergabe.log.1": "jetzt" * 10, "wiedergabe.log.2": "eins",
+                                   "wiedergabe.log.3": "drei"})
+
+    def test_wer_die_sperre_nicht_bekommt_kuerzt_nicht(self):
+        log = self.tmp / "wiedergabe.log"
+        log.write_text("lang" * 10, encoding="utf-8")
+        with open(self.tmp / "wiedergabe.log.lock", "a") as sperre:
+            self.c._sperren(sperre)
+            self.c.protokoll_kuerzen(log, grenze=20)
+        self.assertEqual(sorted(p.name for p in self.tmp.iterdir()),
+                         ["wiedergabe.log", "wiedergabe.log.lock"])
+
+    def test_protokollieren_kuerzt_vorher(self):
+        import functools
+        ordner = self.tmp / "stimmwerk"
+        ordner.mkdir()
+        (ordner / "wiedergabe.log").write_text("alt" * 10, encoding="utf-8")
+        with mock.patch.dict(os.environ, {"XDG_RUNTIME_DIR": str(self.tmp)}), \
+                mock.patch.object(self.c, "protokoll_kuerzen",
+                                  functools.partial(self.c.protokoll_kuerzen, grenze=20)):
+            self.c.protokollieren("neu")
+        self.assertEqual((ordner / "wiedergabe.log.1").read_text(encoding="utf-8"), "alt" * 10)
+        self.assertTrue((ordner / "wiedergabe.log").read_text(encoding="utf-8")
+                        .endswith("claude_sprechen: neu\n"))
+
+
 class Anzeige(unittest.TestCase):
     """Hook anzeige (MessageDisplay) als Subprozess und der Schalter marke [an|aus]."""
 

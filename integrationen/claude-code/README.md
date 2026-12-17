@@ -616,7 +616,7 @@ zuerst“). Ein Stoppwort beendet die Wiedergabe der eigenen Sitzung hier sofort
 Auftrag auf dem Mac. Läuft für die Sitzung nichts, stoppt es die Wiedergabe, die hier gerade
 klingt, was der Dienst auf dem Mac selbst abspielt, und, mit Gerätewahl, den Player auf jedem Gerät
 (unten); dafür baut es Verbindungen auf, parallel und je höchstens acht Sekunden. Eine andere
-Eingabe baut nie eine auf. Fehler der Wiedergabe stehen in `wiedergabe.log` im selben Ordner, jede Zeile mit Datum und Uhrzeit, dazu Auftrag, Beginn und Ende jeder Wiedergabe. Der Mac
+Eingabe baut nie eine auf. Fehler der Wiedergabe stehen in `wiedergabe.log` im selben Ordner, jede Zeile mit Datum und Uhrzeit, dazu Auftrag, Beginn und Ende jeder Wiedergabe. Ab 2 MB wird die Datei zu `wiedergabe.log.1`, die älteren rücken auf, mehr als drei fallen weg; ebenso `sprechdienst.log` beim Start des Dienstes. Der Mac
 muss wach und erreichbar sein; ist er es nicht, bleibt es still, und die Sitzung läuft weiter.
 
 ### Unter Windows
@@ -1104,6 +1104,10 @@ Rest der eigenen Ansage, der beim Eingang eines Auftrags derselben Sitzung noch 
 .venv/bin/python werkzeuge/kette.py --json                # maschinenlesbar
 ```
 
+Es liest beide Protokolle samt den älteren Generationen (`.1` bis `.3`). Reicht `--seit` weiter
+zurück als die früheste Zeile, sagt es das, weil die Zahlen sonst unvollständig wären, ohne es zu
+zeigen.
+
 Wo der Ton auf einem anderen Gerät klingt, endet die Messung beim Senden des ersten Stücks; ein
 Dienst auf einem anderen Gerät schreibt sein eigenes Protokoll ohne die Kennung dieses Hooks.
 
@@ -1111,6 +1115,7 @@ Dienst auf einem anderen Gerät schreibt sein eigenes Protokoll ohne die Kennung
 
 | Fehlerbild | Ursache | Lösung |
 |---|---|---|
+| Lokale Antworten bleiben still, `pruefen` meldet „Tonausgabe gestört“, das Symbol der App trägt ein Ausrufezeichen | Der Dienst konnte für mehrere Aufträge in Folge keinen Stream öffnen, auch nicht nach einem Neustart von PortAudio: Das Ausgabegerät fehlt, oder Core Audio hängt. Gelieferte Aufträge anderer Geräte laufen weiter. Am 10.12.2026 blieb so jede lokale Antwort zwölf Stunden still (`PaErrorCode -9986`, davor `'!obj'`); damals gab es den Neustart noch nicht, der eine tote Gerätekennung behebt | Ausgabegerät prüfen; `./sprechen.sh --beenden` oder in der App mit ⌥ „Dienst beenden“, der nächste Auftrag startet ihn neu. Meldet `pruefen`, PortAudio hänge, hilft nur der Neustart des Dienstes, notfalls von coreaudiod |
 | Nichts zu hören, obwohl `sprechdienst.log` jeden Auftrag mit `audio_s` über 0 und `"abgebrochen": false` meldet | Die Tonausgabe des Macs hängt unterhalb von Stimmwerk. Am 07.12.2026 war es SoundSource: Music und Browser klangen, Python, `afplay` und Telegram blieben stumm, auch über den eingebauten Lautsprecher | SoundSource beenden und neu starten; danach klang der laufende Dienst ohne eigenen Neustart wieder. Gegenprobe: `afplay /System/Library/Sounds/Ping.aiff` |
 | Keine Ansage, wenn Claude fragt oder auf eine Freigabe wartet | Hooks PreToolUse und PermissionRequest fehlen und die Freigabe kam vor Ablauf von rund sechs Sekunden, oder die Sitzung ist nicht im Gesprächsmodus | `pruefen`; den Grund nennen die Zeilen `Ansage … ohne Ton` und `Hinweis … ohne Ton` auf stderr der Hooks. Im Fernbetrieb brauchen sie dieselben Variablen wie der Stop-Hook |
 | Rückfrage nur als „Claude hat eine Frage an dich.“ | PreToolUse-Hook fehlt, die Ansage wäre länger als 400 Zeichen, oder der Text sah nach Zugangsdaten aus (dann eine Zeile in `wiedergabe.log`) | `pruefen`, `eintragen --ansage-warten` |

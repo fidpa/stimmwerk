@@ -17,6 +17,7 @@ import os
 import shutil
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -208,6 +209,30 @@ class Auswertung(unittest.TestCase):
         self._schreiben([HOOK], [("Eingang", EINGANG)])
         self.assertEqual(self._auswerten("--seit", "2026-12-08")["glieder"], {})
         self.assertNotEqual(self._auswerten("--seit", "01.01.1970")["glieder"], {})
+
+    def test_liest_aeltere_generationen(self):
+        # Hook und Eingang in der Generation .1, das Ende in der jüngsten Datei: so, wie es nach
+        # dem Kürzen mitten in einem Auftrag aussieht
+        self._schreiben([HOOK, ABSPIELEN], [("Eingang", EINGANG)])
+        self.hook.rename(self.tmp / "wiedergabe.log.1")
+        self.dienst.rename(self.tmp / "sprechdienst.log.1")
+        self.hook.write_text("", encoding="utf-8")
+        self.dienst.write_text(_zeile("10:00:02", "", "Auftrag", ENDE), encoding="utf-8")
+        self.assertEqual(kette.protokolle(self.dienst),
+                         [self.tmp / "sprechdienst.log.1", self.dienst])
+        self.assertEqual(self._auswerten()["glieder"]["summe|freigabe"]["median"], 2700)
+
+    def test_nennt_den_anfang_wenn_seit_davor_liegt(self):
+        t0 = int(time.mktime((2026, 12, 10, 12, 0, 0, 0, 0, -1)) * 1000)
+        self._schreiben([{**HOOK, "t0_ms": t0}], [("Eingang", {**EINGANG, "eingang_ms": t0})])
+        fehler = io.StringIO()
+        with contextlib.redirect_stderr(fehler):
+            self.assertEqual(self._auswerten("--seit", "2026-12-08")["protokolle_ab"],
+                             "10.12.2026")
+        self.assertIn("reichen nur bis 10.12.2026", fehler.getvalue())
+        with contextlib.redirect_stderr(io.StringIO()) as fehler:
+            self.assertNotIn("protokolle_ab", self._auswerten("--seit", "2026-12-10"))
+        self.assertEqual(fehler.getvalue(), "")
 
     def test_falscher_aufruf_und_fehlendes_protokoll(self):
         with contextlib.redirect_stderr(io.StringIO()):

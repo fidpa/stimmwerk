@@ -6,6 +6,42 @@ dokumentiert.
 Das Format orientiert sich an [Keep a Changelog](https://keepachangelog.com/de/1.1.0/),
 und dieses Projekt folgt [Semantic Versioning](https://semver.org/lang/de/).
 
+## [0.47.0] - 2026-12-17: Stumme Tonausgabe fällt auf
+
+### Hinzugefügt
+
+- **Der Dienst liest die Geräteliste neu, wenn sich die Tonausgabe nicht öffnen lässt.**
+  PortAudio kennt nur die Geräte vom Start des Dienstes. Bekommt ein Gerät danach eine neue
+  Kennung, etwa ein USB-Gerät, das aus- und wieder eingeschaltet wurde, scheiterte bisher jede
+  Antwort, die der Dienst selbst spielen sollte, mit `PaErrorCode -9986`, bis er neu startete.
+  Jetzt startet er PortAudio einmal je Auftrag neu, setzt das Ausgabegerät neu und versucht es
+  noch einmal. Das kostet nur im Fehlerfall Zeit. Hängt Core Audio dabei länger als 5 s, fasst
+  der Dienst PortAudio bis zu seinem Ende nicht mehr an.
+- **Eine gestörte Tonausgabe wird gemeldet.** Öffnet sich auch so für zwei lokale Aufträge in
+  Folge kein Stream, nennt `sprechen.sh --status` die Störung im neuen Feld `ausgabe`, die
+  Zustandsdatei trägt `ausgabe_gestoert`, und `pruefen` meldet unter „Ausgabe“ einen Fehler mit
+  Uhrzeit. Die Mac-App zeigt am Symbol ein Ausrufezeichen und in der Statuszeile „Tonausgabe
+  gestört seit …“. Aufträge, die der Dienst an andere Geräte liefert, zählen nicht mit und
+  laufen weiter. Der erste Stream, der wieder aufgeht, hebt die Meldung auf.
+- **Protokolle mit Grenze.** `sprechdienst.log` und `wiedergabe.log` werden ab 2 MB zu `.1`, die
+  älteren rücken auf, drei bleiben. Das Dienstprotokoll kürzt der Start des Dienstes, das
+  Protokoll der Wiedergabe das Hook-Skript vor dem Schreiben. `werkzeuge/kette.py` liest alle
+  Generationen und sagt es, wenn `--seit` weiter zurückreicht als das Protokoll.
+
+### Behoben
+
+- **Beim Kaltstart fehlte im Dienstprotokoll oft die Zeile `Eingang:` des ersten Auftrags.**
+  sounddevice leitet beim Import die Fehlerausgabe kurz nach `/dev/null` um, und genau dann
+  schrieb der Dienst die Zeile. Er schreibt sein Protokoll jetzt über eine Kopie der
+  Fehlerausgabe.
+
+### Gemessen
+
+- **Auf einem Mac mini M4 Pro mit macOS 27.3** ergab ein Aggregatgerät, das gelöscht und neu
+  angelegt wurde, dieselben Meldungen wie ein Ausfall, bei dem zwölf Stunden lang jede lokale
+  Antwort still blieb. Der Neustart von PortAudio dauerte 10 bis 11 ms, danach spielte der
+  Auftrag.
+
 ## [0.46.0] - 2026-12-17: Erledigte Rückfragen verstummen
 
 ### Hinzugefügt
@@ -1602,6 +1638,7 @@ es die Referenz bei jedem Satz neu kodiert.
 - **Test der Hörfassung** mit einem selbst erzeugten Test-PDF und erwarteter Ausgabe von
   `hoerfassung.py` und `pruefen.py`, als eigener Job in der CI
 
+[0.47.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.47.0
 [0.46.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.46.0
 [0.45.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.45.0
 [0.44.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.44.0

@@ -855,6 +855,328 @@ class SprecherUebersteht(unittest.TestCase):
         self.assertIn("kein Ausgabegerät", auftraege[0].ergebnis["fehler"])
 
 
+@unittest.skipUnless(ABHAENGIG, "numpy und soundfile fehlen")
+class Ausgabe(unittest.TestCase):
+    """Tonausgabe (Backlog E, Fehler am 10.12.2026): Scheitert das Öffnen des Streams, startet
+    der Dienst PortAudio einmal je Auftrag neu und versucht es noch einmal. Scheitern
+    AUSGABE_GESTOERT_AB lokale Aufträge in Folge, melden Status und Zustandsdatei die Ausgabe
+    als gestört, bis ein Stream wieder aufgeht. Gelieferte Aufträge öffnen keinen Stream und
+    zählen nicht. sounddevice, mlx-audio und das Atem-Modell ersetzt der Test; die Aufträge
+    laufen durch _sprecher, so wie der Dienst den Player verdrahtet."""
+
+    def setUp(self):
+        import types
+
+        import numpy as np
+        import sprechdienst
+        self.s = sprechdienst
+        self.ordner = Path(tempfile.mkdtemp(prefix="ausgabe"))
+        self.addCleanup(shutil.rmtree, self.ordner, True)
+        # kaputt: Öffnen scheitert wie am 10.12.; heilt: der Neustart von PortAudio behebt es
+        # (tote Gerätekennung), sonst nicht (Gerät fehlt)
+        self.geraet = {"kaputt": False, "heilt": False, "geoeffnet": 0, "neustarts": 0}
+        self.haengt = threading.Event()
+        self.haengt.set()
+        self.addCleanup(self.haengt.set)
+        geraet, haengt = self.geraet, self.haengt
+
+        class Basis:
+            """Wie der AudioPlayer von mlx-audio, soweit start_stream und flush."""
+
+            def __init__(self, sample_rate=24000):
+                self.sample_rate = sample_rate
+                self.arrival_rate = sample_rate
+                self.min_buffer_seconds = 1.5
+                self.playing = False
+                self.stream = None
+
+            def buffered_samples(self):
+                return 0
+
+            def start_stream(self):
+                if geraet["kaputt"]:
+                    raise OSError("Error opening OutputStream: Internal PortAudio error "
+                                  "[PaErrorCode -9986]")
+                geraet["geoeffnet"] += 1
+                self.playing = True
+                self.stream = types.SimpleNamespace(latency=0.01, device=4)
+
+            def stop_stream(self, *, abort=False):
+                self.playing = False
+                self.stream = None
+
+            def flush(self):
+                self.stop_stream()
+
+        def initialize():
+            haengt.wait()
+            geraet["neustarts"] += 1
+            if geraet["heilt"]:
+                geraet["kaputt"] = False
+
+        def modul(name, **inhalt):
+            m = types.ModuleType(name)
+            m.__dict__.update(inhalt)
+            return m
+
+        self.basis = Basis
+        self.sd = modul("sounddevice", _terminate=lambda: None, _initialize=initialize,
+                        default=types.SimpleNamespace(device=(None, None)),
+                        query_devices=lambda *_: {"name": "Attrappe"})
+        attrappen = {
+            "sounddevice": self.sd,
+            "mlx_audio": modul("mlx_audio"),
+            "mlx_audio.tts": modul("mlx_audio.tts"),
+            "mlx_audio.tts.audio_player": modul("mlx_audio.tts.audio_player", AudioPlayer=Basis),
+            "mlx_audio.tts.utils": modul("mlx_audio.tts.utils", load_model=lambda _: object()),
+            "mlx_audio.utils": modul("mlx_audio.utils",
+                                     load_audio=lambda *_, **__: np.zeros(10, np.float32)),
+            "atem": modul("atem", attenuate=None, load=lambda: None),
+        }
+        umgebung = {k: v for k, v in os.environ.items() if k != sprechdienst.AUSGABE_NAME}
+        for patch in (unittest.mock.patch.dict(sys.modules, attrappen),
+                      unittest.mock.patch.dict(os.environ, umgebung, clear=True),
+                      unittest.mock.patch.object(sprechdienst, "_aus_konfig", lambda _: None),
+                      unittest.mock.patch.object(sprechdienst, "PORTAUDIO_FRIST", 0.3)):
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.dienst = sprechdienst.Dienst(self.ordner / "s.sock", 60)
+        self.dienst.plattform = "linux"  # ohne Wache des Mikrofons, die Core Audio fragt
+
+    def _sprecher_starten(self):
+        dienst = self.dienst
+
+        def sprechen(_model, auftrag, *_):
+            # Wie _ausgeben, soweit es den Player betrifft: Ein gelieferter Auftrag öffnet
+            # keinen Stream; scheitert er, dann an etwas anderem
+            if auftrag.ziel is not None:
+                if auftrag.text == "kaputt":
+                    raise BrokenPipeError("Aufrufer nimmt keinen Ton mehr an")
+            else:
+                dienst._player_messung_zuruecksetzen()
+                with dienst._player_sperre:
+                    dienst.player.start_stream()
+                dienst.player.stop_stream()
+            auftrag.ergebnis = {"abgebrochen": False, "audio_s": 1.0}
+
+        patch = unittest.mock.patch.object(dienst, "_sprechen", sprechen)
+        patch.start()
+        self.addCleanup(patch.stop)
+        thread = threading.Thread(target=dienst._sprecher, daemon=True)
+        thread.start()
+        self.addCleanup(thread.join, 5)
+        self.addCleanup(dienst.ende.set)
+        self.assertTrue(_warten_bis(lambda: dienst.zustand == "bereit"))
+
+    def _auftrag(self, text="Ein Satz.", geliefert=False):
+        auftrag = self.s.Auftrag(text=text, stimme="erzaehler", tempo=1.0, mit_atem=True,
+                                 runde=self.dienst.runde, quelle="sitzung-a")
+        if geliefert:
+            auftrag.ziel = object()
+        self.dienst.auftraege.put(auftrag)
+        self.assertTrue(auftrag.fertig.wait(5))
+        return auftrag
+
+    def _status(self) -> dict:
+        return self.dienst._bearbeiten({"cmd": "status"})["ausgabe"]
+
+    def _datei(self, gestoert: bool) -> dict:
+        """Zustandsdatei, sobald sie gestoert zeigt: Der Sprecher schreibt sie erst nach dem
+        Ende des Auftrags (fertig)."""
+        datei = self.dienst.zustand_datei()
+
+        def passt():
+            try:
+                inhalt = json.loads(datei.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                return False
+            return ("ausgabe_gestoert" in inhalt) == gestoert
+
+        self.assertTrue(_warten_bis(passt, 2))
+        return json.loads(datei.read_text(encoding="utf-8"))
+
+    def test_tote_kennung_heilt_der_neustart(self):
+        self._sprecher_starten()
+        self.geraet.update(kaputt=True, heilt=True)
+        with self.assertLogs("sprechdienst", "INFO") as protokoll:
+            auftrag = self._auftrag()
+        self.assertFalse(auftrag.ergebnis["abgebrochen"])
+        self.assertEqual((self.geraet["neustarts"], self.geraet["geoeffnet"]), (1, 1))
+        self.assertEqual(self._status(), {"gestoert": False, "fehler_in_folge": 0,
+                                          "seit_ms": None, "meldung": "", "neustarts": 1,
+                                          "haengt": False})
+        self.assertTrue(any("PortAudio neu gestartet" in z and "Attrappe" in z
+                            for z in protokoll.output))
+
+    def test_gestoert_nach_zwei_auftraegen_bis_ein_stream_aufgeht(self):
+        self._sprecher_starten()
+        self.geraet["kaputt"] = True
+        with self.assertLogs("sprechdienst", "INFO"):
+            erster = self._auftrag()
+        self.assertTrue(erster.ergebnis["abgebrochen"])
+        self.assertIn("-9986", erster.ergebnis["fehler"])
+        status = self._status()
+        self.assertEqual((status["gestoert"], status["fehler_in_folge"]), (False, 1))
+        self.assertIsInstance(status["seit_ms"], int)
+        self._datei(gestoert=False)
+        with self.assertLogs("sprechdienst", "INFO") as protokoll:
+            self._auftrag()
+        self.assertTrue(any("ERROR" in z and "Tonausgabe gestört: 2 lokale Aufträge" in z
+                            for z in protokoll.output))
+        self.assertEqual(self._datei(gestoert=True)["ausgabe_gestoert"],
+                         {"seit_ms": status["seit_ms"], "fehler_in_folge": 2})
+        self.assertTrue(self._status()["gestoert"])
+        # Je Auftrag ein Neustart, keiner half
+        self.assertEqual((self.geraet["neustarts"], self.geraet["geoeffnet"]), (2, 0))
+        self.geraet["kaputt"] = False
+        with self.assertLogs("sprechdienst", "INFO") as protokoll:
+            self.assertFalse(self._auftrag().ergebnis["abgebrochen"])
+        self.assertTrue(any("Tonausgabe wieder da nach 2" in z for z in protokoll.output))
+        self._datei(gestoert=False)
+        self.assertEqual(self._status()["fehler_in_folge"], 0)
+
+    def test_gelieferte_auftraege_zaehlen_nicht(self):
+        self._sprecher_starten()
+        self.geraet["kaputt"] = True
+        with self.assertLogs("sprechdienst", "INFO"):
+            self._auftrag()
+            self._auftrag("kaputt", geliefert=True)
+            self._auftrag(geliefert=True)
+            self.assertEqual(self._status()["fehler_in_folge"], 1)
+            self._auftrag()
+        self.assertTrue(self._status()["gestoert"])
+
+    def test_ein_neustart_je_auftrag(self):
+        player = self.s.mit_lautstaerke(self.basis)(sample_rate=24000)
+        neustarts = []
+        player.neu_starten = lambda e: neustarts.append(e) or True
+        self.geraet["kaputt"] = True
+        for _ in range(2):  # etwa ein Neustart nach einem Unterlauf im selben Auftrag
+            with self.assertRaises(OSError):
+                player.start_stream()
+        self.assertEqual(len(neustarts), 1)
+        self.assertIs(player.oeffnen_fehler.__class__, OSError)
+        self.dienst.player = player
+        self.dienst._player_messung_zuruecksetzen()
+        self.assertIsNone(player.oeffnen_fehler)
+        with self.assertRaises(OSError):
+            player.start_stream()
+        self.assertEqual(len(neustarts), 2)
+
+    def test_haengt_der_neustart_bleibt_portaudio_unberuehrt(self):
+        self.haengt.clear()
+        player = self.dienst.player = self.s.mit_lautstaerke(self.basis)(sample_rate=24000)
+        player.neu_starten = self.dienst._portaudio_neu
+        self.geraet["kaputt"] = True
+        with self.assertLogs("sprechdienst", "ERROR") as protokoll, \
+                self.assertRaises(OSError):
+            player.start_stream()
+        self.assertTrue(any("antwortet nach 0.3 s nicht" in z for z in protokoll.output))
+        self.assertTrue(self.dienst.portaudio_haengt and player.gesperrt)
+        self.assertTrue(self._status()["haengt"])
+        # Auch ein Gerät, das wieder da wäre, öffnet nicht mehr: PortAudio steckt im Neustart
+        self.geraet["kaputt"] = False
+        self.dienst._player_messung_zuruecksetzen()
+        with self.assertRaises(OSError) as fehler:
+            player.start_stream()
+        self.assertIn("sprechen.sh --beenden", str(fehler.exception))
+        self.assertIs(fehler.exception, player.oeffnen_fehler)
+        self.assertEqual(self.geraet["geoeffnet"], 0)
+
+    def test_ohne_schalter_kein_neustart(self):
+        self._sprecher_starten()
+        self.geraet.update(kaputt=True, heilt=True)
+        with unittest.mock.patch.object(self.s, "AUSGABE_NEUSTART", False), \
+                self.assertLogs("sprechdienst", "ERROR"):
+            self.assertTrue(self._auftrag().ergebnis["abgebrochen"])
+        self.assertEqual(self.geraet["neustarts"], 0)
+
+
+@unittest.skipUnless(ABHAENGIG, "numpy und soundfile fehlen")
+class ProtokollKuerzen(unittest.TestCase):
+    """sprechdienst.log ohne Grenze (Backlog E): Vor dem Start des Dienstes wird es ab
+    PROTOKOLL_GRENZE zur Generation .1, die älteren rücken auf, mehr als PROTOKOLL_ALTE fallen
+    weg."""
+
+    def setUp(self):
+        import sprechdienst
+        self.s = sprechdienst
+        self.ordner = Path(tempfile.mkdtemp(prefix="kuerzen"))
+        self.addCleanup(shutil.rmtree, self.ordner, True)
+        self.log = self.ordner / "sprechdienst.log"
+
+    def _generationen(self) -> dict:
+        return {p.name: p.read_text(encoding="utf-8") for p in sorted(self.ordner.iterdir())
+                if not p.name.endswith(".lock")}
+
+    def test_generationen_ruecken_auf(self):
+        for name, inhalt in (("sprechdienst.log", "jetzt" * 10), ("sprechdienst.log.1", "eins"),
+                             ("sprechdienst.log.2", "zwei"), ("sprechdienst.log.3", "drei")):
+            (self.ordner / name).write_text(inhalt, encoding="utf-8")
+        self.s.protokoll_kuerzen(self.log, grenze=20, alte=3)
+        self.assertEqual(self._generationen(), {"sprechdienst.log.1": "jetzt" * 10,
+                                                "sprechdienst.log.2": "eins",
+                                                "sprechdienst.log.3": "zwei"})
+
+    def test_klein_oder_gesperrt_bleibt(self):
+        self.log.write_text("kurz", encoding="utf-8")
+        self.s.protokoll_kuerzen(self.log, grenze=20)
+        self.log.write_text("lang" * 10, encoding="utf-8")
+        with open(self.ordner / "sprechdienst.log.lock", "a") as sperre:
+            self.assertTrue(self.s.sperre.versuchen(sperre))
+            self.s.protokoll_kuerzen(self.log, grenze=20)
+        self.assertEqual(self._generationen(), {"sprechdienst.log": "lang" * 10})
+        self.s.protokoll_kuerzen(self.ordner / "fehlt.log", grenze=20)
+
+    def test_dienst_starten_kuerzt_vorher(self):
+        import functools
+        self.log.write_text("alt" * 10, encoding="utf-8")
+        kuerzen = functools.partial(self.s.protokoll_kuerzen, grenze=20)
+        with unittest.mock.patch.object(self.s, "DEFAULT_LOG", self.log), \
+                unittest.mock.patch.object(self.s, "protokoll_kuerzen", kuerzen), \
+                unittest.mock.patch.object(self.s, "_erreichbar", lambda _: False), \
+                unittest.mock.patch.object(self.s, "_dienst_prozess",
+                                           lambda datei: datei.write("neu\n")):
+            self.assertTrue(self.s.dienst_starten(warten=False))
+        self.assertEqual(self._generationen(), {"sprechdienst.log": "neu\n",
+                                                "sprechdienst.log.1": "alt" * 10})
+
+
+@unittest.skipUnless(ABHAENGIG, "numpy und soundfile fehlen")
+class ProtokollAbgekoppelt(unittest.TestCase):
+    """Backlog B15, Nebenbefund: Beim Kaltstart fehlte oft die Zeile Eingang des ersten
+    Auftrags. sounddevice leitet beim Import (und bei jedem Neustart von PortAudio) stderr für
+    die Dauer von Pa_Initialize nach /dev/null um; der Dienst schreibt sein Protokoll deshalb
+    über eine Kopie. Gegenprobe ohne Kopie: die Zeile fehlt."""
+
+    SKRIPT = (
+        "import logging, os, sys\n"
+        "sys.path.insert(0, sys.argv[1])\n"
+        "import sprechdienst\n"
+        "logging.basicConfig(stream=sys.stderr, level=logging.WARNING)\n"
+        "if sys.argv[2] == 'ja':\n"
+        "    sprechdienst._protokoll_abkoppeln()\n"
+        "alt = os.dup(2)\n"
+        "leer = os.open(os.devnull, os.O_WRONLY)\n"
+        "os.dup2(leer, 2)\n"
+        "sprechdienst.log.warning('Zeile im Fenster')\n"
+        "os.dup2(alt, 2)\n"
+        "sprechdienst.log.warning('Zeile danach')\n")
+
+    def _lauf(self, abkoppeln: str) -> str:
+        with tempfile.TemporaryFile("w+", encoding="utf-8") as fehler:
+            subprocess.run([sys.executable, "-c", self.SKRIPT, str(REPO / "werkzeuge"),
+                            abkoppeln], stderr=fehler, check=True, timeout=60)
+            fehler.seek(0)
+            return fehler.read()
+
+    def test_zeile_im_fenster_kommt_an(self):
+        self.assertIn("Zeile im Fenster", self._lauf("ja"))
+        ohne = self._lauf("nein")
+        self.assertNotIn("Zeile im Fenster", ohne)
+        self.assertIn("Zeile danach", ohne)
+
+
 class PufferPlayer:
     """Wie der AudioPlayer von mlx-audio 0.6.1, soweit _anhalten und _ablaufen ihn nutzen:
     Puffer als deque unter einer Sperre, drain_event, stream. Abgespielt wird nur, was der Test

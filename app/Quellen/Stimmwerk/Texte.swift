@@ -22,6 +22,17 @@ enum Texte {
             : "Angehalten, Mikrofon belegt von \(programme.joined(separator: ", "))"
     }
     static let dienstFehler = "Dienst meldet einen Fehler"
+    /// Statuszeile, solange der Dienst die Tonausgabe als gestört meldet (Feld ausgabe im
+    /// Status): „Tonausgabe gestört seit 09:38, Antworten hier bleiben still“
+    static func ausgabeGestoert(_ seit: Date?) -> String {
+        guard let seit else { return "Tonausgabe gestört, Antworten hier bleiben still" }
+        let format = DateFormatter()
+        format.locale = Locale(identifier: "en_US_POSIX")
+        format.dateFormat = Calendar.current.isDateInToday(seit) ? "HH:mm" : "dd.MM. HH:mm"
+        return "Tonausgabe gestört seit \(format.string(from: seit)), Antworten hier bleiben still"
+    }
+    static let ausgabeGestoertHilfe = "Mit ⌥ „Dienst beenden“, die nächste Antwort startet ihn neu"
+    static let symbolGestoert = "Stimmwerk, Tonausgabe gestört"
     static let ausDerApp = "aus der App"
     static let ausDemKlon = "aus dem Klon"
     static let stumm = "Stumm"

@@ -7,7 +7,9 @@ Glied und Ereignis n, Median und p90 in Millisekunden aus. Dazu der Anteil der G
 langsamsten 10 % und die Fälle, die nicht in die Zahlen eingehen (ohne Partner, ohne Ende,
 negative Abstände). Über alle Eingänge im Dienst, auch ohne Kette, die Wartezeit in der Schlange
 nach Verursacher und den Rest der eigenen Ansage beim Eingang (verursacher, Backlog B15). Nur
-Standardbibliothek; die Pfade wie im Hook-Skript und im Dienst.
+Standardbibliothek; die Pfade wie im Hook-Skript und im Dienst, je samt den älteren
+Generationen .1, .2, … (protokoll_kuerzen). Reicht --seit vor die früheste Zeile, sagt es das
+auf stderr und im JSON unter protokolle_ab.
 
 Usage:
     .venv/bin/python werkzeuge/kette.py [--seit 2026-12-08] [--json]
@@ -73,24 +75,46 @@ def dienst_log() -> Path:
             / "stimmwerk" / "sprechdienst.log")
 
 
+def protokolle(pfad: Path) -> list[Path]:
+    """pfad samt den älteren Generationen (pfad.1, pfad.2, …, protokoll_kuerzen im Dienst und
+    im Hook-Skript), die älteste zuerst. pfad selbst gehört immer dazu, auch wenn er fehlt:
+    Dann meldet zeilen den Fehler."""
+    aeltere = []
+    n = 1
+    while pfad.with_name(f"{pfad.name}.{n}").exists():
+        aeltere.append(pfad.with_name(f"{pfad.name}.{n}"))
+        n += 1
+    return [*reversed(aeltere), pfad]
+
+
 def zeilen(pfad: Path, art: str) -> list[dict]:
-    """Die JSON-Objekte hinter „art: “; Zeilen ohne Zeilenende (tqdm) und Kaputtes überspringt
-    es."""
+    """Die JSON-Objekte hinter „art: “ aus pfad und seinen älteren Generationen; Zeilen ohne
+    Zeilenende (tqdm) und Kaputtes überspringt es. Die Reihenfolge zählt nicht: Verbunden wird
+    über die Kennung, gefiltert über die Uhrzeit in der Zeile."""
     marke = f"{art}: {{"
     dekoder = json.JSONDecoder()
     gefunden = []
-    with open(pfad, encoding="utf-8", errors="replace") as datei:
-        for zeile in datei:
-            stelle = zeile.find(marke)
-            if stelle < 0:
-                continue
-            try:
-                wert, _ = dekoder.raw_decode(zeile, stelle + len(art) + 2)
-            except ValueError:
-                continue
-            if isinstance(wert, dict):
-                gefunden.append(wert)
+    for teil in protokolle(pfad):
+        with open(teil, encoding="utf-8", errors="replace") as datei:
+            for zeile in datei:
+                stelle = zeile.find(marke)
+                if stelle < 0:
+                    continue
+                try:
+                    wert, _ = dekoder.raw_decode(zeile, stelle + len(art) + 2)
+                except ValueError:
+                    continue
+                if isinstance(wert, dict):
+                    gefunden.append(wert)
     return gefunden
+
+
+def fruehester_ms(hooks: list[dict], eingaenge: list[dict]) -> int | None:
+    """Früheste Uhrzeit (Epoch-ms) in den Zeilen beider Protokolle, für den Hinweis, dass
+    --seit vor ihren Anfang reicht; None ohne Zeilen."""
+    werte = [w for w in ([_zahl(z, "t0_ms") for z in hooks]
+                         + [_zahl(z, "eingang_ms") for z in eingaenge]) if w is not None]
+    return min(werte) if werte else None
 
 
 def _zahl(werte: dict, name: str):
@@ -430,6 +454,14 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Protokoll nicht lesbar: {e}", file=sys.stderr)
         return 1
     ergebnis = auswerten(hooks, eingaenge, enden, args.seit)
+    # Ältere Zeilen fallen mit den Generationen weg (protokoll_kuerzen); reicht --seit davor,
+    # sind die Zahlen unvollständig, ohne dass sie es zeigen
+    frueh = fruehester_ms(hooks, eingaenge)
+    if args.seit and frueh is not None and frueh - args.seit > 24 * 3600 * 1000:
+        ab = time.strftime("%d.%m.%Y", time.localtime(frueh / 1000))
+        ergebnis["protokolle_ab"] = ab
+        print(f"Hinweis: Die Protokolle reichen nur bis {ab} zurück, --seit davor zählt nicht "
+              "mit", file=sys.stderr)
     if args.json:
         print(json.dumps(ergebnis, ensure_ascii=False, indent=2))
     else:

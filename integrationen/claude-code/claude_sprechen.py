@@ -413,6 +413,11 @@ COMMAND_ARGS = re.compile(r"<command-args>(.*?)</command-args>", re.DOTALL)
 # Uhrzeit in jeder Zeile: wiedergabe.log sammelt Meldungen mehrerer Hintergrundprozesse
 LOG_FORMAT = "%(asctime)s claude_sprechen: %(message)s"
 LOG_ZEIT = "%Y-%m-%d %H:%M:%S"
+# wiedergabe.log wuchs ohne Grenze um rund 1,3 MB je Woche (Backlog E). Ab PROTOKOLL_GRENZE Bytes
+# wird sie vor dem Schreiben zu .1, die älteren rücken auf, mehr als PROTOKOLL_ALTE fallen weg
+# (protokoll_kuerzen); dieselben Werte wie für sprechdienst.log im Dienst
+PROTOKOLL_GRENZE = 2 * 1024 * 1024
+PROTOKOLL_ALTE = 3
 # "speak" ist die Marke von voicemill, dem englischen Port. Wer mit diesen Hooks an dessen Code
 # arbeitet, liest sie dort ueberall, und Claude uebernimmt sie dann oft (29.11.2026: 20 von 52).
 # Kein "<!--" im Inhalt: Eine erwähnte Marke ohne Schluss verschluckte sonst den Text bis zum
@@ -1169,12 +1174,52 @@ def pausiert(eingabe: dict) -> bool:
                for feld in ("background_tasks", "session_crons"))
 
 
+def protokoll_kuerzen(pfad: Path, grenze: int = PROTOKOLL_GRENZE,
+                      alte: int = PROTOKOLL_ALTE) -> None:
+    """Ist pfad größer als grenze, wird er zu pfad.1, pfad.1 zu pfad.2 und so fort; was über
+    alte hinausgeht, fällt weg. Unter einer Sperre auf pfad.lock mit erneuter Prüfung: Zwei
+    Hooks zugleich schöben sonst zweimal, und eine Generation ginge verloren; wer die Sperre
+    nicht bekommt, überlässt es dem anderen. Ein Hintergrundprozess, der die alte Datei noch
+    offen hat, schreibt in pfad.1 weiter; kette.py liest alle. Wie protokoll_kuerzen in
+    sprechdienst.py."""
+    try:
+        if pfad.stat().st_size <= grenze:
+            return
+        with open(pfad.with_name(pfad.name + ".lock"), "a") as sperrdatei:
+            try:
+                if WINDOWS:
+                    msvcrt.locking(sperrdatei.fileno(), msvcrt.LK_NBLCK, 1)
+                else:
+                    fcntl.flock(sperrdatei, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError:  # ein anderer kürzt gerade
+                return
+            if pfad.stat().st_size <= grenze:
+                return
+            for n in range(alte, 1, -1):
+                aelter = pfad.with_name(f"{pfad.name}.{n - 1}")
+                if aelter.exists():
+                    os.replace(aelter, pfad.with_name(f"{pfad.name}.{n}"))
+            os.replace(pfad, pfad.with_name(f"{pfad.name}.1"))
+    # Kürzen ist Pflege: Scheitert es (unter Windows ist die Datei offen), schreibt der Aufruf in
+    # die alte weiter, und der nächste versucht es wieder
+    except OSError:
+        pass
+
+
+def wiedergabe_log() -> Path:
+    """wiedergabe.log im Zustandsordner, vorher gekürzt; legt den Ordner an (OSError, wenn das
+    nicht geht)."""
+    ordner = zustand_ordner()
+    ordner.mkdir(parents=True, exist_ok=True)
+    pfad = ordner / "wiedergabe.log"
+    protokoll_kuerzen(pfad)
+    return pfad
+
+
 def protokollieren(meldung: str) -> None:
     """Eine Zeile in wiedergabe.log, auch ohne Hintergrundprozess, der dorthin schreibt."""
-    ordner = zustand_ordner()
     try:
-        ordner.mkdir(parents=True, exist_ok=True)
-        with open(ordner / "wiedergabe.log", "a", encoding="utf-8") as datei:
+        with open(wiedergabe_log(), "a", encoding="utf-8") as datei:
             datei.write(f"{time.strftime(LOG_ZEIT)} claude_sprechen: {meldung}\n")
     except OSError as e:
         log.error("wiedergabe.log nicht beschreibbar: %s", e)
@@ -1603,11 +1648,10 @@ def wiedergabe_starten(args: list[str], text: str, quelle: str, kennung: str = "
     kennung nennt den Eintrag im Verlauf, in dem der Prozess eine stille Antwort vermerkt.
     vorrang, fest und abloesen hängt abspielen nur an, wo es das sprechen.sh dieses Geräts
     aufruft."""
-    ordner = zustand_ordner()
-    ordner.mkdir(parents=True, exist_ok=True)
+    log_pfad = wiedergabe_log()
     if _UHR is not None:
         _UHR.marke("vor_popen")
-    with open(ordner / "wiedergabe.log", "a", encoding="utf-8") as protokoll:
+    with open(log_pfad, "a", encoding="utf-8") as protokoll:
         kind = subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "abspielen"],
                                 stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
                                 stderr=protokoll, **_hintergrund())
@@ -2076,10 +2120,8 @@ def nochmal() -> int:
         # Der Halter spielte ohnehin nicht; so sagt es das Tastenkürzel
         log.error("Dieses Gerät ist stumm geschaltet, /sprechen laut hebt es auf")
         return 1
-    ordner = zustand_ordner()
     try:
-        ordner.mkdir(parents=True, exist_ok=True)
-        with open(ton, "rb") as eingabe, open(ordner / "wiedergabe.log", "a") as protokoll:
+        with open(ton, "rb") as eingabe, open(wiedergabe_log(), "a") as protokoll:
             # Ein Zwischenprozess wartet auf SPERRE_PY: Endete dessen Elternprozess, hielte es
             # das für ein beendetes ssh und gäbe auf
             subprocess.Popen([sys.executable, "-c",
@@ -4425,6 +4467,34 @@ def _dienst(rc: int, aus: str, fehler: str) -> tuple[str, bool]:
     return text, False
 
 
+def _ausgabe_pruefen(status) -> tuple[str, bool, bool] | None:
+    """Zeile Ausgabe in pruefen aus dem Status des Dienstes hier: (Text, Problem, Hinweis),
+    oder None, wenn nichts zu melden ist oder der Dienst das Feld nicht kennt (vor dieser
+    Fassung). Eine Folge ohne Ton ist ein Problem, ein einzelner Auftrag ein Hinweis."""
+    ausgabe = status.get("ausgabe") if isinstance(status, dict) else None
+    if not isinstance(ausgabe, dict):
+        return None
+    neustart = "sprechen.sh --beenden startet den Dienst neu"
+    if ausgabe.get("haengt"):
+        return (f"PortAudio hing beim Neustart, der Dienst spielt hier nichts mehr; "
+                f"{neustart}"), True, False
+    n = ausgabe.get("fehler_in_folge")
+    seit = ausgabe.get("seit_ms")
+    um = (f" seit {time.strftime('%H:%M', time.localtime(seit / 1000))}"
+          if isinstance(seit, int) else "")
+    meldung = f" ({ausgabe['meldung']})" if ausgabe.get("meldung") else ""
+    if ausgabe.get("gestoert"):
+        return (f"Tonausgabe gestört{um}: {n} lokale Aufträge in Folge ohne Ton{meldung}; "
+                f"gelieferte Aufträge laufen weiter, {neustart}"), True, False
+    if isinstance(n, int) and n > 0:
+        return f"zuletzt ein Auftrag ohne Ton{um}{meldung}", False, True
+    neustarts = ausgabe.get("neustarts")
+    if isinstance(neustarts, int) and neustarts > 0:
+        return (f"Tonausgabe ok, PortAudio {neustarts}-mal neu gestartet (siehe Protokoll)",
+                False, False)
+    return None
+
+
 MIKROFON_AUSNEHMEN = (f"ein Programm, das es dauerhaft hält, nimmt einstellen "
                       f"{MIKROFON_IGNORIEREN}=… mit seiner Bundle-ID aus")
 
@@ -4667,6 +4737,9 @@ def pruefen(als_json: bool = False) -> int:
             status_hier = json.loads(aus)
         except ValueError:
             pass
+        ausgabe = _ausgabe_pruefen(status_hier)
+        if ausgabe is not None:
+            melden("Ausgabe", *ausgabe)
         if WINDOWS:
             text, hinweis_tempo = _probe_windows()
             melden("Tempo", text, hinweis=hinweis_tempo)
