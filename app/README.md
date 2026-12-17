@@ -77,11 +77,12 @@ einem `PATH` ohne Homebrew (`/usr/bin:/bin:/usr/sbin:/sbin`) und nur den Variabl
 übernimmt sie ihn aus `gilt` von `einstellen --json`. Überstimmt `env` oder ein Präfix in
 `settings.json` die Wahl, bleibt das Häkchen, und eine Meldung nennt die Quelle.
 
-Das Menü „Tempo“ bietet neun Werte von 0,85 bis 1,25 (`Kennung.tempoWerte`). „1,10 (Standard)“
+Das Menü „Tempo“ bietet neun Werte von 0,85 bis 1,25 (`Kennung.tempoWerte`). „1,00 (Standard)“
 entfernt die Zeile aus der Einstellungsdatei. Ein anderer Wert steht als eigener Eintrag
 darunter, ein ungültiger ohne Häkchen mit Verweis auf „Prüfen“. Die Probe im Menü spricht mit
 Stimme und Tempo, die gelten, und spielt nach der Wahl eines Tempos einmal. Die Hörprobe der
-Einrichtung spricht mit 1,1.
+Einrichtung spricht mit 1,0. Nur mit 1,00 streamt der Dienst, dann kommt der erste Ton nach rund
+0,8 s statt nach dem ganzen ersten Satz (`integrationen/claude-code/README.md`, „Streaming“).
 
 Grenzen: Was im Terminal per `einstellen` geändert wird, zeigt das Menü erst nach einem Neustart
 der App. Die App liest die Einstellungsdatei unter ihrem eigenen `XDG_CONFIG_HOME`, und

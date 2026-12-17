@@ -31,7 +31,7 @@ ausschreiben) stehen in `sprechen.md`.
 **1. Dienst prüfen**, im Repo-Ordner:
 
 ```bash
-./sprechen.sh --warten -v kollege -t 1.1 --lauter 8 "Der Sprechdienst funktioniert."
+./sprechen.sh --warten -v kollege -t 1.0 --lauter 8 "Der Sprechdienst funktioniert."
 ```
 
 Der erste Aufruf lädt das Modell und braucht deshalb länger. Vorab, mit Fortschritt:
@@ -482,7 +482,7 @@ Player in `SPRECHEN_PLAYER` mit vollem Pfad angeben, `~/bin/player` fände der H
 | `SPRECHEN_STIMME` | `kollege` | Stimme aus `stimmen/`, sachlicher Gesprächston; `kollegin` klingt ebenso mit einer Frauenstimme |
 | `SPRECHEN_STIMMEN` | leer | eigene Stimme je Projekt, Paare `Projekt=Stimme`, siehe unten |
 | `SPRECHEN_ANSAGE` | leer | `0`: kein „Aus <Projekt>.“, wenn eine andere Sitzung spricht als zuletzt |
-| `SPRECHEN_TEMPO` | `1.1` | Sprechtempo, 0.5 bis 2.0; in der Mac-App im Menü „Tempo“ wählbar |
+| `SPRECHEN_TEMPO` | `1.0` | Sprechtempo, 0.5 bis 2.0; nur mit 1.0 streamt der Dienst; in der Mac-App im Menü „Tempo“ wählbar |
 | `SPRECHEN_LAUTER` | `8` | Anhebung in dB, 0 bis 15, mit Limiter |
 | `SPRECHEN_UNTERBRECHEN` | leer | `1`: jede neue Eingabe bricht die laufende Ausgabe ab, wie bis v0.6.1 |
 | `SPRECHEN_AUS` | leer | `1`: alle Hooks tun nichts, für Dienste ohne Nutzer: kein Modus von Anfang an, kein Ton, kein Stoppwort |
@@ -518,6 +518,18 @@ statt erst mit der Antwort. Ohne Auftrag endet der Dienst wie sonst nach dem Lee
 Fernbetrieb und auf einem stummen Gerät startet der Hook nichts vor; `SPRECHEN_VORSTART=0` in der
 Umgebung schaltet den Vorstart ganz ab.
 
+**Streaming:** Beim Standardtempo 1,0 rechnet der Dienst jeden Satz in Blöcken von rund 0,32 s
+und spielt den ersten, sobald er bereitliegt, statt auf den ganzen ersten Satz zu warten. Auf
+einem Mac mini M4 Pro kam der erste Ton so nach 0,7 bis 0,9 s statt nach rund 2,4 s (gemessen am
+17.12.2026, auch über `--liefern` und auf Linux mit NVIDIA-Karte). Bei jedem anderen Tempo bleibt
+es beim Satz am Stück: Die Tempo-Änderung über ffmpeg gäbe an jeder Blockgrenze eine Naht. Wer
+`SPRECHEN_TEMPO` auf einen anderen Wert setzt, etwa 1.1, verzichtet damit aufs Streaming. Ohne
+Streaming sprechen außerdem der erste Auftrag nach dem Laden des Modells, feste Ansagen aus dem
+Vorrat und alles, wenn der Dienst zuletzt kaum schneller rechnete, als die Stimme spricht (mehr
+als 0,8 s Rechenzeit je Sekunde Ton), und unter Windows. Den Atem senkt der Dienst auch beim
+Streaming ab; er hält dafür 0,6 s zurück, damit ein Atemzug, der über eine Blockgrenze reicht,
+ganz erkannt wird.
+
 **Lautstärke:** Die Stimmen liegen bei rund −21 LUFS, Musik bei Streamingdiensten bei rund
 −14 LUFS. Mit 8 dB lag `marketing.wav` bei −14,0 LUFS (gemessen am 26.11.2026). Geht die Stimme
 neben lauter Musik trotzdem unter, `SPRECHEN_LAUTER` auf 12 setzen; darüber klingt sie zunehmend
@@ -532,7 +544,7 @@ ist nicht nötig.
 
 ```
 dieses Gerät: Stop-Hook ──ssh──► Rechner: sprechen.sh --liefern ──► Sprechdienst
-              Player    ◄── Ton Satz für Satz, 16-Bit-PCM, 24 kHz mono (48 KB/s)
+              Player    ◄── Ton Satz für Satz oder in Blöcken, 16-Bit-PCM, 24 kHz mono (48 KB/s)
 ```
 
 **Voraussetzungen auf dem Rechner:** dieses Repo mit `./einrichten.sh`, Anmeldung per
@@ -1060,11 +1072,15 @@ Glieder. Der Hook gibt ihm eine Kennung mit (Umgebung `SPRECHEN_KETTE`, an den D
   `grund` (fertig, abgebrochen, angehalten, still, gestoppt, verfallen, fehler) und den Zeitpunkten
   ab dem Eingang: Warteschlange, Mikrofon-Abfrage, Sperre des Players, erstes Stück gerechnet,
   Start des Players samt Grund und Pufferstand, erster hörbarer Ton am DAC (`ton_ms`) und die
-  Stille am Anfang des Tons. Auch Aufträge ohne Kennung, etwa von anderen Geräten, bekommen beide
-  Zeilen; so zeigt die Auswertung, hinter wem ein Auftrag wartete.
+  Stille am Anfang des Tons. Dazu `erstes_gestreamt`, die Rechenzeit je Sekunde Ton, nach der der
+  Dienst über das Streaming entscheidet (`strom_faktor`), die Starts des Players (`starts`, mehr
+  als einer heißt Unterlauf) und die Zeit ohne Ton danach (`luecken_ms`). Auch Aufträge ohne
+  Kennung, etwa von anderen Geräten, bekommen beide Zeilen; so zeigt die Auswertung, hinter wem
+  ein Auftrag wartete.
 
 `werkzeuge/kette.py` verbindet beide und gibt je Glied und Ereignis Median und p90 aus, dazu den
-Anteil der Glieder an den langsamsten 10 % und was nicht in die Zahlen eingeht:
+Anteil der Glieder an den langsamsten 10 %, das erste Stück und die Unterläufe getrennt nach
+Streaming und was nicht in die Zahlen eingeht:
 
 ```bash
 .venv/bin/python werkzeuge/kette.py --seit 2026-12-08     # Tabelle
@@ -1097,6 +1113,8 @@ Dienst auf einem anderen Gerät schreibt sein eigenes Protokoll ohne die Kennung
 | Gerätewahl: Ton auf dem falschen Gerät oder keiner | Leerlaufzeiten anders als gedacht, Gerät antwortet nicht, oder alle über `SPRECHEN_LEERLAUF` | Zeile `Gerätewahl:` in `wiedergabe.log` lesen |
 | `wiedergabe.log`: `Wiedergabe auf … abgebrochen (Obergrenze)`, `Player ssh endete mit 255` oder `sprechen.sh auf … nach dem Player nicht, beendet` | Das Gerät schlief während der Wiedergabe ein, oder die Verbindung brach ab. ssh gibt nach etwa 15 s auf, sonst endet die Wiedergabe spätestens an der Obergrenze (zwei Minuten plus eine Viertelsekunde je Zeichen) | nichts zu tun, die nächste Antwort spielt wieder; tritt es oft auf, Schlafeinstellungen des Geräts prüfen |
 | Gerätewahl: Gerät gewählt, aber nichts zu hören | Der Player nimmt die Standardausgabe des Geräts, etwa einen Monitor statt der eingebauten Lautsprecher | Ausgabe am Gerät umstellen (macOS: Systemeinstellungen > Ton > Ausgabe) |
+| Erster Ton kommt nicht früher, obwohl mlx-audio ab 0.6.4 installiert ist | Tempo nicht 1,0, erster Auftrag nach dem Laden, oder der Dienst rechnete zuletzt zu langsam | `SPRECHEN_TEMPO=1.0`; Zeile `Auftrag:` im Protokoll des Dienstes zeigt `erstes_gestreamt` und `strom_faktor` |
+| Streaming: kurze Lücken mitten im Satz | Der Dienst rechnet kaum schneller, als die Stimme spricht | `kette.py`, Zeilen `unterlauf` und Lücken; bleibt es dabei, ein anderes Tempo als 1,0 schaltet das Streaming ab |
 | Windows, selbst gerechnet: Pausen zwischen den Sätzen | Die Karte rechnet langsamer, als der Ton klingt (`pruefen`, Zeile `Tempo`, Faktor unter 1,3) | hinnehmen, `SPRECHEN_TEMPO` senken oder Fernbetrieb |
 | Windows, selbst gerechnet: `Rechnen hier: … aus` und kein Ton | Der Dienst startete nicht oder endete wegen eines Fehlers im Rechenweg | Protokoll `%USERPROFILE%\.local\state\stimmwerk\sprechdienst.log`; `./sprechen.sh --datei 'Test.'` in Git Bash zeigt den Fehler direkt |
 | `/sprechen datei`: kein Player in der Antwort | Die Einbettung steht nicht allein auf ihrer Zeile, oder die Oberfläche spielt keine Einbettungen ab | Zeile prüfen; ältere T3-Code-Versionen auf dem iPhone zeigen „Image unavailable“ |

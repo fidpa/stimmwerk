@@ -21,7 +21,7 @@ enum Kennung {
     /// wie eine Antwort. probeTempo gilt für die Probe der Einrichtung, für die Probe im Menü,
     /// solange kein gültiges Tempo gelesen ist, und markiert im Menü Tempo den Standard
     static let standardStimme = "kollege"
-    static let probeTempo = "1.1"
+    static let probeTempo = "1.0"
     static let probeLauter = "8"
 
     /// Auswahl im Menü Tempo; der Kern nimmt 0.5 bis 2.0 (TEMPO_BEREICH). Geschrieben, wie

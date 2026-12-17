@@ -190,9 +190,19 @@ def auswerten(hooks: list[dict], eingaenge: list[dict], enden: list[dict],
         # Für den ersten Ton zählt der erste Teil, nicht die Fortsetzung
         if not zeile.get("fortsetzung"):
             auftraege[schluessel]["ende"] = zeile
+    luecken = []
     for auftrag in auftraege.values():
         if "ende" not in auftrag:
             zaehlen("dienst_ohne_ende")
+            continue
+        # Unterläufe des eigenen Players (starts über 1), getrennt nach Streaming
+        ende = auftrag["ende"]
+        starts = _zahl(ende, "starts")
+        if starts is not None and ende.get("grund") == "fertig":
+            weg = "gestreamt" if ende.get("erstes_gestreamt") else "am stück"
+            zaehlen("unterlauf", f"{weg}/{'ja' if starts > 1 else 'nein'}")
+            if _zahl(ende, "luecken_ms"):
+                luecken.append(ende["luecken_ms"])
 
     # Wer belegte den Sprecher, als ein Auftrag einging: für die Warteschlange je Ursache
     belegt = []
@@ -253,6 +263,9 @@ def auswerten(hooks: list[dict], eingaenge: list[dict], enden: list[dict],
                       else "über 250")
             reihen.setdefault(("erstes_stueck", f"zeichen {klasse}"), []).append(
                 glieder["erstes_stueck"])
+            if "erstes_gestreamt" in ende:
+                weg = "gestreamt" if ende["erstes_gestreamt"] else "am stück"
+                reihen.setdefault(("erstes_stueck", weg), []).append(glieder["erstes_stueck"])
         if ende is not None and "startschwelle" in glieder:
             reihen.setdefault(("startschwelle", f"grund {ende.get('start_grund')}"), []).append(
                 glieder["startschwelle"])
@@ -261,6 +274,8 @@ def auswerten(hooks: list[dict], eingaenge: list[dict], enden: list[dict],
                 glieder["transkript"])
         if glieder.get("summe") is not None:
             summen.append(glieder)
+    if luecken:
+        reihen[("luecken", "je auftrag mit lücke")] = luecken
     ohne_hook = len(set(eingang_je_kette) - set(nach_teil["hook"]))
     if ohne_hook:
         zaehler["dienst_ohne_hook"] = ohne_hook
@@ -299,7 +314,7 @@ def ausgeben(ergebnis: dict) -> None:
     weitere = sorted(k for k in glieder if k.split("|")[1] not in gruppen)
     if weitere:
         print("\nAufgeteilt")
-        titel = dict(GLIEDER)
+        titel = {**dict(GLIEDER), "luecken": "Lücken nach Unterlauf (Summe je Auftrag)"}
         for schluessel in weitere:
             name, gruppe = schluessel.split("|")
             print(f"  {titel.get(name, name)}, {gruppe}: {_zelle(glieder[schluessel])}")

@@ -66,6 +66,9 @@ if sys.platform.startswith("linux"):
     os.environ.setdefault("MLX_PTX_CACHE_DIR", str(PTX_ORDNER))
 # Dekodieren in Teilen statt am Stück, nur unter Linux (synthesize_chunk)
 IN_TEILEN = sys.platform.startswith("linux")
+# Sekunden Ton je Block von synthesize_stream: 4 Codec-Frames zu 12,5 Hz. Erster Block nach
+# 0,37 s statt eines ganzen Stücks nach rund 2 s (mlx-audio 0.6.12, Mac mini M4 Pro, 17.12.2026)
+STREAM_INTERVAL = 0.32
 # Unter Windows rechnet qwen_gguf.py (llama.cpp über Vulkan) statt mlx-audio
 WINDOWS = sys.platform == "win32"
 MODEL = "mlx-community/Qwen3-TTS-12Hz-1.7B-Base-8bit"
@@ -202,6 +205,38 @@ def synthesize_chunk(model, chunk: str, ref_audio, ref_text: str,
         return None
     # Kappen vor PCM_16: Werte ueber 1.0 wuerden sonst als Knacken umschlagen
     return np.clip(np.concatenate(audio), -1.0, 1.0)
+
+
+def synthesize_stream(model, chunk: str, ref_audio, ref_text: str):
+    """Ein Stück in Blöcken zu rund STREAM_INTERVAL Sekunden Ton, jeder, sobald er fertig ist.
+
+    Für den Sprechdienst auf dem MLX-Weg, erst ab mlx-audio 0.6.4: Davor dekodiert mlx-audio den
+    ersten Block ohne die Referenz der Stimme, und die erste halbe Sekunde klingt anders
+    (mlx-audio #1067). Jeder Block ist ein eigenes Array, auf -1 bis 1 gekappt. Das Ende gilt am
+    Ende des Generators, nicht an is_final_chunk, das fehlt, wenn das Ende genau auf eine
+    Blockgrenze fällt (mlx-audio #1324). An der Token-Grenze steht nur eine Warnung im
+    Protokoll, denn die Blöcke sind dann schon unterwegs; ein entgleistes Stück bricht der
+    Aufrufer vorher ab. Wer vorzeitig aufhört, schließt den Generator (close), dann räumt auch
+    mlx-audio auf."""
+    max_tokens = max(MIN_TOKENS, len(chunk) * TOKENS_PER_CHAR)
+    tokens = 0
+    erzeuger = model.generate(text=chunk, lang_code="german", max_tokens=max_tokens,
+                              ref_audio=ref_audio, ref_text=ref_text, stream=True,
+                              streaming_interval=STREAM_INTERVAL)
+    try:
+        for result in erzeuger:
+            tokens += result.token_count
+            block = np.clip(np.array(result.audio, dtype=np.float32), -1.0, 1.0)
+            if len(block):
+                yield block
+    finally:
+        erzeuger.close()
+        if IN_TEILEN:
+            import mlx.core as mx
+            mx.clear_cache()
+    if tokens >= max_tokens:
+        log.warning("Token-Grenze erreicht (%d), Stück vermutlich entgleist: %.80s", max_tokens,
+                    chunk)
 
 
 def sound_key(ref_audio_path: Path, ref_text: str, keep_breath: bool) -> str:

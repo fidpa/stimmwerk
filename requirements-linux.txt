@@ -1,7 +1,7 @@
 # Linux x86_64 mit NVIDIA-Karte (Treiber ab 580), MLX rechnet über CUDA 13. Mit diesen
 # Versionen getestet (30.11.2026, Ubuntu, Python 3.12, RTX 2000 Ada). Gleiche Pins wie in
 # requirements.txt, nur mlx mit CUDA; die Atemerkennung rechnet mit numpy und scipy auf der CPU.
-mlx-audio==0.6.1
+mlx-audio==0.6.12
 mlx[cuda13]==0.32.4
 transformers==5.20.2
 huggingface-hub==2.3.0

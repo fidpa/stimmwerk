@@ -6,7 +6,47 @@ dokumentiert.
 Das Format orientiert sich an [Keep a Changelog](https://keepachangelog.com/de/1.1.0/),
 und dieses Projekt folgt [Semantic Versioning](https://semver.org/lang/de/).
 
-## [0.44.0] - 2026-12-16: Dämpfen über SoundSource wieder an
+## [0.45.0] - 2026-12-17: Erster Ton nach unter einer Sekunde
+
+### Hinzugefügt
+
+- **Der Sprechdienst streamt.** Beim Tempo 1,0 rechnet er jeden Satz in Blöcken von rund 0,32 s
+  und spielt den ersten, sobald er bereitliegt, statt auf den ganzen ersten Satz zu warten. Atem
+  und Limiter rechnen über 3 s Zusammenhang und halten 0,6 s zurück, damit ein Atemzug an einer
+  Blockgrenze ganz erkannt wird. Den Player startet der Dienst selbst, sobald 0,5 s im Puffer
+  liegen, auch nach einem Unterlauf. Ein Satz, dessen Ton länger wird als 0,13 s je Zeichen plus
+  1,5 s, gilt als entgleist und bricht ab.
+- **Ohne Streaming spricht der Dienst** bei jedem anderen Tempo (die Tempo-Änderung über ffmpeg gäbe
+  an jeder Blockgrenze eine Naht), beim ersten Auftrag nach dem Laden des Modells, bei festen
+  Ansagen aus dem Vorrat, unter Windows, mit mlx-audio unter 0.6.4 und wenn der Median der letzten
+  zehn Aufträge über 0,8 s Rechenzeit je Sekunde Ton lag.
+- **Messfelder in der Zeile `Auftrag:`:** `erstes_gestreamt`, `strom_faktor` (Rechenzeit je Sekunde
+  Ton) und `luecken_ms` (Zeit ohne Ton nach einem Unterlauf). `werkzeuge/kette.py` zeigt das erste
+  Stück und die Unterläufe getrennt nach Streaming, dazu die Lücken je Auftrag.
+
+### Geändert
+
+- **Das Standardtempo des Gesprächsmodus ist 1,0 statt 1,1**, weil nur damit gestreamt wird:
+  Hook-Skript, `/sprechen datei`, das Menü „Tempo“ der Mac-App („1,00 (Standard)“) und ihre
+  Hörprobe der Einrichtung. Wer das Tempo selbst eingestellt hat, auch über das Menü, behält
+  seinen Wert und spricht dann ohne Streaming. `sprechen.sh` ohne `--tempo` bleibt bei 1,2.
+- **Die Stille vor dem ersten Laut** kürzt der Dienst im ersten gerechneten Satz eines Auftrags auf
+  0,15 s, wie bei den festen Ansagen. Spätere Sätze behalten ihre Pause.
+- **mlx-audio 0.6.12 statt 0.6.1**, in `requirements.txt`, `requirements-linux.txt` und in der
+  Mac-App. Erst seit 0.6.4 klingt Streaming mit einer geklonten Stimme in der ersten halben Sekunde
+  wie am Stück (mlx-audio #1067). Neu in der App sind dadurch unter anderem requests, Jinja2 und
+  certifi, aufgeführt in `THIRD_PARTY_LICENSES.md`.
+
+### Gemessen
+
+- **Auf einem Mac mini M4 Pro** kam der erste Ton gestreamt nach 0,69 bis 0,93 s statt nach 2,3 bis
+  2,4 s, ohne Unterlauf in acht Antworten; aus dem signierten Bundle
+  nach 0,75 und 0,85 s, über `--liefern` nach 0,77 und 0,90 s. Auf Linux mit RTX 2000 Ada (16 GB)
+  nach 0,9 s. Die Stille am Anfang des Tons lag bei 155 ms statt um 430 ms.
+- **Dieselben zwölf Töne, in Blöcken und am Stück bearbeitet,** unterscheiden sich in fünf Fällen um
+  10 bis 40 ms an einem Rand eines Atemzugs; die Wörter sind gleich, angehört ohne hörbare Nähte.
+
+## [0.44.0] - 2026-12-16: Andere Töne leiser, auch mit SoundSource
 
 ### Geändert
 
@@ -1530,6 +1570,7 @@ es die Referenz bei jedem Satz neu kodiert.
 - **Test der Hörfassung** mit einem selbst erzeugten Test-PDF und erwarteter Ausgabe von
   `hoerfassung.py` und `pruefen.py`, als eigener Job in der CI
 
+[0.45.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.45.0
 [0.44.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.44.0
 [0.43.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.43.0
 [0.42.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.42.0

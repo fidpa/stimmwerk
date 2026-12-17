@@ -1,5 +1,5 @@
 # Mit diesen Versionen getestet (24.10.2026, macOS auf Apple Silicon, Python 3.12)
-mlx-audio==0.6.1
+mlx-audio==0.6.12
 mlx==0.32.4
 transformers==5.20.2
 huggingface-hub==2.3.0

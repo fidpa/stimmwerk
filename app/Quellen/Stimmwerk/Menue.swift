@@ -649,7 +649,7 @@ final class Menue: NSObject, NSMenuDelegate {
     }
 
     private static func gleich(_ a: Double, _ b: Double) -> Bool { abs(a - b) < 0.001 }
-    private static let standardTempo = Double(Kennung.probeTempo) ?? 1.1
+    private static let standardTempo = Double(Kennung.probeTempo) ?? 1.0
 
     /// Neun Werte aus Kennung.tempoWerte; ein Wert außerhalb der Liste als eigener Eintrag
     /// darunter, nicht anklickbar (ohne action schaltet NSMenu ihn aus)

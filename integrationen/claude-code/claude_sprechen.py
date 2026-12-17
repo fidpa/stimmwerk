@@ -170,8 +170,8 @@ der Datei (konfig_anwenden):
                      ("stimmwerk=dozent notizen=erzaehler"); Projekt ist der Ordnername wie bei
                      der Ansage, ohne Paar gilt SPRECHEN_STIMME (projekt_stimme)
     SPRECHEN_ANSAGE  0: kein „Aus <Projekt>.“ beim Wechsel der Sitzung (Standard: Ansage an)
-    SPRECHEN_TEMPO   Sprechtempo 0.5 bis 2.0 (Standard: 1.1); das Menü der App bietet eine
-                     Auswahl daraus an (Kennung.tempoWerte)
+    SPRECHEN_TEMPO   Sprechtempo 0.5 bis 2.0 (Standard: 1.0, nur damit streamt der Dienst);
+                     das Menü der App bietet eine Auswahl daraus an (Kennung.tempoWerte)
     SPRECHEN_LAUTER  Anhebung in dB, 0 bis 15 (Standard: 8). Die Stimmen liegen bei rund
                      -21 LUFS; 8 dB mit Limiter bringen sie auf rund -14 LUFS, so laut wie
                      Musik bei Streamingdiensten, damit sie daneben hörbar bleiben.
@@ -421,7 +421,7 @@ ZAUN = re.compile(r"[ \t]*(`{3,}|~{3,})(.*)", re.DOTALL)
 # So viele Leerzeichen dürfen vor einer Marke am Zeilenanfang stehen; mehr ist in Markdown Code
 MARKE_EINZUG = 3
 STIMME = "kollege"
-TEMPO = "1.1"
+TEMPO = "1.0"  # nur bei 1.0 streamt der Dienst (sprechdienst.py, Strom)
 # Wie sprechdienst.py; ein Test hält beide gleich. Außerhalb lehnt der Dienst jeden Auftrag ab
 TEMPO_BEREICH = (0.5, 2.0)
 LAUTER = "8"

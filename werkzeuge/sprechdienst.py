@@ -36,8 +36,8 @@ Aufbau:
       Vorrang, samt fertigem Ton. Der Dienst rechnet schneller, als er spricht (M4 Pro 0,43
       der Spieldauer), deshalb liegt oft schon die ganze Antwort im Puffer; geprüft wird vor
       jedem Satz und beim Ablaufen (_ablaufen). Greift auf audio_buffer, buffer_lock und
-      drain_event des AudioPlayer von mlx-audio 0.6.1 zu; fehlen sie, hält er nur vor dem
-      nächsten Satz an.
+      drain_event des AudioPlayer von mlx-audio zu (geprüft mit 0.6.1 und 0.6.12); fehlen sie,
+      hält er nur vor dem nächsten Satz an.
     - --fest nennt einen festen Teil des Textes, etwa „Claude wartet auf deine Freigabe für
       einen Befehl:“. Der Dienst rechnet ihn einmal, prüft die Aufnahme und legt sie im Vorrat
       unter VORRAT_ORDNER ab; danach spielt er ihn ohne Rechnen (vorrat.py, _plan_mit_vorrat).
@@ -45,6 +45,11 @@ Aufbau:
       schon klingt. Kurze Sätze werden mit dem nächsten zusammengefasst, sonst klingt
       die Ausgabe abgehackt. Erzeugung, Kontrolle je Stück und Stimmklon kommen aus
       qwen.py, damit es nur einen Qwen-Weg gibt.
+    - Streaming (Strom, ab mlx-audio 0.6.4, nicht unter Windows, nur bei Tempo 1): Jeder Satz
+      kommt in Blöcken zu 0,32 s, der erste Ton nach rund 0,9 s statt nach dem ganzen ersten
+      Satz. Atem und Limiter rechnen über ein Fenster, der Dienst startet den Player selbst,
+      auch nach einem Unterlauf. Ohne Streaming bleibt es beim ersten Auftrag nach dem Laden,
+      bei festen Sätzen und wenn der Dienst zuletzt zu langsam rechnete (STROM_HOECHSTENS).
     - Tempo wie in vorlesen.sh über ffmpeg atempo (Tonhöhe bleibt gleich); ohne ffmpeg
       rechnet es wsola in numpy. Atem wie dort über atem.py abgesenkt; --mit-atem lässt ihn
       unverändert. Die Gewichte der Erkennung lädt der Dienst beim Start nach dem Modell
@@ -156,8 +161,10 @@ Protokoll: eine JSON-Zeile je Verbindung, eine JSON-Zeile als Antwort.
 """
 
 import argparse
+import collections
 import hashlib
 import hmac
+import importlib.metadata
 import importlib.util
 import io
 import itertools
@@ -242,10 +249,31 @@ VORRAT_SCHALTER = LETZTE_PCM.with_name(vorrat.VORRAT_AUS)
 # bis 07.12.2026 nur bei 1 bis 19 Zeichen), mit dem festen Teil davor verschmilzt es (stuecke)
 KURZ_ALLEIN = 20
 # Schalter des Dämpfens (daempfen im Hook-Skript). Die Wache dämpft beim dritten Treffer im Takt
-# von 0,2 s (daempfen.py TREFFER, RUNDE); ein Ton aus dem Vorrat klingt sonst schon vorher.
-# Gerechnete Töne haben diesen Vorlauf von selbst
+# von 0,2 s (daempfen.py TREFFER, RUNDE); ein Ton aus dem Vorrat klingt sonst schon vorher,
+# ebenso ein gestreamtes Stück (Strom). Ein am Stück gerechneter Ton hat diesen Vorlauf von selbst
 DAEMPFEN = "daempfen"
 DAEMPFEN_VORLAUF = 0.6  # Sekunden Stille vor einem Ton aus dem Vorrat am Anfang eines Auftrags
+# Streaming (Strom, qwen.synthesize_stream): ein Stück in Blöcken, der erste Ton kommt nach rund
+# 0,8 s statt nach dem ganzen Stück. Erst ab dieser Version von mlx-audio, davor
+# klingt der erste Block anders (mlx-audio #1067)
+STROM_AB = (0, 6, 4)
+# Sekunden am Ende, die erst mit dem nächsten Block hinausgehen, und Sekunden schon ausgegebener
+# Ton, die Atem und Limiter mit betrachten. Gegen die Bearbeitung am Stück, mit echten Gewichten
+# an zwölf Tönen (17.12.2026): mit 0,3 und 1 s in 6 Tönen bis 17 dB daneben, mit 0,6 und 3 s in 5
+# Tönen 10 bis 40 ms an einem Rand eines Atemzugs, vom Betreiber als unhörbar beurteilt. Exakt
+# wird es blockweise nie: Auch mit dem ganzen Stück davor setzt Respiro-en die Ränder anders,
+# solange das Ende fehlt
+STROM_HALTEN = 0.6
+STROM_FENSTER = 3.0
+# Sekunden Ton, die vor dem ersten Teil eines Auftrags beisammen sind und vor jedem Start des
+# Players im Puffer liegen. Der Player selbst startet erst ab 1,5 s mal der Ankunftsrate, beim
+# Streaming rund 3,6 s; nach einem Unterlauf wäre das eine Lücke von über einer Sekunde
+STROM_VORLAUF = 0.5
+# Höchstens so viele Sekunden Rechenzeit je Sekunde Ton (Median der letzten STROM_AUFTRAEGE
+# fertigen Aufträge), sonst ohne Streaming: Rechnet der Dienst kaum schneller als die Stimme
+# spricht, reißt der Ton zwischen den Blöcken ab. Auf dem Mac mini Median 0,42, p90 0,73
+STROM_HOECHSTENS = 0.8
+STROM_AUFTRAEGE = 10
 # Verlauf (fremden_auftrag_merken): geschrieben mit verlauf_merken aus dem Hook-Skript, damit
 # Format und Ort nur dort stehen. Im Bundle liegt es an derselben Stelle (app/bauen.sh)
 VERLAUF_SKRIPT = SCRIPT.parents[1] / "integrationen" / "claude-code" / "claude_sprechen.py"
@@ -388,6 +416,10 @@ def mit_lautstaerke(basis):
             self.start_info = None
             self.erster_block = None
             self.starts = 0
+            # Lücken: Zeitpunkt, an dem der Puffer leer lief (callback), und die Summe der Zeit
+            # bis zum nächsten Start, in Sekunden
+            self.leer_seit = None
+            self.luecken = 0.0
 
         def start_stream(self):
             # Die Messung in eigenen try-Blöcken vor und nach dem Start: Sie darf ihn nie
@@ -397,6 +429,9 @@ def mit_lautstaerke(basis):
             erster = False
             try:
                 self.starts += 1
+                if self.starts > 1 and self.leer_seit is not None:
+                    self.luecken += time.monotonic() - self.leer_seit
+                self.leer_seit = None
                 if self.start_info is None:
                     erster = True
                     rate = self.sample_rate
@@ -434,6 +469,10 @@ def mit_lautstaerke(basis):
             try:
                 super().callback(outdata, frames, time_info, status)
             finally:
+                # Der AudioPlayer hat eben CallbackStop geworfen: Puffer leer. Wie oben nie eine
+                # Ausnahme, deshalb getattr
+                if not getattr(self, "playing", True) and self.leer_seit is None:
+                    self.leer_seit = time.monotonic()
                 ziel = self.faktor * self.blende
                 if ziel != self._angewendet:
                     outdata *= np.linspace(self._angewendet, ziel, len(outdata),
@@ -829,6 +868,115 @@ def nachbearbeiten(audio: np.ndarray, tempo: float, db: float,
 _tempo_gemeldet = False  # nachbearbeiten: Fehlt ffmpeg, steht das nur einmal im Protokoll
 
 
+def strom_moeglich() -> bool:
+    """Ob dieser Dienst streamen kann: MLX-Weg (nicht Windows) und mlx-audio ab STROM_AB. Die
+    installierte Version, gelesen einmal nach dem Laden des Modells; nach einem Wechsel der
+    .venv startet der Dienst neu."""
+    if WINDOWS:
+        return False
+    try:
+        stand = importlib.metadata.version("mlx-audio")
+        teile = tuple(int(t) for t in re.findall(r"\d+", stand)[:3])
+    except importlib.metadata.PackageNotFoundError:
+        return False
+    return teile >= STROM_AB
+
+
+class Strom:
+    """Ton eines Stücks, das in Blöcken entsteht (qwen.synthesize_stream), mit derselben
+    Nachbearbeitung wie nachbearbeiten bei Tempo 1: Atem absenken, anheben, beim ersten Stück
+    eines Auftrags die Stille vorn kürzen.
+
+    Atem und Limiter brauchen Zusammenhang. Erkannt wird deshalb über ein Fenster aus Rohton:
+    bis zu STROM_FENSTER schon ausgegebener Ton, das Neue und die STROM_HALTEN am Ende, die erst
+    mit dem nächsten Block hinausgehen. Nie über schon abgesenktem Ton, sonst senkte ein Atemzug
+    doppelt ab. Weicht die Verstärkung des Atems an der Grenze zum schon Ausgegebenen ab (ein
+    Atemzug, den erst der neue Block zeigt), gleicht eine Rampe von atem.FADE an, sonst knackt
+    der Sprung. Gezählt werden die Atemzüge, die im ausgegebenen Teil beginnen.
+
+    verstaerkung ist atem.verstaerkung oder None (mit Atem); scheitert sie, steht der Fehler in
+    fehler, und der Rest des Stücks bleibt mit Atem. Mit kuerzen geht der erste Teil erst
+    hinaus, wenn nach dem ersten Laut STROM_VORLAUF beisammen sind; er wird wie eine Aufnahme im
+    Vorrat gekürzt (vorrat.zuschneiden). Jeder Teil ist ein eigenes Array, kein Ausschnitt: Der
+    Dienst erkennt Teile im Puffer des Players an ihrer Identität."""
+
+    def __init__(self, verstaerkung, db: float, kuerzen: bool):
+        self.verstaerkung = verstaerkung
+        self.db = db
+        self.kuerzen = kuerzen
+        self.roh = np.zeros(0, np.float32)
+        self.aus = 0  # Proben Rohton, die schon ausgegeben sind
+        self.g_zuletzt = 1.0  # Verstärkung des Atems an der letzten ausgegebenen Probe
+        self.atemzuege = 0
+        self._atem: list[tuple[int, int]] = []  # gezählte Atemzüge in Proben des Stücks
+        self.atem_s = 0.0
+        self.fehler: Exception | None = None
+
+    def dazu(self, block: np.ndarray) -> np.ndarray | None:
+        """Block anhängen; der Teil, der jetzt hinausgehen kann, oder None."""
+        self.roh = np.concatenate([self.roh, np.asarray(block, np.float32)])
+        return self._teil(len(self.roh) - int(STROM_HALTEN * qwen.SAMPLE_RATE), False)
+
+    def ende(self) -> np.ndarray | None:
+        """Der Rest nach dem letzten Block, oder None."""
+        return self._teil(len(self.roh), True)
+
+    def _teil(self, bis: int, ende: bool) -> np.ndarray | None:
+        if bis <= self.aus:
+            return None
+        sr = qwen.SAMPLE_RATE
+        von = max(0, self.aus - int(STROM_FENSTER * sr))
+        fenster = self.roh[von:].copy()
+        a, b = self.aus - von, bis - von
+        g_zuletzt, atemzuege = self.g_zuletzt, None
+        if self.verstaerkung is not None:
+            t = time.monotonic()
+            try:
+                gain, segs = self.verstaerkung(fenster, sr)
+            # Breit wie im Dienst bei attenuate: Jeder Fehler der Erkennung soll nur die
+            # Absenkung kosten, nicht das Stück
+            except Exception as e:
+                self.fehler, self.verstaerkung = e, None
+            else:
+                gain = np.asarray(gain, np.float32).copy()
+                n = min(int(_atem_fade() * sr), b - a)
+                # Dieselbe Probe vergleichen: die letzte ausgegebene, wie sie klang und wie dieser
+                # Durchgang sie sähe. Ein Sprung zwischen zwei Proben ist dagegen gewollt
+                versatz = self.g_zuletzt - gain[a - 1] if a > 0 else 0.0
+                if n > 0 and versatz:
+                    gain[a:a + n] += versatz * np.linspace(1.0, 0.0, n, dtype=np.float32)
+                fenster *= gain
+                g_zuletzt = float(gain[b - 1])
+                # Atemzüge, die vor bis beginnen, in Proben des ganzen Stücks; was sich mit
+                # einem schon gezählten überschneidet, ist derselbe aus einem früheren Fenster
+                atemzuege = [(von + int(s * sr), von + int(e * sr)) for s, e in segs
+                             if int(s * sr) < b]
+            self.atem_s += time.monotonic() - t
+        teil = anheben(fenster, self.db)[a:b]
+        if self.kuerzen:
+            laut = np.flatnonzero(np.abs(teil) > TON_SCHWELLE)
+            if not ende and (not len(laut) or len(teil) - laut[0] < STROM_VORLAUF * sr):
+                # Auf mehr warten; aus bleibt, der nächste Durchgang rechnet dieses Stück neu
+                return None
+            teil = vorrat.zuschneiden(teil)
+            self.kuerzen = False
+        self.aus, self.g_zuletzt = bis, g_zuletzt
+        for s, e in atemzuege or ():
+            gleich = next((i for i, (s2, e2) in enumerate(self._atem) if s < e2 and s2 < e), None)
+            if gleich is None:
+                self._atem.append((s, e))
+            else:
+                s2, e2 = self._atem[gleich]
+                self._atem[gleich] = (min(s, s2), max(e, e2))
+        self.atemzuege = len(self._atem)
+        return np.array(teil, np.float32)
+
+
+def _atem_fade() -> float:
+    """atem.FADE, ohne atem.py zu laden, wenn es nicht schon geladen ist (Tests, Windows)."""
+    return getattr(sys.modules.get("atem"), "FADE", 0.03)
+
+
 # --- Dienst ----------------------------------------------------------------------------
 
 _TYPNAME = {str: "eine Zeichenkette", float: "eine Zahl", bool: "true oder false"}
@@ -966,6 +1114,29 @@ class Warteschlange(queue.Queue):
         self.queue.extend(geordnet)
 
 
+@dataclass
+class Gestreamt:
+    """Ergebnis von Dienst._streamen für ein Stück. ende: leer (kein Block, der Aufrufer rechnet
+    das Stück am Stück), vorbei (abgebrochen), pause (Mikrofon belegt, Fortsetzung eingereiht),
+    sonst fertig oder ausgelassen. erster_ton: Sekunden bis zum ersten Teil dieses Stücks, den
+    der Player oder Aufrufer bekam."""
+    ende: str = ""
+    rechnen: float = 0.0
+    atem: float = 0.0
+    atemzuege: int = 0
+    atem_fehler: bool = False
+    audio_s: float = 0.0
+    gerechnet_s: float = 0.0
+    ausgelassen: int = 0
+    erster_ton: float | None = None
+
+
+def _teile(eintrag: list) -> list:
+    """Die Tonobjekte eines Eintrags in eingereiht, wie sie im Puffer des Players liegen: bei
+    einem gestreamten Stück seine Teile (sechstes Feld), sonst der Ton selbst."""
+    return eintrag[5] if len(eintrag) > 5 else [eintrag[0]]
+
+
 class Dienst:
     def __init__(self, pfad: Path, leerlauf: float):
         self.pfad = pfad
@@ -999,6 +1170,14 @@ class Dienst:
         # Stand der Atemerkennung für den Schlüssel im Vorrat, gesetzt mit attenuate
         self.atem_kennung = ""
         self.modell = None  # gesetzt vom Sprecher-Thread nach dem Laden
+        # Streaming (Strom): festgestellt nach dem Laden (strom_moeglich), sonst aus, auch in
+        # Tests, die den Dienst ohne Modell anlegen. atem_verstaerkung ist atem.verstaerkung,
+        # gesetzt mit attenuate. nach_laden: Der erste Auftrag nach dem Laden streamt nicht,
+        # dort lag die Rechenzeit je Sekunde Ton in 14 % der Fälle über STROM_HOECHSTENS
+        self.strom_an = False
+        self.atem_verstaerkung = None
+        self.nach_laden = False
+        self._strom_faktoren: collections.deque = collections.deque(maxlen=STROM_AUFTRAEGE)
         # Windows: jede Anfrage muss es tragen (Adressdatei); sonst ungenutzt
         self.token = secrets.token_hex(16)
         self.geraetesperre = Geraetesperre()
@@ -1320,6 +1499,8 @@ class Dienst:
             player.start_info = None
             player.erster_block = None
             player.starts = 0
+            player.leer_seit = None
+            player.luecken = 0.0
 
     def _start_grund(self, grund: str) -> None:
         """Grund für den nächsten start_stream, den der Dienst selbst auslöst."""
@@ -1342,6 +1523,9 @@ class Dienst:
             if name in info:
                 m["start_grund" if name == "grund" else name] = info[name]
         m["starts"] = getattr(player, "starts", 0)
+        luecken = getattr(player, "luecken", 0.0)
+        if isinstance(luecken, float) and luecken > 0:
+            m["luecken_ms"] = round(luecken * 1000)
         block = getattr(player, "erster_block", None)
         if not block:
             return
@@ -1494,6 +1678,10 @@ class Dienst:
             return
         self.attenuate = self._atem_laden()
         self.atem_kennung = getattr(sys.modules.get("atem"), "MODEL_REVISION", "")
+        self.atem_verstaerkung = (getattr(sys.modules.get("atem"), "verstaerkung", None)
+                                  if self.attenuate is not None else None)
+        self.strom_an = strom_moeglich()
+        self.nach_laden = True
         self.ladezeit = time.monotonic() - start
         if not WINDOWS:
             ausgabe_waehlen()
@@ -1507,7 +1695,8 @@ class Dienst:
                 self.mikrofon_stand = "unbekannt"
         self.zustand = "bereit"
         self._zustand_melden()
-        log.info("Modell geladen in %.1f s", self.ladezeit)
+        log.info("Modell geladen in %.1f s, Streaming %s", self.ladezeit,
+                 "an" if self.strom_an else "aus")
 
         refs: dict[str, tuple] = {}
         while not self.ende.is_set():
@@ -1786,13 +1975,16 @@ class Dienst:
                     return False
                 if zuruecknehmen and eingereiht:
                     with player.buffer_lock:
-                        behalten = []
-                        for stueck in player.audio_buffer:
-                            eigen = next((e for e in eingereiht if e[0] is stueck), None)
-                            if eigen is None:
-                                behalten.append(stueck)
-                            else:
-                                eigen[3] = True
+                        # Zurück geht ein Stück nur, wenn alle seine Teile unverändert im Puffer
+                        # liegen; von einem gestreamten Stück, das schon klingt, bleibt alles
+                        im_puffer = {id(s) for s in player.audio_buffer}
+                        weg = set()
+                        for e in eingereiht:
+                            teile = _teile(e)
+                            if all(id(t) in im_puffer for t in teile):
+                                e[3] = True
+                                weg.update(id(t) for t in teile)
+                        behalten = [s for s in player.audio_buffer if id(s) not in weg]
                         player.audio_buffer.clear()
                         player.audio_buffer.extend(behalten)
             # Zurückgenommene Sätze behalten ihren Ton: Auf einem langsamen Gerät (M1: 8 s für
@@ -2006,8 +2198,8 @@ class Dienst:
             if klingt is not None:
                 im_puffer.append(klingt)
             for e in self._eingereiht or []:
-                if not e[3] and any(s is e[0] or getattr(s, "base", None) is e[0]
-                                    for s in im_puffer):
+                if not e[3] and any(s is t or getattr(s, "base", None) is t
+                                    for t in _teile(e) for s in im_puffer):
                     e[4] = True
         player.flush()
 
@@ -2142,8 +2334,17 @@ class Dienst:
         anhalten = auftrag.ziel is None and not auftrag.vorrang
         erster_ton = None
         rechnen = atem = audio_s = 0.0
+        gerechnet_s = 0.0  # Sekunden Rohton aus dem Modell, für strom_faktor
         ausgelassen = 0
         atemzuege = None if attenuate is None else 0  # None: nicht abgesenkt
+        # Streamen (Strom): nicht unter Windows, vor mlx-audio 0.6.4, beim ersten Auftrag nach
+        # dem Laden, bei einem Tempo ungleich 1 (atempo liefe je Block und gäbe Nähte) und wenn
+        # der Dienst zuletzt zu langsam rechnete
+        faktor = self._strom_faktor()
+        strom = (self.strom_an and not self.nach_laden and not filterkette(auftrag.tempo)
+                 and (faktor is None or faktor < STROM_HOECHSTENS))
+        if self.strom_an and faktor is not None:
+            auftrag.messung["strom_faktor"] = round(faktor, 2)
         for i, eintrag in enumerate(plan):
             satz, absatzende = eintrag[0], eintrag[1]
             # Ton eines Satzes, den _anhalten fertig gerechnet aus dem Puffer zurücknahm
@@ -2160,6 +2361,25 @@ class Dienst:
             if (i and anhalten and self._vorrang_wartet(auftrag)
                     and self._anhalten(auftrag, plan[i:], eingereiht)):
                 break
+            if strom and vorab is None and satz not in auftrag.fest:
+                g = self._streamen(model, auftrag, satz, absatzende, ref_audio, ref_text,
+                                   eingereiht, plan[i + 1:], attenuate is not None)
+                rechnen += g.rechnen
+                atem += g.atem
+                gerechnet_s += g.gerechnet_s
+                audio_s += g.audio_s
+                ausgelassen += g.ausgelassen
+                if atemzuege is not None:
+                    atemzuege += g.atemzuege
+                if g.atem_fehler:
+                    attenuate = atemzuege = None
+                if erster_ton is None:
+                    erster_ton = g.erster_ton
+                if g.ende in ("vorbei", "pause"):
+                    break
+                if g.ende != "leer":
+                    continue
+                # Kein Block: wie bisher am Stück
             roh = None  # gerechnetes festes Stück ohne Pause, für den Vorrat
             if vorab is not None:
                 audio = vorab
@@ -2181,6 +2401,7 @@ class Dienst:
                     ausgelassen += 1
                     log.error("Stück ausgelassen: %.80s", satz)
                     continue
+                gerechnet_s += len(audio) / qwen.SAMPLE_RATE
                 if attenuate is not None:
                     t = time.monotonic()
                     try:
@@ -2201,6 +2422,11 @@ class Dienst:
                 audio = nachbearbeiten(audio, auftrag.tempo, auftrag.lauter, weg)
                 if satz in auftrag.fest:
                     roh = audio
+                if "gerechnet" not in auftrag.zeiten:
+                    # Vor dem ersten Laut liegen im Median rund 0,4 s Stille, die bis zum ersten
+                    # Ton zählen. Gekürzt wie eine Aufnahme im Vorrat, nur im ersten Stück: In den
+                    # späteren gehört die Stille zum Rhythmus zwischen den Sätzen
+                    audio = vorrat.zuschneiden(audio)
                 pause = PAUSE_ABSATZ if absatzende else PAUSE_SATZ
                 # float32 und einteilig: Dann reiht queue_audio genau dieses Objekt ein, und
                 # _anhalten erkennt es im Puffer wieder
@@ -2210,6 +2436,8 @@ class Dienst:
                 auftrag.zeiten["gerechnet"] = time.monotonic()
                 auftrag.messung["erstes_zeichen"] = len(satz)
                 auftrag.messung["erstes_vorrat"] = vorab is not None
+                if strom:
+                    auftrag.messung["erstes_gestreamt"] = False
                 stille = _stille_ms(audio)
                 if stille is not None:
                     auftrag.messung["stille_ms"] = stille
@@ -2235,6 +2463,8 @@ class Dienst:
                             auftrag.zeiten["eingereiht"] = time.monotonic()
                         self.player.queue_audio(audio)
                         eingereiht.append([audio, satz, absatzende, False, False])
+                        if strom:
+                            self._strom_starten()
                         if (vorab is not None and satz in auftrag.fest
                                 and not self.player.playing):
                             # Der Player startet sonst erst ab 1,5 s im Puffer (mlx-audio
@@ -2306,7 +2536,144 @@ class Dienst:
         # Die Zeile im Protokoll trägt dazu die Messpunkte; ergebnis und status bleiben ohne
         grund = ("angehalten" if auftrag.angehalten
                  else "abgebrochen" if werte["abgebrochen"] else "fertig")
+        # Der erste Auftrag nach dem Laden zählt nicht: Das Modell wird erst warm, im Bundle
+        # gemessen 1,79 s je Sekunde Ton gegen sonst rund 0,4, und dieser eine Wert sperrte das
+        # Streaming danach
+        if grund == "fertig" and gerechnet_s >= 1.0 and not self.nach_laden:
+            self._strom_faktoren.append(rechnen / gerechnet_s)
+        self.nach_laden = False
         self._ende(auftrag, grund, werte)
+
+    # Streaming (Strom)
+    def _strom_faktor(self) -> float | None:
+        """Median der Rechenzeit je Sekunde Rohton über die letzten fertigen Aufträge, oder
+        None, solange keiner fertig ist."""
+        werte = sorted(self._strom_faktoren)
+        return werte[len(werte) // 2] if werte else None
+
+    def _strom_starten(self) -> None:
+        """Unter _player_sperre, nach jedem Einreihen in einem gestreamten Auftrag: Spielt der
+        Player nicht, liegen aber STROM_VORLAUF im Puffer, startet ihn der Dienst. So beginnt der
+        erste Teil gleich, und ein Unterlauf endet nach STROM_VORLAUF statt nach der Schwelle des
+        Players (beim Streaming rund 3,6 s)."""
+        player = self.player
+        if player.playing or player.buffered_samples() < STROM_VORLAUF * qwen.SAMPLE_RATE:
+            return
+        self._start_grund("strom")
+        player.start_stream()
+
+    def _streamen(self, model, auftrag: Auftrag, satz: str, absatzende: bool, ref_audio,
+                  ref_text: str, eingereiht: list, rest: list, abgesenkt: bool) -> Gestreamt:
+        """Ein Stück über qwen.synthesize_stream: Jeder Teil, den Strom freigibt, geht an den
+        Player oder den Aufrufer, sobald er da ist. Der Eintrag in eingereiht entsteht mit dem
+        ersten Teil und führt die Teile im sechsten Feld; sein Ton ist, was davon eingereiht ist,
+        am Ende samt Pause. Ein Stück, dessen Ton länger wird als vorrat.S_JE_ZEICHEN_MAX je
+        Zeichen, ist entgleist und bricht ab (am Stück verwarf synthesize_chunk es, bevor es
+        klang). Ein Fehler des Modells geht an den Aufrufer wie bei synthesize_chunk, ohne
+        zweiten Versuch, damit kein Teil doppelt klingt. Beginnt die Pause bei belegtem Mikrofon,
+        wird das Stück zu Ende gerechnet und kommt mit seinem ganzen Ton in die Fortsetzung."""
+        g = Gestreamt()
+        sr = qwen.SAMPLE_RATE
+        strom = Strom(self.atem_verstaerkung if abgesenkt else None, auftrag.lauter,
+                      "gerechnet" not in auftrag.zeiten)
+        # Dazu die Stille, die vorrat.pruefen vor dem ersten Laut duldet: Sonst gälte schon „Ja.“
+        # mit 0,4 s Stille vorn als entgleist
+        grenze = (vorrat.S_JE_ZEICHEN_MAX * len(satz) + vorrat.ANFANG_STILL_MAX) * sr
+        eintrag: list | None = None
+        alle: list = []  # jeder freigegebene Teil, für die Fortsetzung nach einer Pause
+        pausiert = entgleist = False
+        erzeuger = qwen.synthesize_stream(model, satz, ref_audio, ref_text)
+        try:
+            while not g.ende and not entgleist:
+                t = time.monotonic()
+                block = next(erzeuger, None)
+                g.rechnen += time.monotonic() - t
+                if block is None:
+                    if not len(strom.roh):
+                        g.ende = "leer"
+                        return g
+                    pause = PAUSE_ABSATZ if absatzende else PAUSE_SATZ
+                    teile = [strom.ende(), np.zeros(int(sr * pause), np.float32)]
+                else:
+                    if auftrag.ziel is None and _stumm():
+                        log.info("Stumm geschaltet, Auftrag ohne Ton beendet")
+                        auftrag.abbruch.set()
+                    if auftrag.vorbei(self.runde):
+                        g.ende = "vorbei"
+                        break
+                    g.gerechnet_s += len(block) / sr
+                    if len(strom.roh) + len(block) > grenze:
+                        log.warning("Stück entgleist, Strom abgebrochen: %.80s", satz)
+                        g.ausgelassen += 1
+                        entgleist = True
+                        break
+                    teile = [strom.dazu(block)]
+                for teil in teile:
+                    if teil is None or not len(teil):
+                        continue
+                    if "gerechnet" not in auftrag.zeiten:
+                        if LETZTE_PCM.with_name(DAEMPFEN).exists():
+                            teil = np.concatenate([np.zeros(int(sr * DAEMPFEN_VORLAUF),
+                                                            np.float32), teil])
+                        auftrag.zeiten["gerechnet"] = time.monotonic()
+                        auftrag.messung["erstes_zeichen"] = len(satz)
+                        auftrag.messung["erstes_vorrat"] = False
+                        auftrag.messung["erstes_gestreamt"] = True
+                        stille = _stille_ms(teil)
+                        if stille is not None:
+                            auftrag.messung["stille_ms"] = stille
+                    alle.append(teil)
+                    if pausiert:
+                        continue
+                    if auftrag.ziel is not None:
+                        if auftrag.vorbei(self.runde) or not _pcm_senden(auftrag.ziel, teil):
+                            auftrag.abbruch.set()
+                            g.ende = "vorbei"
+                            break
+                        auftrag.zeiten.setdefault("eingereiht", time.monotonic())
+                    else:
+                        with self._player_sperre:
+                            if auftrag.vorbei(self.runde):
+                                g.ende = "vorbei"
+                                break
+                            if self.pause:
+                                pausiert = True
+                                continue
+                            if not eingereiht:
+                                self.geraetesperre.spielt()
+                                auftrag.zeiten["eingereiht"] = time.monotonic()
+                            self.player.queue_audio(teil)
+                            if eintrag is None:
+                                eintrag = [teil, satz, absatzende, False, False, [teil]]
+                                eingereiht.append(eintrag)
+                            else:
+                                eintrag[5].append(teil)
+                            self._strom_starten()
+                    g.audio_s += len(teil) / sr
+                    if g.erster_ton is None:
+                        start = auftrag.beginn if auftrag.fortsetzung else auftrag.eingang
+                        g.erster_ton = time.monotonic() - start
+                if block is None:
+                    break
+        finally:
+            erzeuger.close()
+            if eintrag is not None:
+                eintrag[0] = np.concatenate(eintrag[5])
+            g.atem, g.atemzuege = strom.atem_s, strom.atemzuege
+            if strom.fehler is not None:
+                log.error("Atem nicht abgesenkt, bis zum Neustart des Dienstes aus: %s",
+                          strom.fehler)
+                self.atem = "fehler"
+                self.attenuate = self.atem_verstaerkung = None
+                g.atem_fehler = True
+        if pausiert and not g.ende:
+            # Was schon im Puffer lag, hat die Wache geleert; das ganze Stück folgt danach
+            if eintrag is not None:
+                eintrag[3] = True
+            vorn = [] if entgleist else [(satz, absatzende, np.concatenate(alle))]
+            self._anhalten(auftrag, [*vorn, *rest], eingereiht, MIKROFON)
+            g.ende = "pause"
+        return g
 
 
 def pcm(audio: np.ndarray) -> bytes:

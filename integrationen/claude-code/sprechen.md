@@ -24,7 +24,7 @@ Antwort:
    auf dich ankommt“).
 2. Vor dem Schreiben der Antwort `sprechen.sh` dieses Repos aufrufen, als einzelnen Befehl ohne
    Pipe oder Verkettung und den Text in einfachen Anführungszeichen:
-   `<REPO>/sprechen.sh --datei -v kollege -t 1.1 --lauter 8 '<gesprochene Fassung>'`.
+   `<REPO>/sprechen.sh --datei -v kollege -t 1.0 --lauter 8 '<gesprochene Fassung>'`.
    Die gesprochene Fassung enthält deshalb keinen Apostroph („geht es“ statt „geht's“).
    `<REPO>` einmal je Sitzung ermitteln. Diese Datei liegt im Repo unter
    `integrationen/claude-code/sprechen.md` und ist meist als Link eingebunden:

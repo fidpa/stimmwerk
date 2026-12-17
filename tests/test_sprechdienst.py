@@ -2621,6 +2621,63 @@ class KetteImDienst(unittest.TestCase):
         self.assertEqual(zeile["ton_quelle"], "callback")
         self.assertNotIn("dac_ms", zeile)
 
+    def _gekuerzt(self, auftrag, vorher_s: float) -> tuple[list, dict]:
+        """Spricht auftrag mit vorher_s Stille vor jedem gerechneten Stück; die eingereihten
+        Töne und die Endzeile."""
+        np = self.np
+        self.dienst.player = self._basis()
+        eingereiht = []
+        original = self.dienst.player.queue_audio
+        self.dienst.player.queue_audio = lambda ton: (eingereiht.append(ton), original(ton))
+        ton = np.concatenate([np.zeros(int(24000 * vorher_s), np.float32),
+                              np.full(24000, 0.5, np.float32)])
+        with unittest.mock.patch.object(self.s.qwen, "synthesize_chunk", return_value=ton), \
+                self.assertLogs("sprechdienst", "INFO") as protokoll:
+            self.dienst._sprechen(None, auftrag, None, "", None)
+        return eingereiht, self._zeilen(protokoll, "Auftrag")[0]
+
+    def test_stille_nur_im_ersten_stueck_gekuerzt(self):
+        auftrag = self._auftrag()
+        auftrag.text = ("Der erste Satz ist lang genug für ein eigenes Stück. "
+                        "Der zweite Satz ist ebenfalls lang genug für ein Stück.")
+        eingereiht, zeile = self._gekuerzt(auftrag, 0.5)
+        self.assertEqual(len(eingereiht), 2)
+        # Bis auf ANFANG_BEHALTEN, auf einen Rahmen der Pegelmessung genau
+        behalten = round(self.s.vorrat.ANFANG_BEHALTEN * 1000)
+        self.assertAlmostEqual(self.s._stille_ms(eingereiht[0]), behalten, delta=20)
+        self.assertAlmostEqual(zeile["stille_ms"], behalten, delta=20)
+        # Das zweite Stück behält seine Stille, sie gehört zum Rhythmus zwischen den Sätzen
+        self.assertEqual(self.s._stille_ms(eingereiht[1]), 500)
+
+    def test_kurze_stille_bleibt(self):
+        # Unter ANFANG_BEHALTEN schneidet nichts: wie in test_endzeile_mit_zeiten_bis_zum_ton
+        eingereiht, zeile = self._gekuerzt(self._auftrag(), 0.05)
+        self.assertEqual((self.s._stille_ms(eingereiht[0]), zeile["stille_ms"]), (50, 50))
+
+    def test_vorrat_bleibt_ungekuerzt(self):
+        np = self.np
+        # Ein Ton aus dem Vorrat vorn: schon gekürzt abgelegt, und danach ist das gerechnete
+        # Stück nicht mehr das erste
+        vorab = np.concatenate([np.zeros(7200, np.float32), np.full(24000, 0.5, np.float32)])
+        auftrag = self._auftrag()
+        auftrag.plan = [("Claude wartet auf deine Freigabe für einen Befehl.", False, vorab),
+                        ("Danach folgt eine Beschreibung, die gerechnet wird.", True)]
+        eingereiht, zeile = self._gekuerzt(auftrag, 0.5)
+        self.assertIs(eingereiht[0], vorab)
+        self.assertEqual((zeile["stille_ms"], self.s._stille_ms(eingereiht[1])), (300, 500))
+
+    def test_aufnahme_fuer_den_vorrat_ungekuerzt(self):
+        # Der Vorrat prüft und kürzt seine Aufnahmen selbst (vorrat.pruefen, zuschneiden)
+        satz = "Claude wartet auf deine Freigabe für einen Befehl."
+        auftrag = self._auftrag()
+        auftrag.text = satz
+        auftrag.fest = {satz: "kennung"}
+        with unittest.mock.patch.object(self.dienst, "_vorrat_ablegen") as ablegen:
+            eingereiht, _ = self._gekuerzt(auftrag, 0.5)
+        roh = ablegen.call_args.args[2]
+        self.assertEqual(self.s._stille_ms(roh), 500)
+        self.assertLess(self.s._stille_ms(eingereiht[0]), 200)
+
     def test_stille_leer_wenn_nichts_hoerbar_ist(self):
         self.assertIsNone(self.s._stille_ms(self.np.zeros(100, self.np.float32)))
         self.assertEqual(self.s._stille_ms(self.np.r_[self.np.zeros(48), 0.5]), 2)
@@ -2695,6 +2752,432 @@ class KetteImDienst(unittest.TestCase):
                 unittest.mock.patch.object(self.s.subprocess, "Popen") as popen:
             self.s._dienst_prozess(None)
         self.assertNotIn(self.s.KETTE_VARIABLE, popen.call_args.kwargs["env"])
+
+
+@unittest.skipUnless(ABHAENGIG, "numpy und soundfile fehlen")
+class Streamen(unittest.TestCase):
+    """Streaming (Strom, Dienst._streamen): Ein Stück kommt in Blöcken, jeder Teil geht an den
+    Player, sobald Strom ihn freigibt. Das Modell ersetzt ein Generator über Blöcke; der Player
+    ist der aus KetteImDienst (ohne Gerät, mit Messpunkten)."""
+
+    BLOCK = 7680  # 0,32 s
+
+    def setUp(self):
+        import numpy as np
+        import sprechdienst
+        self.s, self.np = sprechdienst, np
+        self.ordner = Path(tempfile.mkdtemp(prefix="strom"))
+        self.addCleanup(shutil.rmtree, self.ordner, True)
+        self.dienst = sprechdienst.Dienst(self.ordner / "unbenutzt.sock", 60)
+        self.dienst.zustand = "bereit"
+        self.dienst.strom_an = True
+        self.zeit_info = None
+        patch = unittest.mock.patch.object(sprechdienst, "LETZTE_PCM", self.ordner / "letzte.pcm")
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def _ton(self, still: float = 0.5, laut: float = 2.0, wert: float = 0.5):
+        np = self.np
+        return np.concatenate([np.zeros(int(24000 * still), np.float32),
+                               np.full(int(24000 * laut), wert, np.float32)])
+
+    def _bloecke(self, ton):
+        return [ton[i:i + self.BLOCK].copy() for i in range(0, len(ton), self.BLOCK)]
+
+    def _gen(self, ton):
+        """Generator wie qwen.synthesize_stream (mit close)."""
+        yield from self._bloecke(ton)
+
+    def _auftrag(self, text="Ein Satz, der lang genug für ein eigenes Stück ist.", **weitere):
+        return self.s.Auftrag(text=text, stimme="erzaehler", tempo=weitere.pop("tempo", 1.0),
+                              mit_atem=True, runde=self.dienst.runde, quelle="sitzung-a",
+                              **weitere)
+
+    def _sprechen(self, auftrag, quelle, chunk=None):
+        """quelle(satz) liefert die Blöcke; chunk ersetzt synthesize_chunk. Eingereihte Teile
+        und die Endzeile."""
+        self.dienst.player = KetteImDienst._basis(self)
+        eingereiht = []
+        original = self.dienst.player.queue_audio
+        self.dienst.player.queue_audio = lambda ton: (eingereiht.append(ton), original(ton))
+        strom = unittest.mock.patch.object(
+            self.s.qwen, "synthesize_stream",
+            side_effect=lambda model, satz, ref_audio, ref_text: quelle(satz))
+        am_stueck = unittest.mock.patch.object(self.s.qwen, "synthesize_chunk",
+                                               return_value=chunk)
+        with strom, am_stueck as chunk_mock, self.assertLogs("sprechdienst", "INFO") as log:
+            self.dienst._sprechen(None, auftrag, None, "", None)
+        self.chunk_mock, self.protokoll = chunk_mock, log.output
+        zeilen = [json.loads(z.split("Auftrag: ", 1)[1]) for z in log.output
+                  if "Auftrag: {" in z]
+        return eingereiht, zeilen[0]
+
+    def test_teile_ergeben_das_stueck_und_sind_eigene_arrays(self):
+        np = self.np
+        ton = self._ton()
+        eingereiht, zeile = self._sprechen(self._auftrag(), lambda satz: self._gen(ton))
+        self.assertGreater(len(eingereiht), 2)
+        erwartet = np.concatenate([self.s.vorrat.zuschneiden(ton),
+                                   np.zeros(int(24000 * self.s.PAUSE_ABSATZ), np.float32)])
+        self.assertTrue(np.array_equal(np.concatenate(eingereiht), erwartet))
+        self.assertTrue(all(t.base is None for t in eingereiht))
+        self.assertEqual((zeile["erstes_gestreamt"], zeile["start_grund"], zeile["grund"]),
+                         (True, "strom", "fertig"))
+        self.chunk_mock.assert_not_called()
+        # Vorlauf: Der erste Teil trägt nach dem ersten Laut mindestens STROM_VORLAUF
+        laut = np.flatnonzero(np.abs(eingereiht[0]) > self.s.TON_SCHWELLE)[0]
+        self.assertGreaterEqual(len(eingereiht[0]) - laut, self.s.STROM_VORLAUF * 24000)
+        self.assertAlmostEqual(zeile["stille_ms"], 150, delta=20)
+
+    def test_letzte_ausgabe_und_audio_wie_eingereiht(self):
+        ton = self._ton()
+        eingereiht, zeile = self._sprechen(self._auftrag(), lambda satz: self._gen(ton))
+        gespielt = sum(map(len, eingereiht)) / 24000
+        self.assertAlmostEqual(zeile["audio_s"], round(gespielt, 1), places=1)
+        self.assertEqual(len(self.s.LETZTE_PCM.read_bytes()), 2 * sum(map(len, eingereiht)))
+
+    def test_ohne_streaming(self):
+        ton = self._ton()
+        faelle = {
+            "Tempo 1,1": (self._auftrag(tempo=1.1), {}),
+            "aus": (self._auftrag(), {"strom_an": False}),
+            "erster nach dem Laden": (self._auftrag(), {"nach_laden": True}),
+        }
+        for name, (auftrag, setzen) in faelle.items():
+            with self.subTest(name):
+                self.dienst.strom_an, self.dienst.nach_laden = True, False
+                for k, v in setzen.items():
+                    setattr(self.dienst, k, v)
+                _, zeile = self._sprechen(auftrag, lambda satz: self.fail("gestreamt"), ton)
+                self.chunk_mock.assert_called()
+                self.assertNotEqual(zeile.get("erstes_gestreamt"), True)
+        with self.subTest("zu langsam"):
+            self.dienst.nach_laden = False
+            self.dienst._strom_faktoren.extend([0.9] * 10)
+            _, zeile = self._sprechen(self._auftrag(), lambda satz: self.fail("gestreamt"), ton)
+            self.assertEqual(zeile["strom_faktor"], 0.9)
+        with self.subTest("fester Satz"):
+            self.dienst._strom_faktoren.clear()
+            satz = "Claude wartet auf deine Freigabe für einen Befehl."
+            auftrag = self._auftrag(text=satz)
+            auftrag.fest = {satz: "kennung"}
+            with unittest.mock.patch.object(self.dienst, "_vorrat_ablegen"):
+                self._sprechen(auftrag, lambda satz: self.fail("gestreamt"), ton)
+
+    def test_faktor_nach_fertigem_auftrag_und_erster_nach_dem_laden(self):
+        # Der erste nach dem Laden streamt nicht und zählt nicht für den Faktor (Modell kalt)
+        self.dienst.nach_laden = True
+        self._sprechen(self._auftrag(), lambda satz: self.fail("gestreamt"), self._ton())
+        self.assertFalse(self.dienst.nach_laden)
+        self.assertEqual(len(self.dienst._strom_faktoren), 0)
+        _, zeile = self._sprechen(self._auftrag(), lambda satz: self._gen(self._ton()))
+        self.assertTrue(zeile["erstes_gestreamt"])
+        self.assertEqual(len(self.dienst._strom_faktoren), 1)
+
+    def test_kein_block_faellt_auf_das_ganze_stueck_zurueck(self):
+        ton = self._ton()
+        eingereiht, zeile = self._sprechen(self._auftrag(), lambda satz: (b for b in ()), ton)
+        self.chunk_mock.assert_called_once()
+        self.assertEqual((len(eingereiht), zeile["erstes_gestreamt"]), (1, False))
+
+    def test_fehler_nach_dem_ersten_block_ohne_zweiten_versuch(self):
+        ton = self._ton()
+
+        def quelle(satz):
+            yield from self._bloecke(ton)[:4]
+            raise RuntimeError("Modell kaputt")
+
+        self.dienst.player = KetteImDienst._basis(self)
+        with unittest.mock.patch.object(self.s.qwen, "synthesize_stream",
+                                        side_effect=lambda *a: quelle(a[1])), \
+                unittest.mock.patch.object(self.s.qwen, "synthesize_chunk") as chunk, \
+                self.assertRaises(RuntimeError):
+            self.dienst._sprechen(None, self._auftrag(), None, "", None)
+        chunk.assert_not_called()
+
+    def test_entgleistes_stueck_bricht_ab_und_schliesst_den_generator(self):
+        geschlossen = []
+
+        def endlos(satz):
+            try:
+                while True:
+                    yield self.np.full(self.BLOCK, 0.5, self.np.float32)
+            finally:
+                geschlossen.append(True)
+
+        auftrag = self._auftrag(text="Kurz, aber lang genug für ein Stück allein.")
+        eingereiht, zeile = self._sprechen(auftrag, endlos)
+        self.assertTrue(any("WARNING" in z and "entgleist" in z for z in self.protokoll))
+        self.assertEqual((zeile["ausgelassen"], geschlossen), (1, [True]))
+        grenze = (self.s.vorrat.S_JE_ZEICHEN_MAX * len(auftrag.text)
+                  + self.s.vorrat.ANFANG_STILL_MAX)
+        self.assertLessEqual(sum(map(len, eingereiht)) / 24000, grenze)
+
+    def test_abbruch_zwischen_bloecken_schliesst_den_generator(self):
+        geschlossen = []
+        auftrag = self._auftrag()
+
+        def quelle(satz):
+            try:
+                for i, block in enumerate(self._bloecke(self._ton(laut=4.0))):
+                    if i == 5:
+                        auftrag.abbruch.set()
+                    yield block
+            finally:
+                geschlossen.append(True)
+
+        _, zeile = self._sprechen(auftrag, quelle)
+        self.assertEqual((zeile["grund"], geschlossen), ("abgebrochen", [True]))
+
+    def test_lieferweg_sendet_je_teil_mit_vorlauf(self):
+        gesendet = []
+        auftrag = self._auftrag()
+        auftrag.ziel = unittest.mock.Mock()
+        ton = self._ton()
+        with unittest.mock.patch.object(self.s, "_pcm_senden",
+                                        side_effect=lambda ziel, ton: gesendet.append(ton) or True):
+            _, zeile = self._sprechen(auftrag, lambda satz: self._gen(ton))
+        self.assertGreater(len(gesendet), 2)
+        laut = self.np.flatnonzero(self.np.abs(gesendet[0]) > self.s.TON_SCHWELLE)[0]
+        self.assertGreaterEqual(len(gesendet[0]) - laut, self.s.STROM_VORLAUF * 24000)
+        self.assertTrue(zeile["geliefert"])
+
+    def test_daempfen_bekommt_vorlauf(self):
+        (self.ordner / self.s.DAEMPFEN).touch()
+        ton = self._ton()
+        eingereiht, _ = self._sprechen(self._auftrag(), lambda satz: self._gen(ton))
+        still = self.s.DAEMPFEN_VORLAUF + self.s.vorrat.ANFANG_BEHALTEN
+        self.assertAlmostEqual(self.s._stille_ms(eingereiht[0]), still * 1000, delta=20)
+
+    def test_mikrofon_pause_mitten_im_stueck(self):
+        np = self.np
+        ton = self._ton(laut=3.0)
+
+        def quelle(satz):
+            for i, block in enumerate(self._bloecke(ton)):
+                if i == 7:
+                    self.dienst.pause = True
+                yield block
+
+        with unittest.mock.patch.object(self.dienst, "_anhalten", return_value=True) as anhalten:
+            eingereiht, zeile = self._sprechen(self._auftrag(), quelle)
+        # Der erste Aufruf; danach ruft das Ende von _ausgeben während der Pause noch einmal
+        aufruf = anhalten.call_args_list[0]
+        rest = aufruf.args[1]
+        satz, absatzende, ganz = rest[0]
+        self.assertEqual((satz, absatzende), (self._auftrag().text, True))
+        erwartet = np.concatenate([self.s.vorrat.zuschneiden(ton),
+                                   np.zeros(int(24000 * self.s.PAUSE_ABSATZ), np.float32)])
+        self.assertTrue(np.array_equal(ganz, erwartet))
+        self.assertEqual(aufruf.args[3], self.s.MIKROFON)
+        # Der Eintrag ist zurückgenommen, sonst käme das Stück doppelt
+        self.assertEqual(zeile["audio_s"], 0.0)
+        self.assertGreater(len(eingereiht), 0)
+
+    def test_starten_nach_vorlauf_und_luecke_messen(self):
+        np = self.np
+        player = self.dienst.player = KetteImDienst._basis(self)
+        player.puffer.append(np.zeros(int(0.4 * 24000), np.float32))
+        with self.dienst._player_sperre:
+            self.dienst._strom_starten()
+        self.assertFalse(player.playing)
+        player.puffer.append(np.zeros(int(0.2 * 24000), np.float32))
+        with self.dienst._player_sperre:
+            self.dienst._strom_starten()
+        self.assertEqual((player.playing, player.start_info["grund"]), (True, "strom"))
+        # Unterlauf: Der callback meldet den leeren Puffer, der nächste Start misst die Lücke
+        player.playing = False
+        player.callback(np.zeros((8, 1), np.float32), 8, None, None)
+        player.leer_seit -= 0.25
+        with self.dienst._player_sperre:
+            self.dienst._strom_starten()
+        self.assertEqual(player.starts, 2)
+        self.assertAlmostEqual(player.luecken, 0.25, delta=0.05)
+
+    def test_strom_moeglich_nach_version(self):
+        meta = self.s.importlib.metadata
+        for stand, erwartet in (("0.6.1", False), ("0.6.4", True), ("0.6.12", True),
+                                ("0.7.0rc1", True)):
+            with self.subTest(stand), unittest.mock.patch.object(meta, "version",
+                                                                 return_value=stand):
+                self.assertIs(self.s.strom_moeglich(), erwartet)
+        with unittest.mock.patch.object(meta, "version",
+                                        side_effect=meta.PackageNotFoundError("mlx-audio")):
+            self.assertFalse(self.s.strom_moeglich())
+        with unittest.mock.patch.object(self.s, "WINDOWS", True):
+            self.assertFalse(self.s.strom_moeglich())
+
+
+@unittest.skipUnless(MLX_AUDIO, "mlx-audio fehlt (nur in der .venv auf dem Mac)")
+class StromMitEchtemPlayer(unittest.TestCase):
+    """Gestreamte Stücke im AudioPlayer von mlx-audio: Ein angespielter Teil liegt im Puffer als
+    Ausschnitt (base), ein ganz gespielter fehlt. Vorrang nimmt nur Stücke zurück, deren Teile
+    alle unverändert im Puffer liegen; die Pause bei belegtem Mikrofon erkennt ein Stück an
+    jedem seiner Teile, auch am Ausschnitt."""
+
+    def _fall(self, gespielt: int):
+        import numpy as np
+        import sprechdienst
+        from mlx_audio.tts.audio_player import AudioPlayer
+
+        class OhneGeraet(AudioPlayer):
+            def start_stream(self):
+                self.playing = True
+
+            def stop_stream(self, *, abort=False):
+                self.playing = False
+
+        dienst = sprechdienst.Dienst(Path(tempfile.gettempdir()) / "unbenutzt.sock", 60)
+        player = dienst.player = OhneGeraet(sample_rate=sprechdienst.qwen.SAMPLE_RATE)
+        eingereiht = []
+        for satz in ("eins", "zwei"):
+            teile = [np.ones(500, np.float32) for _ in range(3)]
+            for t in teile:
+                player.queue_audio(t)
+            eingereiht.append([np.concatenate(teile), satz, False, False, False, teile])
+        player.callback(np.zeros((gespielt, 1), np.float32), gespielt, None, None)
+        return sprechdienst, dienst, player, eingereiht
+
+    def test_vorrang_nimmt_nur_ganze_stuecke_zurueck(self):
+        s, dienst, player, eingereiht = self._fall(700)  # Stück eins klingt im zweiten Teil
+        a = s.Auftrag(text="x", stimme="erzaehler", tempo=1.0, mit_atem=True,
+                      runde=dienst.runde, quelle="a")
+        dienst.auftraege.put(s.Auftrag(text="Frage.", stimme="erzaehler", tempo=1.0,
+                                       mit_atem=True, runde=dienst.runde, quelle="b",
+                                       vorrang=True))
+        self.assertTrue(dienst._anhalten(a, [], eingereiht))
+        self.assertEqual([e[3] for e in eingereiht], [False, True])
+        # Im Puffer bleibt der Rest von Stück eins: ein Ausschnitt und ein ganzer Teil
+        self.assertEqual(sum(map(len, player.audio_buffer)), 800)
+        with dienst.auftraege.mutex:
+            rest = list(dienst.auftraege.queue)[1]
+        self.assertEqual([e[0] for e in rest.plan], ["zwei"])
+        self.assertEqual(len(rest.plan[0][2]), 1500)
+
+    def test_pause_erkennt_ein_stueck_am_ausschnitt(self):
+        _, dienst, player, eingereiht = self._fall(700)
+        dienst._eingereiht = eingereiht
+        with dienst._player_sperre:
+            dienst._puffer_zuruecknehmen()
+        self.assertEqual([e[4] for e in eingereiht], [True, True])
+        self.assertEqual(len(player.audio_buffer), 0)
+
+
+@unittest.skipUnless(ABHAENGIG, "numpy und soundfile fehlen")
+class StromFenster(unittest.TestCase):
+    """Strom allein: Atem und Limiter über ein Fenster ergeben dasselbe wie am ganzen Stück."""
+
+    def setUp(self):
+        import numpy as np
+        import sprechdienst
+        self.s, self.np = sprechdienst, np
+
+    def _verstaerkung(self, y, sr):
+        """Wie atem.verstaerkung, mit einem erkennbaren Atemzug: jede Folge von mindestens 0,2 s
+        mit Pegel um 0,2, abgesenkt auf ein Achtel, ohne Rampe."""
+        np = self.np
+        atem = (np.abs(y) > 0.15) & (np.abs(y) < 0.25)
+        gain = np.ones(len(y), np.float32)
+        segs = []
+        kanten = np.flatnonzero(np.diff(np.r_[0, atem.astype(np.int8), 0]))
+        for a, b in zip(kanten[::2], kanten[1::2], strict=True):
+            if b - a >= 0.2 * sr:
+                gain[a:b] = 0.125
+                segs.append((a / sr, b / sr))
+        return gain, segs
+
+    def _blockweise(self, strom, ton, block=7680):
+        teile = [strom.dazu(ton[i:i + block]) for i in range(0, len(ton), block)]
+        teile.append(strom.ende())
+        return self.np.concatenate([t for t in teile if t is not None])
+
+    def test_atemzug_ueber_eine_blockgrenze_wie_am_stueck(self):
+        np = self.np
+        # Stimme, Atemzug von 1,0 bis 1,4 s (über die Grenze bei 1,28 s), wieder Stimme
+        ton = np.concatenate([np.full(24000, 0.5, np.float32), np.full(9600, 0.2, np.float32),
+                              np.full(36000, 0.5, np.float32)])
+        strom = self.s.Strom(self._verstaerkung, 0.0, False)
+        gain, _ = self._verstaerkung(ton, 24000)
+        self.assertTrue(np.allclose(self._blockweise(strom, ton), ton * gain))
+        self.assertEqual(strom.atemzuege, 1)
+
+    def test_limiter_wie_am_stueck(self):
+        np = self.np
+        ton = np.concatenate([np.full(24000, 0.3, np.float32), np.full(4800, 0.95, np.float32),
+                              np.full(30000, 0.3, np.float32)])
+        strom = self.s.Strom(None, 8.0, False)
+        ganz = self.s.anheben(ton, 8.0)
+        self.assertLess(float(np.abs(self._blockweise(strom, ton) - ganz).max()), 1e-3)
+
+    def test_fehler_der_erkennung_laesst_den_atem(self):
+        def kaputt(y, sr):
+            raise ValueError("kaputt")
+
+        strom = self.s.Strom(kaputt, 0.0, False)
+        ton = self.np.full(24000, 0.5, self.np.float32)
+        self.assertTrue(self.np.array_equal(self._blockweise(strom, ton), ton))
+        self.assertIsInstance(strom.fehler, ValueError)
+
+
+@unittest.skipUnless(ABHAENGIG, "numpy und soundfile fehlen")
+class QwenStrom(unittest.TestCase):
+    """qwen.synthesize_stream mit einem Ersatz für das Modell von mlx-audio."""
+
+    def setUp(self):
+        import numpy as np
+        import qwen
+        self.q, self.np = qwen, np
+        # Der Weg des Macs; unter Linux räumt der Generator danach mit mlx.core auf (eigener Test)
+        patch = unittest.mock.patch.object(qwen, "IN_TEILEN", False)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def test_unter_linux_leert_er_danach_den_speicher(self):
+        mx = unittest.mock.Mock()
+        modul = unittest.mock.Mock(core=mx)
+        with unittest.mock.patch.object(self.q, "IN_TEILEN", True), \
+                unittest.mock.patch.dict(sys.modules, {"mlx": modul, "mlx.core": mx}):
+            list(self.q.synthesize_stream(self._modell([self.np.ones(4, self.np.float32)]),
+                                          "Ein Satz.", None, ""))
+        mx.clear_cache.assert_called_once()
+
+    def _modell(self, bloecke, tokens=1, schluss=None):
+        modell = unittest.mock.Mock()
+
+        def generate(**kwargs):
+            self.kwargs = kwargs
+            try:
+                for b in bloecke:
+                    yield unittest.mock.Mock(audio=b, token_count=tokens)
+            finally:
+                if schluss is not None:
+                    schluss.append(True)
+
+        modell.generate = generate
+        return modell
+
+    def test_bloecke_gekappt_eigen_leere_weg(self):
+        np = self.np
+        quelle = [np.array([0.5, 2.0], np.float32), np.zeros(0, np.float32),
+                  np.array([-3.0], np.float32)]
+        bloecke = list(self.q.synthesize_stream(self._modell(quelle), "Ein Satz.", None, ""))
+        self.assertEqual([b.tolist() for b in bloecke], [[0.5, 1.0], [-1.0]])
+        self.assertIsNot(bloecke[0], quelle[0])
+        self.assertEqual((self.kwargs["stream"], self.kwargs["streaming_interval"]),
+                         (True, self.q.STREAM_INTERVAL))
+
+    def test_vorzeitiges_ende_schliesst_den_generator_des_modells(self):
+        schluss = []
+        modell = self._modell([self.np.ones(4, self.np.float32)] * 5, schluss=schluss)
+        strom = self.q.synthesize_stream(modell, "Ein Satz.", None, "")
+        next(strom)
+        strom.close()
+        self.assertEqual(schluss, [True])
+
+    def test_token_grenze_nur_warnung(self):
+        modell = self._modell([self.np.ones(4, self.np.float32)], tokens=10_000)
+        with self.assertLogs("qwen", "WARNING"):
+            self.assertEqual(len(list(self.q.synthesize_stream(modell, "Satz.", None, ""))), 1)
 
 
 if __name__ == "__main__":

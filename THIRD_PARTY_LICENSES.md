@@ -181,9 +181,10 @@ der jeweiligen Release, samt `app/bauen.sh`, `app/signieren.sh` und `app/pakete.
 | Bestandteil | Lizenz |
 |-------------|--------|
 | Python 3.12 ([python-build-standalone](https://github.com/astral-sh/python-build-standalone)), samt den Bibliotheken des Builds (unter anderem OpenSSL, SQLite, libffi, zlib, xz, bzip2, mpdecimal) | PSF-2.0; die Bibliotheken unter ihren eigenen freien Lizenzen, aufgeführt im Python-Ordner des Bundles |
-| MLX, mlx-metal, mlx-audio, miniaudio, sounddevice mit PortAudio, cffi, pydantic, PyYAML, rich, typer, anyio, h11, filelock, truststore, markdown-it-py, mdurl, annotated-types, annotated-doc, typing-inspection | MIT (cffi MIT-0) |
-| transformers, tokenizers, safetensors, huggingface-hub, hf-xet, sentencepiece, packaging | Apache 2.0 (packaging wahlweise BSD-2-Clause) |
-| NumPy, SciPy, soundfile, click, fsspec, idna, pycparser, httpx2, httpcore2, Pygments | BSD (NumPy mit Teilen unter 0BSD, MIT, Zlib und CC0) |
+| MLX, mlx-metal, mlx-audio, miniaudio, sounddevice mit PortAudio, cffi, pydantic, pydantic-core, PyYAML, rich, typer, anyio, h11, filelock, truststore, markdown-it-py, mdurl, annotated-types, annotated-doc, typing-inspection, urllib3, charset-normalizer | MIT (cffi MIT-0) |
+| transformers, tokenizers, safetensors, huggingface-hub, hf-xet, sentencepiece, packaging, requests | Apache 2.0 (packaging wahlweise BSD-2-Clause) |
+| NumPy, SciPy, soundfile, click, fsspec, idna, pycparser, httpx2, httpcore2, Pygments, Jinja2, MarkupSafe | BSD (NumPy mit Teilen unter 0BSD, MIT, Zlib und CC0) |
+| certifi | MPL-2.0 |
 | regex | Apache 2.0 und CNRI-Python |
 | tqdm | MPL-2.0 und MIT |
 | typing_extensions | PSF-2.0 |
@@ -200,4 +201,4 @@ gebaut mit LAME und mpg123 über [libsndfile-binaries](https://github.com/bastib
 libquadmath gehört zu [GCC](https://gcc.gnu.org/). Auf Anfrage über die Issues dieses Repos
 nennen wir die genauen Quellstände.
 
-Die Paketliste stammt aus dem Bundle selbst (`importlib.metadata`, 29.11.2026).
+Die Paketliste stammt aus dem Bundle selbst (`importlib.metadata`, 17.12.2026).

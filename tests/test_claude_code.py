@@ -454,7 +454,7 @@ class Hook(unittest.TestCase):
     def test_stop_spricht_den_markierten_text(self):
         rc, aufruf = self._lauf("stop", {"last_assistant_message": "Text\n<!-- sprechen: Hallo. -->"})
         self.assertEqual(rc, 0)
-        self.assertEqual(aufruf, "-v kollege -t 1.1 --lauter 8 -\nHallo.")
+        self.assertEqual(aufruf, "-v kollege -t 1.0 --lauter 8 -\nHallo.")
 
     def test_einstellungen_aus_der_umgebung(self):
         rc, aufruf = self._lauf("stop", {"last_assistant_message": "<!-- sprechen: Hallo. -->"},
@@ -480,7 +480,7 @@ class Hook(unittest.TestCase):
         # Nur "1" schaltet ab, wie bei SPRECHEN_UNTERBRECHEN
         rc, aufruf = self._lauf("stop", {"last_assistant_message": "<!-- sprechen: Hallo. -->"},
                                 {"SPRECHEN_AUS": "0"})
-        self.assertEqual((rc, aufruf), (0, "-v kollege -t 1.1 --lauter 8 -\nHallo."))
+        self.assertEqual((rc, aufruf), (0, "-v kollege -t 1.0 --lauter 8 -\nHallo."))
 
     def test_stop_ohne_marke_ruft_nichts_auf(self):
         rc, aufruf = self._lauf("stop", {"last_assistant_message": "Nur Text."})
@@ -520,7 +520,7 @@ class Hook(unittest.TestCase):
         rc, aufruf = self._lauf("stop", {"session_id": "abc", "cwd": "/x/projekte/notizen",
                                          "last_assistant_message": "<!-- sprechen: Hallo. -->"})
         self.assertEqual(rc, 0)
-        self.assertEqual(aufruf, "-v kollege -t 1.1 --lauter 8 --quelle abc --ansage Aus Notizen. -\nHallo.")
+        self.assertEqual(aufruf, "-v kollege -t 1.0 --lauter 8 --quelle abc --ansage Aus Notizen. -\nHallo.")
 
     def _projekt(self, ordner: str, env: dict) -> str:
         rc, aufruf = self._lauf("stop", {"session_id": "abc", "cwd": f"/x/projekte/{ordner}",
@@ -532,15 +532,15 @@ class Hook(unittest.TestCase):
     def test_eigene_stimme_je_projekt_mit_ansage(self):
         stimmen = {"SPRECHEN_STIMMEN": "Notizen=dozent andere=erzaehler"}
         self.assertEqual(self._projekt("notizen", stimmen),
-                         "-v dozent -t 1.1 --lauter 8 --quelle abc --ansage Aus Notizen. -\nHallo.")
+                         "-v dozent -t 1.0 --lauter 8 --quelle abc --ansage Aus Notizen. -\nHallo.")
         # Ohne Paar gilt SPRECHEN_STIMME
         self.assertEqual(self._projekt("drittes", {**stimmen, "SPRECHEN_STIMME": "andacht"}),
-                         "-v andacht -t 1.1 --lauter 8 --quelle abc --ansage Aus Drittes. -\nHallo.")
+                         "-v andacht -t 1.0 --lauter 8 --quelle abc --ansage Aus Drittes. -\nHallo.")
 
     def test_ansage_abschaltbar(self):
         env = {"SPRECHEN_STIMMEN": "notizen=dozent", "SPRECHEN_ANSAGE": "0"}
         self.assertEqual(self._projekt("notizen", env),
-                         "-v dozent -t 1.1 --lauter 8 --quelle abc -\nHallo.")
+                         "-v dozent -t 1.0 --lauter 8 --quelle abc -\nHallo.")
         # Nur "0" schaltet ab
         self.assertIn("--ansage Aus Notizen.",
                       self._projekt("notizen", {"SPRECHEN_ANSAGE": "aus"}))
@@ -609,7 +609,7 @@ class Hook(unittest.TestCase):
     def test_freigabe_spricht_festen_satz(self):
         # Mit Vorrang: Wer auf eine Antwort wartet, kommt vor wartende Antworten anderer Sitzungen
         self.assertEqual(self._hinweis(START),
-                         "-v kollege -t 1.1 --lauter 8 --quelle abc --vorrang --fest Claude wartet "
+                         "-v kollege -t 1.0 --lauter 8 --quelle abc --vorrang --fest Claude wartet "
                          "auf deine Freigabe. -\nClaude wartet auf deine Freigabe.")
 
     def test_vorrang_nur_mit_festem_satz(self):
@@ -622,7 +622,7 @@ class Hook(unittest.TestCase):
         self.protokoll.unlink(missing_ok=True)
         eingabe = {"type": "user", "message": {"role": "user", "content": "Weiter"}}
         hinweis = self._hinweis(START, eingabe, self._claude("<!-- sprechen: Erst das hier. -->"))
-        self.assertEqual(hinweis, "-v kollege -t 1.1 --lauter 8 --quelle abc -\nErst das hier.")
+        self.assertEqual(hinweis, "-v kollege -t 1.0 --lauter 8 --quelle abc -\nErst das hier.")
         self.assertNotIn("--vorrang", self._stop("<!-- sprechen: Fertig. -->"))
         self.assertNotIn("--vorrang", self._abbruch("abc", "server_error"))
 
@@ -1060,7 +1060,7 @@ class Hook(unittest.TestCase):
         eingabe = {"type": "user", "message": {"role": "user", "content": "Weiter"}}
         frage = "<!-- sprechen: Passwort: Sommer2026! Passt das? -->"
         self.assertEqual(self._rueckfrage(START, eingabe, self._claude(frage)),
-                         "-v kollege -t 1.1 --lauter 8 --quelle abc --vorrang --fest Claude hat "
+                         "-v kollege -t 1.0 --lauter 8 --quelle abc --vorrang --fest Claude hat "
                          "eine Frage an dich. -\nClaude hat eine Frage an dich.")
         # Auch der Stop-Hook spricht sie danach nicht, und kein Ersatzsatz
         self.assertEqual(self._stop(frage), "")
@@ -1149,7 +1149,7 @@ class Hook(unittest.TestCase):
                                                      "transcript_path": self._transkript(START)}),
                          (0, ""))
         stumm.unlink()
-        self.assertEqual(self._lauf("stop", antwort), (0, "-v kollege -t 1.1 --lauter 8 -\nHallo."))
+        self.assertEqual(self._lauf("stop", antwort), (0, "-v kollege -t 1.0 --lauter 8 -\nHallo."))
 
     def test_andere_eingaben_halten_nichts_fest(self):
         for eingabe in ("Weiter", "/sprechenx aus", "bitte /sprechen aus", "Psst",
@@ -1260,7 +1260,7 @@ class Hook(unittest.TestCase):
         self._start("abc", "startup")
         rc, aufruf = self._lauf("stop", {"session_id": "abc", "last_assistant_message": "Text."})
         self.assertEqual(rc, 0)
-        self.assertEqual(aufruf, "-v kollege -t 1.1 --lauter 8 --quelle abc --fest Fertig, die "
+        self.assertEqual(aufruf, "-v kollege -t 1.0 --lauter 8 --quelle abc --fest Fertig, die "
                                  "Antwort steht im Text. -\nFertig, die Antwort steht im Text.")
         self.assertRegex(self._log(), r"\d\d:\d\d:\d\d claude_sprechen: Antwort ohne Sprechmarke")
 
@@ -1294,7 +1294,7 @@ class Hook(unittest.TestCase):
         satz = ("Claude ist wegen eines Fehlers der API stehen geblieben. Schreib weiter, dann "
                 "versucht Claude es neu.")
         self.assertEqual(aufruf,
-                         f"-v kollege -t 1.1 --lauter 8 --quelle abc --fest {satz} -\n{satz}")
+                         f"-v kollege -t 1.0 --lauter 8 --quelle abc --fest {satz} -\n{satz}")
         self.assertRegex(self._log(), r"Abbruch durch Fehler server_error \(\w+\), angesagt")
 
     def test_abbruch_ohne_gespraechsmodus_still_mit_zeile(self):
@@ -1440,7 +1440,7 @@ class DateiOhneMlx(unittest.TestCase):
         self.assertEqual(pfad.read_bytes(), b"MP3")
         self.assertEqual(self.eingabe.read_text(encoding="utf-8"), "Hallo, ich bin fertig.")
         aufruf = self.protokoll.read_text(encoding="utf-8")
-        for teil in ("-v dozent", "-t 1.1", "--lauter 8", "--liefern -"):
+        for teil in ("-v dozent", "-t 1.0", "--lauter 8", "--liefern -"):
             self.assertIn(teil, aufruf)
 
     def test_ohne_ffmpeg_eine_wav(self):
@@ -1537,7 +1537,7 @@ class DateiOhneMlx(unittest.TestCase):
         shutil.copy(SKRIPT.parent.parent.parent / "sprechen.sh", kopie / "sprechen.sh")
         (kopie / "integrationen").symlink_to(SKRIPT.parent.parent)
         lauf = self._lauf(befehl=["/bin/bash", str(kopie / "sprechen.sh"), "--datei", "-v",
-                                  "kollege", "-t", "1.1", "--lauter", "8", "Hallo."])
+                                  "kollege", "-t", "1.0", "--lauter", "8", "Hallo."])
         self.assertEqual(lauf.returncode, 0, lauf.stderr)
         self.assertEqual(Path(lauf.stdout.strip()).suffix, ".mp3")
         # Ohne --datei bleibt es beim Hinweis auf die fehlende Umgebung
@@ -2277,7 +2277,7 @@ class Einstellungsdatei(unittest.TestCase):
         lauf = self._stop()
         self.assertEqual(lauf.returncode, 0)
         self.assertEqual(self.protokoll.read_text(encoding="utf-8"),
-                         "-v dozent -t 1.1 --lauter 12 -\nJa.")
+                         "-v dozent -t 1.0 --lauter 12 -\nJa.")
         self._stop({"SPRECHEN_STIMME": "erzaehler"})
         self.assertTrue(self.protokoll.read_text(encoding="utf-8").startswith("-v erzaehler "))
 
@@ -2316,7 +2316,7 @@ class Einstellungsdatei(unittest.TestCase):
         lauf = self._stop()
         self.assertEqual((lauf.returncode, lauf.stderr), (0, ""))
         self.assertEqual(self.protokoll.read_text(encoding="utf-8"),
-                         "-v kollege -t 1.1 --lauter 8 -\nJa.")
+                         "-v kollege -t 1.0 --lauter 8 -\nJa.")
 
     def test_unlesbare_datei(self):
         import claude_sprechen
@@ -2678,7 +2678,7 @@ class Verlauf(unittest.TestCase):
         lauf = self._lauf("nochmal", "--kennung", "1000-1")
         self.assertEqual(lauf.returncode, 0, lauf.stderr)
         # Stimme aus dem Eintrag, Quelle verlauf, keine Ansage
-        self.assertEqual(self._aufruf(), "-v dozent -t 1.1 --lauter 8 --quelle verlauf -\nÄlter.")
+        self.assertEqual(self._aufruf(), "-v dozent -t 1.0 --lauter 8 --quelle verlauf -\nÄlter.")
         self.assertEqual(self._lauf("nochmal", "1").returncode, 0)
         self.assertTrue(self._aufruf().endswith("\nNeuer."))
         self.assertEqual(self._lauf("nochmal", "2").returncode, 0)
@@ -2749,9 +2749,9 @@ class Verlauf(unittest.TestCase):
         lauf = self._lauf("nochmal", "--ganz")
         self.assertEqual(lauf.returncode, 0, lauf.stderr)
         self.assertEqual(self._aufruf(),
-                         "-v kollege -t 1.1 --lauter 8 --quelle verlauf -\nTitel.\n\nPunkt.")
+                         "-v kollege -t 1.0 --lauter 8 --quelle verlauf -\nTitel.\n\nPunkt.")
         self.assertEqual(self._lauf("nochmal", "--ganz", "2").returncode, 0)
-        self.assertEqual(self._aufruf(), "-v dozent -t 1.1 --lauter 8 --quelle verlauf -\n"
+        self.assertEqual(self._aufruf(), "-v dozent -t 1.0 --lauter 8 --quelle verlauf -\n"
                          "Alte Antwort mit code.")
         self.assertEqual(self._lauf("nochmal", "--ganz", "--kennung", "2000-1").returncode, 0)
         self.assertTrue(self._aufruf().endswith("\nTitel.\n\nPunkt."))
@@ -4960,7 +4960,7 @@ class ProjektStumm(unittest.TestCase):
         self.assertEqual(self._stop("notizen", "<!-- sprechen: Passwort: Sommer2026! -->"), "")
         self.assertEqual(len(self._verlauf()), 1)
         # Ein anderes Projekt klingt und trägt sein Merkmal
-        self.assertEqual(self._stop("andere"), "andere|-v kollege -t 1.1 --lauter 8 --quelle abc "
+        self.assertEqual(self._stop("andere"), "andere|-v kollege -t 1.0 --lauter 8 --quelle abc "
                          "--ansage Aus Andere. -\nHallo.")
 
     def test_rueckfragen_tragen_nie_das_merkmal(self):
@@ -4991,7 +4991,7 @@ class ProjektStumm(unittest.TestCase):
                                            "message": "Claude needs your permission",
                                            "transcript_path": str(transkript)}, env=geerbt)
         self.assertEqual(lauf.returncode, 0)
-        self.assertEqual(self._aufruf(), "|-v kollege -t 1.1 --lauter 8 --quelle xyz --ansage "
+        self.assertEqual(self._aufruf(), "|-v kollege -t 1.0 --lauter 8 --quelle xyz --ansage "
                          "Aus Notizen. --vorrang --fest Claude wartet auf deine Freigabe. -\n"
                          "Claude wartet auf deine Freigabe.")
 

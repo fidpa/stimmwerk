@@ -96,6 +96,22 @@ class Auswertung(unittest.TestCase):
         self.assertEqual(ergebnis["glieder"]["transkript|ausgang haupt"]["median"], 20)
         self.assertEqual(ergebnis["glieder"]["startschwelle|grund kurz"]["median"], 99)
 
+    def test_streaming_und_unterlaeufe(self):
+        gestreamt = {**ENDE, "erstes_gestreamt": True, "starts": 2, "luecken_ms": 420}
+        zweiter = {**EINGANG, "nr": 5, "kette": "eeee0005", "eingang_ms": 1_004_000}
+        am_stueck = {**ENDE, "nr": 5, "kette": "eeee0005", "eingang_ms": 1_004_000,
+                     "erstes_gestreamt": False, "starts": 1}
+        self._schreiben([HOOK, ABSPIELEN, {**HOOK, "kette": "eeee0005"}],
+                        [("Eingang", EINGANG), ("Auftrag", gestreamt),
+                         ("Eingang", zweiter), ("Auftrag", am_stueck)])
+        ergebnis = self._auswerten()
+        glieder, zaehler = ergebnis["glieder"], ergebnis["zaehler"]
+        self.assertEqual((glieder["erstes_stueck|gestreamt"]["n"],
+                          glieder["erstes_stueck|am stück"]["n"]), (1, 1))
+        self.assertEqual((zaehler["unterlauf:gestreamt/ja"], zaehler["unterlauf:am stück/nein"]),
+                         (1, 1))
+        self.assertEqual(glieder["luecken|je auftrag mit lücke"]["median"], 420)
+
     def test_warteschlange_nach_ursache(self):
         self._schreiben([HOOK, ABSPIELEN], [("Eingang", FREMD_EINGANG), ("Eingang", EINGANG),
                                             ("Auftrag", FREMD_ENDE), ("Auftrag", ENDE)])
