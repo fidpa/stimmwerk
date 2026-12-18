@@ -6,6 +6,28 @@ dokumentiert.
 Das Format orientiert sich an [Keep a Changelog](https://keepachangelog.com/de/1.1.0/),
 und dieses Projekt folgt [Semantic Versioning](https://semver.org/lang/de/).
 
+## [0.49.0] - 2026-12-18: Kürzere Rückfragen
+
+### Geändert
+
+- **Eine lange Rückfrage nennt nur noch ihr Thema.** Der Hook `frage` sprach bisher jede Frage
+  ganz, bevor er die Optionen ansagte. Jetzt klingt eine Frage nur bis 120 Zeichen ganz. Bei
+  einer längeren sagt er „Claude fragt zu“ und das Thema aus dem Feld `header` der Rückfrage,
+  ohne Thema „Claude hat eine Frage an dich.“ Die Optionen folgen wie bisher mit Ordnungszahl.
+  Die Kennzeichen „(SC)“ und „(MC)“ am Ende einer Frage spricht er nicht mehr mit. Wer ohne
+  Blick ins Fenster zuhört, erfährt bei einer langen Frage nur noch, worum es geht.
+- **Vor einer Rückfrage hat die Sprechmarke höchstens einen kurzen Satz** (`sprechen.md`), und
+  das Thema einer Rückfrage soll die Sache auf Deutsch in ein bis zwei Wörtern nennen. Während
+  eine Rückfrage klingt, warten die Antworten anderer Sitzungen.
+
+### Gemessen
+
+- **Rückfragen klangen im Median 29 s, p90 48 s** (277 Rückfragen, die zu Ende klangen, 08. bis
+  18.12.2026, Protokolle des Dienstes auf einem Mac). Die Sprechmarke davor trug 40 % der
+  Zeichen, die Frage 39 %, die Optionen 21 %. Hinter Rückfragen lagen 40 % der Wartezeit im
+  Dienst. Nach der Rechnung über die Zeichen sollten Rückfragen künftig im Median rund 16 s
+  klingen; gemessen ist das noch nicht.
+
 ## [0.48.0] - 2026-12-18: Gerätewahl ohne Warten
 
 ### Geändert
@@ -1666,6 +1688,7 @@ es die Referenz bei jedem Satz neu kodiert.
 - **Test der Hörfassung** mit einem selbst erzeugten Test-PDF und erwarteter Ausgabe von
   `hoerfassung.py` und `pruefen.py`, als eigener Job in der CI
 
+[0.49.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.49.0
 [0.48.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.48.0
 [0.47.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.47.0
 [0.46.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.46.0

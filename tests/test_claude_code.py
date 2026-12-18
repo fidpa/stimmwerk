@@ -30,7 +30,13 @@ sys.path.insert(0, str(SKRIPT.parent))
 # 20 Minuten weiter). Die Klasse Vorstart schaltet ihn für sich wieder ein
 os.environ["SPRECHEN_VORSTART"] = "0"
 
-from claude_sprechen import ansage, geheimnis_verdacht, gesprochener_text, hoerbar  # noqa: E402
+from claude_sprechen import (  # noqa: E402
+    FRAGE_GANZ_MAX,
+    ansage,
+    geheimnis_verdacht,
+    gesprochener_text,
+    hoerbar,
+)
 
 # So steht der Kontext des SessionStart-Hooks im Transkript einer Sitzung
 START = {"type": "attachment", "attachment": {"type": "hook_additional_context", "content": [
@@ -989,6 +995,43 @@ class Hook(unittest.TestCase):
         self.assertEqual(self._warten("frage", "AskUserQuestion", werte),
                          "Claude fragt: Welche Farbe? Erstens: Rot, empfohlen. Zweitens: Blau. "
                          "Mehrere sind möglich. Dazu kommen zwei weitere Fragen im Fenster.")
+
+    def test_lange_frage_nennt_ihr_thema(self):
+        # Bis FRAGE_GANZ_MAX Zeichen klingt die Frage ganz, darüber nur das Feld header; die
+        # Kennzeichen (SC) und (MC) klingen nie mit und zählen nicht zur Länge
+        werte = json.loads(json.dumps(FARBE))
+        grenze = FRAGE_GANZ_MAX
+        werte["questions"][0]["question"] = "x" * (grenze - 1) + "? (SC)"
+        self.assertEqual(self._warten("frage", "AskUserQuestion", werte),
+                         f"Claude fragt: {'x' * (grenze - 1)}? Erstens: Rot, empfohlen. "
+                         "Zweitens: Blau.")
+        werte["questions"][0]["question"] = "x" * grenze + "? (MC)"
+        werte["questions"][0]["multiSelect"] = True
+        self.assertEqual(self._warten("frage", "AskUserQuestion", werte),
+                         "Claude fragt zu Farbe. Erstens: Rot, empfohlen. Zweitens: Blau. "
+                         "Mehrere sind möglich.")
+
+    def test_lange_frage_ohne_thema(self):
+        werte = json.loads(json.dumps(FARBE))
+        werte["questions"][0]["question"] = "Lang " * 30
+        del werte["questions"][0]["header"]
+        self.assertEqual(self._warten("frage", "AskUserQuestion", werte),
+                         "Claude hat eine Frage an dich. Erstens: Rot, empfohlen. Zweitens: Blau.")
+        # Ohne Thema und ohne lesbare Optionen bleibt nur der feste Satz
+        werte["questions"][0]["options"] = []
+        self.assertEqual(self._warten("frage", "AskUserQuestion", werte),
+                         "Claude hat eine Frage an dich.")
+
+    def test_grenze_der_frage_wie_in_sprechen_md(self):
+        text = (SKRIPT.parent / "sprechen.md").read_text(encoding="utf-8")
+        self.assertIn(f"länger als {FRAGE_GANZ_MAX} Zeichen", text)
+
+    def test_thema_mit_zugangsdaten_spricht_festen_satz(self):
+        werte = json.loads(json.dumps(FARBE))
+        werte["questions"][0]["question"] = "Lang " * 30
+        werte["questions"][0]["header"] = "ghp_abcdefghijklmnopqrstuvwxyz0123456789"
+        self.assertEqual(self._warten("frage", "AskUserQuestion", werte),
+                         "Claude hat eine Frage an dich.")
 
     def test_frage_ohne_lesbare_optionen_nennt_das_fenster(self):
         werte = {"questions": [{"question": "Welche `Datei`?",

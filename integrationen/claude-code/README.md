@@ -215,9 +215,14 @@ Frist auf, in Oberflächen auf Basis des Agent SDK nicht
 eingetragen, sagt es bei einer Rückfrage „Claude hat eine Frage an dich.“, ohne die Frage.
 
 **Was die Ansage enthält.** `frage` spricht die erste Frage mit nummerierten Optionen, damit man
-mit der Zifferntaste antworten kann. Bei mehr als vier Optionen nennt er nur die Frage und „Die
-Optionen stehen im Fenster.“, bei weiteren Fragen ihre Anzahl. Ist die Ansage länger als 400
-Zeichen, spricht er „Claude hat eine Frage an dich.“ `freigabe` nennt, wofür die Freigabe gilt
+mit der Zifferntaste antworten kann. Eine Frage über 120 Zeichen spricht er nicht, sondern nur
+ihr Thema aus dem Feld `header`: „Claude fragt zu Farbe.“, ohne Thema „Claude hat eine Frage an
+dich.“ Die Kennzeichen „(SC)“ und „(MC)“ am Ende einer Frage spricht er nicht mit. Während eine
+Rückfrage klingt, warten die Antworten anderer Sitzungen; vom 08. bis 18.12.2026 klangen
+Rückfragen im Median 29 s, und hinter ihnen lagen 40 % der Wartezeit im Dienst. Bei mehr als
+vier Optionen sagt er statt ihrer „Die Optionen stehen im Fenster.“, bei weiteren Fragen ihre
+Anzahl. Ist die Ansage länger als 400 Zeichen, spricht er „Claude hat eine Frage an dich.“
+`freigabe` nennt, wofür die Freigabe gilt
 (Befehl, Datei, Webseite, Werkzeug eines MCP-Servers) und die Beschreibung, die Claude dem Aufruf
 mitgibt, bis 150 Zeichen. Den Befehl, einen Pfad oder eine Adresse spricht er nie.
 

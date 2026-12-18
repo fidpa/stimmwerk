@@ -175,8 +175,13 @@ Wer zuhört, soll ohne Blick in den Text wissen, ob er etwas tun muss.
   bekommen Zwischenmeldungen keine Marke.
 - **Vor einer Rückfrage** (AskUserQuestion) steht die Marke am Ende des Textes direkt vor dem
   Aufruf. Der Hook spricht sie, sobald die Frage erscheint, und sagt danach selbst die Frage mit
-  ihren Optionen an. Die Marke wiederholt die Frage deshalb nicht, sie sagt, was davor zu wissen
-  ist. Die Antwort nach der Rückfrage bekommt wieder eine eigene Marke.
+  ihren Optionen an. Die Marke wiederholt die Frage deshalb nicht. Sie hat dort **höchstens
+  einen kurzen Satz**, der sagt, was davor zu wissen ist; alles Weitere steht im Text. Während
+  die Rückfrage klingt, warten die Antworten anderer Sitzungen. Die Antwort nach der Rückfrage
+  bekommt wieder eine eigene Marke.
+- **Das Thema einer Rückfrage** (Feld `header`) nennt die Sache auf Deutsch in ein bis zwei
+  Wörtern, ohne Bezeichner und Nummern wie „B15“. Ist die Frage länger als 120 Zeichen, sagt der
+  Hook statt ihrer nur „Claude fragt zu“ und das Thema.
 
 Bestätige das Einschalten mit genau dieser Antwort, ohne weitere Erklärung:
 

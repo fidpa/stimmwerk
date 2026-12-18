@@ -324,6 +324,13 @@ WEITERE_FRAGEN = {1: "Dazu kommt eine weitere Frage im Fenster.",
                   2: "Dazu kommen zwei weitere Fragen im Fenster.",
                   3: "Dazu kommen drei weitere Fragen im Fenster."}
 EMPFOHLEN = re.compile(r"\s*\((?:Empfohlen|Recommended)\)", re.IGNORECASE)
+# Kennzeichen für Einfach- und Mehrfachauswahl am Ende der Frage; „Mehrere sind möglich“ sagt das
+AUSWAHL_KENNZEICHEN = re.compile(r"\s*\((?:SC|MC)\)\s*$")
+# Zeichen der Frage, bis zu denen sie ganz klingt. Rückfragen klangen vom 08. bis 18.12.2026 im
+# Median 29 s und hielten 40 % der Wartezeit in der Schlange (Backlog D, „Kürzere Rückfragen“);
+# eine längere Frage nennt nur ihr Thema aus dem Feld header (FRAGE_THEMA)
+FRAGE_GANZ_MAX = 120
+FRAGE_THEMA = "Claude fragt zu"
 FRAGE_MAX = 400  # Zeichen; eine längere Ansage hört niemand zu Ende, sie steht im Fenster
 FREIGABE_GRUND_MAX = 150  # Zeichen der Beschreibung, die eine Freigabe-Ansage mitspricht
 FREIGABE = "Claude wartet auf deine Freigabe"
@@ -3939,9 +3946,11 @@ def _mit_punkt(text: str) -> str:
 
 
 def frage_satz(eingabe: dict) -> str:
-    """Ansage für den PreToolUse-Hook: bei AskUserQuestion die erste Frage mit nummerierten
-    Optionen, damit man mit der Zifferntaste antworten kann; bei ExitPlanMode PLAN. Zu lang
-    oder mit Verdacht auf Zugangsdaten: RUECKFRAGE. Leer bei einem anderen Werkzeug."""
+    """Ansage für den PreToolUse-Hook: bei AskUserQuestion die erste Frage, wenn sie höchstens
+    FRAGE_GANZ_MAX Zeichen hat, sonst ihr Thema (header) oder ohne Thema RUECKFRAGE; danach die
+    nummerierten Optionen, damit man mit der Zifferntaste antworten kann. Bei ExitPlanMode PLAN.
+    Zu lang, ohne Frage oder mit Verdacht auf Zugangsdaten: RUECKFRAGE allein. Leer bei einem
+    anderen Werkzeug."""
     werkzeug = str(eingabe.get("tool_name") or "")
     if werkzeug == "ExitPlanMode":
         return PLAN
@@ -3951,14 +3960,22 @@ def frage_satz(eingabe: dict) -> str:
     fragen = werte.get("questions") if isinstance(werte, dict) else None
     erste = fragen[0] if isinstance(fragen, list) and fragen else None
     frage = _sprechbar(erste.get("question")) if isinstance(erste, dict) else ""
+    frage = AUSWAHL_KENNZEICHEN.sub("", frage)
     if not frage:
         return RUECKFRAGE
-    teile = [f"Claude fragt: {_mit_punkt(frage)}"]
     optionen = erste.get("options")
     optionen = optionen if isinstance(optionen, list) else []
     namen = [EMPFOHLEN.sub(", empfohlen", _sprechbar(o.get("label")))
              for o in optionen if isinstance(o, dict)]
-    if namen and len(namen) <= len(ORDNUNGSZAHLEN) and all(namen):
+    lesbar = bool(namen) and len(namen) <= len(ORDNUNGSZAHLEN) and all(namen)
+    if len(frage) <= FRAGE_GANZ_MAX:
+        teile = [f"Claude fragt: {_mit_punkt(frage)}"]
+    else:
+        thema = _sprechbar(erste.get("header")).rstrip(".:")
+        if not thema and not lesbar:
+            return RUECKFRAGE
+        teile = [f"{FRAGE_THEMA} {thema}." if thema else RUECKFRAGE]
+    if lesbar:
         teile += [f"{ORDNUNGSZAHLEN[i]}: {_mit_punkt(n)}" for i, n in enumerate(namen)]
     else:
         teile.append("Die Optionen stehen im Fenster.")
