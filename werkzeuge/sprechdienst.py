@@ -54,7 +54,7 @@ Aufbau:
       die Ausgabe abgehackt. Erzeugung, Kontrolle je Stück und Stimmklon kommen aus
       qwen.py, damit es nur einen Qwen-Weg gibt.
     - Streaming (Strom, ab mlx-audio 0.6.4, nicht unter Windows, nur bei Tempo 1): Jeder Satz
-      kommt in Blöcken zu 0,32 s, der erste Ton nach rund 0,9 s statt nach dem ganzen ersten
+      kommt in Blöcken zu 0,32 s, der erste Ton nach 0,7 bis 0,9 s statt nach dem ganzen ersten
       Satz. Atem und Limiter rechnen über ein Fenster, der Dienst startet den Player selbst,
       auch nach einem Unterlauf. Ohne Streaming bleibt es beim ersten Auftrag nach dem Laden,
       bei festen Sätzen und wenn der Dienst zuletzt zu langsam rechnete (STROM_HOECHSTENS).
@@ -289,8 +289,8 @@ KURZ_ALLEIN = 20
 # ebenso ein gestreamtes Stück (Strom). Ein am Stück gerechneter Ton hat diesen Vorlauf von selbst
 DAEMPFEN = "daempfen"
 DAEMPFEN_VORLAUF = 0.6  # Sekunden Stille vor einem Ton aus dem Vorrat am Anfang eines Auftrags
-# Streaming (Strom, qwen.synthesize_stream): ein Stück in Blöcken, der erste Ton kommt nach rund
-# 0,8 s statt nach dem ganzen Stück. Erst ab dieser Version von mlx-audio, davor
+# Streaming (Strom, qwen.synthesize_stream): ein Stück in Blöcken, der erste Ton kommt nach 0,7
+# bis 0,9 s statt nach dem ganzen Stück. Erst ab dieser Version von mlx-audio, davor
 # klingt der erste Block anders (mlx-audio #1067)
 STROM_AB = (0, 6, 4)
 # Sekunden am Ende, die erst mit dem nächsten Block hinausgehen, und Sekunden schon ausgegebener

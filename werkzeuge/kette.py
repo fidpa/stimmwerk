@@ -286,6 +286,9 @@ def auswerten(hooks: list[dict], eingaenge: list[dict], enden: list[dict],
         if ab is not None and "geraetewahl" in glieder:
             reihen.setdefault(("geraetewahl", f"gerät {ab.get('geraet')}"), []).append(
                 glieder["geraetewahl"])
+            # Art der Wahl seit B14: sofort, alle oder frist; ältere Zeilen tragen kein Feld
+            reihen.setdefault(("geraetewahl", f"wahl {ab.get('wahl') or 'unbekannt'}"),
+                              []).append(glieder["geraetewahl"])
         if ende is not None and "erstes_stueck" in glieder:
             zeichen = _zahl(ende, "erstes_zeichen") or 0
             klasse = ("vorrat" if ende.get("erstes_vorrat") else

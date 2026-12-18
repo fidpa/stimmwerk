@@ -81,8 +81,8 @@ Das Menü „Tempo“ bietet neun Werte von 0,85 bis 1,25 (`Kennung.tempoWerte`)
 entfernt die Zeile aus der Einstellungsdatei. Ein anderer Wert steht als eigener Eintrag
 darunter, ein ungültiger ohne Häkchen mit Verweis auf „Prüfen“. Die Probe im Menü spricht mit
 Stimme und Tempo, die gelten, und spielt nach der Wahl eines Tempos einmal. Die Hörprobe der
-Einrichtung spricht mit 1,0. Nur mit 1,00 streamt der Dienst, dann kommt der erste Ton nach rund
-0,8 s statt nach dem ganzen ersten Satz (`integrationen/claude-code/README.md`, „Streaming“).
+Einrichtung spricht mit 1,0. Nur mit 1,00 streamt der Dienst, dann kommt der erste Ton nach 0,7
+bis 0,9 s statt nach dem ganzen ersten Satz (`integrationen/claude-code/README.md`, „Streaming“).
 
 Grenzen: Was im Terminal per `einstellen` geändert wird, zeigt das Menü erst nach einem Neustart
 der App. Die App liest die Einstellungsdatei unter ihrem eigenen `XDG_CONFIG_HOME`, und

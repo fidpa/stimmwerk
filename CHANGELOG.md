@@ -6,6 +6,34 @@ dokumentiert.
 Das Format orientiert sich an [Keep a Changelog](https://keepachangelog.com/de/1.1.0/),
 und dieses Projekt folgt [Semantic Versioning](https://semver.org/lang/de/).
 
+## [0.48.0] - 2026-12-18: Gerätewahl ohne Warten
+
+### Geändert
+
+- **Ein Gerät, an dem gerade getippt wird, gilt bei der Gerätewahl sofort.** Mit
+  `SPRECHEN_GERAETE` fragt der Hook vor jeder Antwort alle Geräte nach der Zeit seit der letzten
+  Eingabe und wartete bisher, bis alle geantwortet hatten. Das kostete auch dann rund 220 ms,
+  wenn die Wahl ohnehin auf das eigene Gerät fiel, und 4 s, solange ein anderes Gerät schlief.
+  Meldet jetzt ein Gerät höchstens 10 s, spielt es sofort, ohne die übrigen abzuwarten
+  (höchstens `SPRECHEN_LEERLAUF`, falls kleiner). Sonst bleibt es bei der bisherigen Regel. Die
+  nicht abgewarteten Abfragen sammelt der Hintergrundprozess nach der Übergabe ein und schreibt
+  sie ins `wiedergabe.log`; war eines dieser Geräte kürzer unbenutzt als das gewählte, steht dort
+  „Gerätewahl sofort verfehlt“. Wer zwei Geräte zugleich bedient, hört die Antwort auf dem, das
+  zuerst antwortet, meist dem eigenen.
+- **Die Zeile „Gerätewahl:“ nennt je Gerät die Antwortzeit in Millisekunden**, die Kette das
+  Feld `wahl` (`sofort`, `alle` oder `frist`), und `werkzeuge/kette.py` teilt die Gerätewahl
+  danach auf.
+- **Die Angaben zum ersten Ton beim Streaming sind vereinheitlicht** auf den gemessenen Bereich
+  von 0,7 bis 0,9 s; README, `app/README.md` und der Dienst nannten bisher 0,8 und 0,9 s.
+
+### Gemessen
+
+- **Vom 08. bis 18.12.2026, Mac mini mit einem MacBook als zweitem Gerät,** dauerte die
+  Gerätewahl im Median 226 ms, p90 707 ms (1924 Antworten). In 63 % der Wahlen war der Mac mini
+  vor höchstens 10 s benutzt, bei Freigaben in 48 von 57; nie waren beide Geräte binnen 60 s
+  benutzt. Nach der Umstellung dauerten 9 Wahlen 38 bis 42 ms, in 8 davon hätte die alte Regel
+  4 s auf das schlafende MacBook gewartet.
+
 ## [0.47.0] - 2026-12-17: Stumme Tonausgabe fällt auf
 
 ### Hinzugefügt
@@ -1638,6 +1666,7 @@ es die Referenz bei jedem Satz neu kodiert.
 - **Test der Hörfassung** mit einem selbst erzeugten Test-PDF und erwarteter Ausgabe von
   `hoerfassung.py` und `pruefen.py`, als eigener Job in der CI
 
+[0.48.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.48.0
 [0.47.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.47.0
 [0.46.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.46.0
 [0.45.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.45.0

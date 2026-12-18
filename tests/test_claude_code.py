@@ -3297,9 +3297,10 @@ class Sitzungsbeginn(unittest.TestCase):
 
 
 class Geraetewahl(unittest.TestCase):
-    """SPRECHEN_GERAETE: Ein falsches ssh meldet je Gerät die Leerlaufzeit aus LEERLAUF_<gerät>
-    und schreibt, was ein Player dort bekäme, nach ton.<gerät>; ein falsches ioreg meldet die
-    Leerlaufzeit dieses Geräts, ein falsches sprechen.sh rechnet hier."""
+    """SPRECHEN_GERAETE: Ein falsches ssh meldet je Gerät die Leerlaufzeit aus LEERLAUF_<gerät>,
+    nach SCHLAF_<gerät> Sekunden, und schreibt, was ein Player dort bekäme, nach ton.<gerät>;
+    ein falsches ioreg meldet die Leerlaufzeit dieses Geräts, ein falsches sprechen.sh rechnet
+    hier."""
 
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="geraete"))
@@ -3312,7 +3313,9 @@ class Geraetewahl(unittest.TestCase):
                        'vorletztes=""; letztes=""\n'
                        'for a; do vorletztes="$letztes"; letztes="$a"; done\n'
                        'case "$letztes" in\n'
-                       '  *HIDIdleTime*) eval "printf \'%s\' \\"\\${LEERLAUF_$vorletztes:-}\\"";;\n'
+                       '  *HIDIdleTime*) eval "schlaf=\\"\\${SCHLAF_$vorletztes:-}\\""\n'
+                       '    if [ -n "$schlaf" ]; then sleep "$schlaf"; fi\n'
+                       '    eval "printf \'%s\' \\"\\${LEERLAUF_$vorletztes:-}\\"";;\n'
                        '  *--liefern*) cat > /dev/null; printf PCM;;\n'
                        '  *ffplay*) cat > "$TON.$vorletztes";;\n'
                        'esac\n',
@@ -3411,13 +3414,16 @@ class Geraetewahl(unittest.TestCase):
 
     def test_kette_beim_liefern(self):
         kette_datei = self.tmp / "kette.txt"
-        self._stop(SPRECHEN_GERAETE="hier buero", IOREG_NS="100000000000", LEERLAUF_buero="3",
+        # buero 30 s, nicht frisch: Sonst entschiede die Reihenfolge der Antworten über sofort
+        self._stop(SPRECHEN_GERAETE="hier buero", IOREG_NS="100000000000", LEERLAUF_buero="30",
                    KETTE_DATEI=str(kette_datei))
         self.assertTrue(self._warten(lambda: self._teil("fertig")))
         [hook], [zeile], [fertig] = (self._teil("hook"), self._teil("abspielen"),
                                      self._teil("fertig"))
         self.assertEqual((zeile["weg"], zeile["geraet"], fertig["ausgang"]),
                          ("liefern", "buero", "fertig"))
+        # Keines frisch benutzt: gewartet auf alle
+        self.assertEqual((zeile["wahl"], fertig["wahl"]), ("alle", "alle"))
         self.assertEqual({zeile["kette"], fertig["kette"]}, {hook["kette"]})
         self.assertLessEqual(zeile["sperre_ms"], zeile["aufruf_ms"])
         self.assertEqual(kette_datei.read_text(encoding="utf-8").split()[0], hook["kette"])
@@ -3491,6 +3497,85 @@ class Geraetewahl(unittest.TestCase):
         import claude_sprechen
         with mock.patch.dict(os.environ, self.env):
             self.assertIsNone(claude_sprechen.geraet_waehlen(["schlaeft"]))
+
+    # --- Sofort wählen, wer gerade benutzt wird (B14) -------------------------------------
+
+    def _waehlen(self, **env: str) -> tuple[str | None, float, list[str]]:
+        """geraet_waehlen(["hier", "buero"]) in diesem Prozess: Ergebnis, Dauer in s und die
+        Zeilen des Protokolls, die Nachzügler eingesammelt."""
+        import claude_sprechen
+        with mock.patch.dict(os.environ, {**self.env, **env}), \
+                self.assertLogs("claude_sprechen", level="INFO") as protokoll:
+            beginn = time.monotonic()
+            geraet = claude_sprechen.geraet_waehlen(["hier", "buero"])
+            dauer = time.monotonic() - beginn
+            claude_sprechen.nachzuegler_einsammeln()
+        return geraet, dauer, protokoll.output
+
+    def test_frisch_benutzt_gilt_sofort(self):
+        import claude_sprechen
+        geraet, dauer, zeilen = self._waehlen(IOREG_NS="2000000000", LEERLAUF_buero="3",
+                                              SCHLAF_buero="2")
+        self.assertEqual(geraet, "hier")
+        self.assertLess(dauer, 1.5)
+        self.assertEqual(claude_sprechen._WAHL["art"], "sofort")
+        text = "\n".join(zeilen)
+        self.assertIn("sofort, buero nicht abgewartet", text)
+        self.assertIn("Gerätewahl nachgereicht: buero 3 s", text)
+        self.assertNotIn("verfehlt", text)
+        self.assertEqual(claude_sprechen._NACHZUEGLER, {})
+
+    def test_ohne_frische_eingabe_wartet_auf_alle(self):
+        import claude_sprechen
+        geraet, dauer, zeilen = self._waehlen(IOREG_NS="100000000000", LEERLAUF_buero="3",
+                                              SCHLAF_buero="0.5")
+        self.assertEqual(geraet, "buero")
+        self.assertGreaterEqual(dauer, 0.5)
+        self.assertEqual(claude_sprechen._WAHL["art"], "alle")
+        self.assertNotIn("nachgereicht", "\n".join(zeilen))
+
+    def test_verfehlt_wenn_der_nachzuegler_kuerzer_unbenutzt_ist(self):
+        geraet, _, zeilen = self._waehlen(IOREG_NS="5000000000", LEERLAUF_buero="0",
+                                          SCHLAF_buero="1")
+        self.assertEqual(geraet, "hier")
+        self.assertIn("Gerätewahl sofort verfehlt: buero 0 s, gewählt hier 5 s",
+                      "\n".join(zeilen))
+
+    def test_sprechen_leerlauf_begrenzt_auch_den_kurzschluss(self):
+        import claude_sprechen
+        geraet, _, _ = self._waehlen(IOREG_NS="7000000000", LEERLAUF_buero="5000",
+                                     SPRECHEN_LEERLAUF="5")
+        self.assertIsNone(geraet)
+        self.assertEqual(claude_sprechen._WAHL["art"], "alle")
+
+    def test_abgeschaltet_wartet_auf_alle(self):
+        import claude_sprechen
+        with mock.patch.object(claude_sprechen, "LEERLAUF_SOFORT", -1):
+            geraet, dauer, _ = self._waehlen(IOREG_NS="2000000000", LEERLAUF_buero="300",
+                                             SCHLAF_buero="0.5")
+        self.assertEqual(geraet, "hier")
+        self.assertGreaterEqual(dauer, 0.5)
+        self.assertEqual(claude_sprechen._WAHL["art"], "alle")
+
+    def test_frist_beendet_was_nicht_antwortet(self):
+        import claude_sprechen
+        with mock.patch.object(claude_sprechen, "ERKENNUNG_TIMEOUT", 0.5):
+            geraet, dauer, zeilen = self._waehlen(IOREG_NS="100000000000", LEERLAUF_buero="3",
+                                                  SCHLAF_buero="3")
+        self.assertEqual(geraet, "hier")
+        self.assertLess(dauer, 2)
+        self.assertEqual(claude_sprechen._WAHL["art"], "frist")
+        self.assertIn("buero bis zur Frist ohne Antwort", "\n".join(zeilen))
+
+    def test_kette_nennt_die_art_der_wahl(self):
+        self._stop(SPRECHEN_GERAETE="hier buero", IOREG_NS="2000000000", LEERLAUF_buero="300",
+                   SCHLAF_buero="2")
+        # abspielen sammelt den Nachzügler nach der Übergabe ein; erst dann ist es fertig
+        self.assertTrue(self._warten(lambda: self.log.exists() and "nachgereicht"
+                                     in self.log.read_text(encoding="utf-8")))
+        [zeile] = self._teil("abspielen")
+        self.assertEqual((zeile["geraet"], zeile["wahl"]), ("hier", "sofort"))
+        self.assertLess(zeile["geraete_ms"] - zeile["beginn_ms"], 1000)
 
 
 class Pruefen(unittest.TestCase):

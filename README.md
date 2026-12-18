@@ -34,7 +34,7 @@ Stimmwerk verbindet eine natürliche Stimme, die vollständig auf dem Mac läuft
 - **Leisere Atemzüge:** Die künstliche Stimme atmet hörbar ein. Ein darauf trainiertes Erkennungsmodell findet die Atemzüge und senkt sie um 18 dB ab, ohne etwas herauszuschneiden.
 - **Prüfung vorab:** `werkzeuge/pruefen.py` zeigt Stellen, die meist Nacharbeit brauchen, und schätzt Länge und Rechenzeit.
 - **Fortsetzen nach Abbruch:** Fertige Stücke bleiben erhalten. Derselbe Aufruf macht nach einem Abbruch beim ersten fehlenden Stück weiter.
-- **Sofort sprechen:** `sprechen.sh` spricht kurze Texte direkt aus dem Lautsprecher, Satz für Satz, über einen Dienst, der das Modell geladen hält. Mit dem Tempo 1,0 des Gesprächsmodus streamt er jeden Satz in Blöcken, und der erste Ton kommt nach rund 0,8 Sekunden statt nach dem ganzen ersten Satz. Gedacht für die Antworten eines KI-Assistenten, siehe [Sofort sprechen statt vorlesen](#sofort-sprechen-statt-vorlesen); der Gesprächsmodus baut darauf auf.
+- **Sofort sprechen:** `sprechen.sh` spricht kurze Texte direkt aus dem Lautsprecher, Satz für Satz, über einen Dienst, der das Modell geladen hält. Mit dem Tempo 1,0 des Gesprächsmodus streamt er jeden Satz in Blöcken, und der erste Ton kommt nach 0,7 bis 0,9 Sekunden statt nach dem ganzen ersten Satz. Gedacht für die Antworten eines KI-Assistenten, siehe [Sofort sprechen statt vorlesen](#sofort-sprechen-statt-vorlesen); der Gesprächsmodus baut darauf auf.
 - **Einrichtung mit Claude:** Wer Claude Code nutzt, lässt sich durch Einrichtung, Hörprobe und lange Läufe führen. Die Anleitung dafür steht am Ende dieser Datei.
 
 ## Bekannte Grenzen

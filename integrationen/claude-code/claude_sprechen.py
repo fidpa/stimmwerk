@@ -191,8 +191,9 @@ der Datei (konfig_anwenden):
     SPRECHEN_PLAYER         Player-Befehl, der 16-Bit-PCM (24 kHz, mono) von stdin spielt
                             (Standard: der erste aus PLAYER)
     SPRECHEN_GERAETE   ssh-Ziele oder "hier", durch Leerzeichen getrennt; der Ton spielt auf
-                       dem zuletzt benutzten. Das Stoppwort liest die Variable aus dem Stop-Hook
-                       in settings.json, wenn der Prompt-Hook sie nicht hat
+                       dem zuletzt benutzten, eines mit Eingabe vor höchstens 10 s gilt sofort.
+                       Das Stoppwort liest die Variable aus dem Stop-Hook in settings.json, wenn
+                       der Prompt-Hook sie nicht hat
     SPRECHEN_LEERLAUF  Sekunden; ist jedes Gerät länger unbenutzt, bleibt die Antwort stumm
                        (Standard: 1800)
     SPRECHDIENST_LEERLAUF  Sekunden ohne Auftrag, nach denen der Sprechdienst auf diesem Gerät
@@ -491,6 +492,12 @@ WINDOWS_FLUESSIG = 1.3
 HIER = "hier"
 LEERLAUF_MAX = 1800
 ERKENNUNG_TIMEOUT = 6
+# Ein Gerät, das vor höchstens so vielen Sekunden benutzt wurde, gilt sofort, ohne die übrigen
+# abzuwarten (geraet_waehlen). Gesetzt, nicht gemessen: Vom 08. bis 18.12.2026 waren in 1954
+# Wahlen nie zwei Geräte binnen 60 s benutzt, die Daten trennen 10 nicht von 120. -1 schaltet
+# es ab, dann wartet die Wahl wie früher auf alle
+LEERLAUF_SOFORT = 10
+ERKENNUNG_TAKT = 0.01  # Sekunden zwischen zwei Blicken auf die laufenden Abfragen
 # Sekunden seit der letzten Eingabe, als Shell-Befehl für das Gerät selbst. Über ssh fehlt die
 # Session-Bus-Adresse, unter /run/user/<uid>/bus liegt sie bei systemd-Sitzungen
 LEERLAUF = (
@@ -539,7 +546,9 @@ GANZ_ORDNER = "ganz"
 HOERBAR_TABELLE_MAX = 8  # Zeilen ohne Kopf; größere Tabellen nennt sie nur (Setzung)
 HOERBAR_WOERTER_MAX = 600  # rund vier Minuten, unter SPERRE_ALTER (Setzung)
 HOERBAR_DAUER_AB = 300  # Wörter; ab hier sagt ein Satz vorn die Dauer an
-# Geschätzt, nicht gemessen: rund 150 Wörter je Minute bei Tempo 1.2, der Hook spricht mit 1.1
+# Gemessen am 18.12.2026 an 342 gestreamten Antworten bei TEMPO 1.0 (Mac mini, Verlauf gegen
+# audio_s im Protokoll des Dienstes): im Median 138 Wörter je Minute samt Atem, vom 10. bis
+# zum 90. Perzentil 116 bis 155
 HOERBAR_WOERTER_JE_MINUTE = 140
 HOERBAR_CODEBLOCK = "Ein Codeblock steht im Text."
 HOERBAR_TABELLE_GROSS = "Eine Tabelle mit {} Zeilen steht im Text."
@@ -1461,38 +1470,129 @@ def _leerlauf_befehl(geraet: str) -> list[str]:
     return [sys.executable, "-c", LEERLAUF_WIN_PY] if WINDOWS else ["/bin/sh", "-c", LEERLAUF]
 
 
+# Die letzte Wahl dieses Prozesses (geraet_waehlen): art ("sofort", "alle", "frist"), gewähltes
+# Gerät, seine Leerlaufzeit, Beginn und Frist auf der monotonen Uhr. _NACHZUEGLER hält nach einer
+# sofortigen Wahl die Abfragen, auf die nicht gewartet wurde; nachzuegler_einsammeln räumt sie
+_WAHL: dict = {}
+_NACHZUEGLER: dict[str, subprocess.Popen] = {}
+
+
+def _leerlauf_lesen(lauf: subprocess.Popen) -> int | None:
+    """Sekunden aus einer beendeten Abfrage, None ohne Zahl (kein ioreg, kein GNOME, ssh
+    scheiterte). Mit Frist gelesen: Ein ControlMaster, den ssh beim ersten Aufruf startet, oder
+    ein verwaister Enkel kann die Pipe offen halten, auch wenn die Abfrage selbst endete."""
+    try:
+        aus, _ = lauf.communicate(timeout=0.2)
+    except subprocess.TimeoutExpired:
+        _abfrage_beenden(lauf)
+        return None
+    try:
+        return int(aus.split()[0])
+    except (ValueError, IndexError):
+        return None
+
+
+def _abfrage_beenden(lauf: subprocess.Popen) -> None:
+    """Abfrage beenden, ohne zu lesen: Nach kill könnte ein Enkel die Pipe weiter halten."""
+    try:
+        lauf.kill()
+    except OSError:
+        pass  # schon beendet
+    lauf.wait()
+    if lauf.stdout is not None:
+        lauf.stdout.close()
+
+
 def geraet_waehlen(kandidaten: list[str]) -> str | None:
     """Das Gerät mit der kürzesten Zeit seit der letzten Eingabe; None, wenn keines antwortet
-    oder alle länger als SPRECHEN_LEERLAUF unbenutzt sind. Die Geräte antworten parallel,
-    ein schlafendes kostet höchstens ERKENNUNG_TIMEOUT."""
-    laeufe = {}
-    for geraet in kandidaten:
-        try:
-            laeufe[geraet] = _popen(_leerlauf_befehl(geraet), stdin=subprocess.DEVNULL,
-                                    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-        except OSError as e:
-            log.error("Leerlauf von %s nicht abfragbar: %s", geraet, e)
-    werte: dict[str, int] = {}
-    frist = time.monotonic() + ERKENNUNG_TIMEOUT
-    for geraet, lauf in laeufe.items():
-        try:
-            aus, _ = lauf.communicate(timeout=max(0.1, frist - time.monotonic()))
-            werte[geraet] = int(aus.split()[0])
-        except subprocess.TimeoutExpired:
-            lauf.kill()
-            lauf.wait()
-        except (ValueError, IndexError):
-            pass  # keine Zahl: kein ioreg, kein GNOME, oder ssh scheiterte
+    oder alle länger als SPRECHEN_LEERLAUF unbenutzt sind. Die Geräte antworten parallel. Meldet
+    eines höchstens LEERLAUF_SOFORT (und höchstens SPRECHEN_LEERLAUF), gilt es sofort, und die
+    übrigen Abfragen laufen als Nachzügler weiter. Sonst wartet die Wahl auf alle, ein
+    schlafendes Gerät kostet höchstens ERKENNUNG_TIMEOUT. Die Art der Wahl steht in _WAHL."""
+    _WAHL.clear()
+    _NACHZUEGLER.clear()
     try:
         grenze = float(os.environ.get("SPRECHEN_LEERLAUF", LEERLAUF_MAX))
     except ValueError:
         grenze = LEERLAUF_MAX
+    sofort_bis = min(LEERLAUF_SOFORT, grenze)
+    beginn = time.monotonic()
+    frist = beginn + ERKENNUNG_TIMEOUT
+    offen: dict[str, subprocess.Popen] = {}
+    for geraet in kandidaten:
+        try:
+            offen[geraet] = _popen(_leerlauf_befehl(geraet), stdin=subprocess.DEVNULL,
+                                   stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        except OSError as e:
+            log.error("Leerlauf von %s nicht abfragbar: %s", geraet, e)
+    werte: dict[str, int] = {}
+    dauer: dict[str, int] = {}  # ms bis zur Antwort, auch ohne Zahl
+    art = "alle"
+    while offen:
+        for geraet, lauf in list(offen.items()):
+            if lauf.poll() is None:
+                continue
+            del offen[geraet]
+            dauer[geraet] = round((time.monotonic() - beginn) * 1000)
+            sekunden = _leerlauf_lesen(lauf)
+            if sekunden is not None:
+                werte[geraet] = sekunden
+        if offen and any(s <= sofort_bis for s in werte.values()):
+            art = "sofort"
+            break
+        if offen and time.monotonic() >= frist:
+            art = "frist"
+            for lauf in offen.values():
+                _abfrage_beenden(lauf)
+            break
+        if offen:
+            time.sleep(ERKENNUNG_TAKT)
+    teile = [f"{g} {werte[g]} s ({dauer[g]} ms)" if g in werte else f"{g} keine Antwort "
+             f"({dauer[g]} ms)" for g in dauer]
+    if art == "frist":
+        teile += [f"{g} bis zur Frist ohne Antwort" for g in offen]
+    elif art == "sofort":
+        teile += ["sofort", *(f"{g} nicht abgewartet" for g in offen)]
+        _NACHZUEGLER.update(offen)
+    _WAHL.update(art=art, beginn=beginn, frist=frist, geraet=None, wert=None)
     if not werte:
-        log.info("Gerätewahl: kein Gerät antwortet")
+        log.info("Gerätewahl: kein Gerät antwortet%s", f" ({', '.join(teile)})" if teile else "")
         return None
     geraet, sekunden = min(werte.items(), key=lambda w: w[1])
-    log.info("Gerätewahl: %s", ", ".join(f"{g} {s} s" for g, s in werte.items()))
-    return geraet if sekunden <= grenze else None
+    log.info("Gerätewahl: %s", ", ".join(teile))
+    gewaehlt = geraet if sekunden <= grenze else None
+    _WAHL.update(geraet=gewaehlt, wert=sekunden)
+    return gewaehlt
+
+
+def nachzuegler_einsammeln() -> None:
+    """Nach einer sofortigen Wahl die nicht abgewarteten Abfragen bis zur Frist der Wahl
+    einsammeln und protokollieren; meldet ein Nachzügler eine kürzere Zeit als das gewählte
+    Gerät, hätte die alte Regel (alle abwarten) ihn gewählt: Zeile „verfehlt“."""
+    frist = _WAHL.get("frist", 0.0)
+    beginn = _WAHL.get("beginn", 0.0)
+    gewaehlt, wert = _WAHL.get("geraet"), _WAHL.get("wert")
+    while _NACHZUEGLER:
+        for geraet, lauf in list(_NACHZUEGLER.items()):
+            if lauf.poll() is None:
+                continue
+            del _NACHZUEGLER[geraet]
+            ms = round((time.monotonic() - beginn) * 1000)
+            sekunden = _leerlauf_lesen(lauf)
+            if sekunden is None:
+                log.info("Gerätewahl nachgereicht: %s keine Antwort (%d ms)", geraet, ms)
+                continue
+            log.info("Gerätewahl nachgereicht: %s %d s (%d ms)", geraet, sekunden, ms)
+            if wert is not None and sekunden < wert:
+                log.warning("Gerätewahl sofort verfehlt: %s %d s, gewählt %s %d s", geraet,
+                            sekunden, gewaehlt, wert)
+        if _NACHZUEGLER and time.monotonic() >= frist:
+            for geraet, lauf in _NACHZUEGLER.items():
+                _abfrage_beenden(lauf)
+                log.info("Gerätewahl nachgereicht: %s bis zur Frist ohne Antwort", geraet)
+            _NACHZUEGLER.clear()
+        elif _NACHZUEGLER:
+            time.sleep(ERKENNUNG_TAKT)
 
 
 def zustand_ordner() -> Path:
@@ -1691,7 +1791,7 @@ def abspielen(auftrag: dict) -> int:
         """Die Zeile dieses Prozesses, einmal: gleich nach dem Übergeben oder beim Ausgang."""
         if uhr is not None and not uhr.geschrieben:
             uhr.geschrieben = True
-            uhr.zeile("abspielen", weg=weg, geraet=stand.get("geraet"))
+            uhr.zeile("abspielen", weg=weg, geraet=stand.get("geraet"), wahl=stand.get("wahl"))
 
     if uhr is not None and not WINDOWS:
         def beendet(signum, frame):
@@ -1709,6 +1809,7 @@ def abspielen(auftrag: dict) -> int:
         if geraete():
             geraet = geraet_waehlen(geraete())
             stand["geraet"] = geraet or "keins"
+            stand["wahl"] = _WAHL.get("art")
             if uhr is not None:
                 uhr.marke("geraete")
             if geraet is None:
@@ -1833,7 +1934,8 @@ def abspielen(auftrag: dict) -> int:
                     faden.join(timeout=2)
                 if uhr is not None:
                     uhr.marke("fertig")
-                    uhr.zeile("fertig", ausgang=ausgang, geraet=stand.get("geraet"))
+                    uhr.zeile("fertig", ausgang=ausgang, geraet=stand.get("geraet"),
+                              wahl=stand.get("wahl"))
     finally:
         # Ein Ausgang ohne eigene Zeile, etwa eine Ausnahme vor dem Übergeben
         melden("fehler")
@@ -1844,6 +1946,9 @@ def abspielen(auftrag: dict) -> int:
                     _spielt_pfad().unlink()
             except OSError:
                 pass
+        # Zuletzt und ohne Marke: Der Ton ist übergeben oder gespielt, ein Stoppwort braucht
+        # diesen Prozess nicht mehr. Wartet höchstens bis zur Frist der Wahl
+        nachzuegler_einsammeln()
     return 0
 
 

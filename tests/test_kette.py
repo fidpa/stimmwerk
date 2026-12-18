@@ -113,6 +113,13 @@ class Auswertung(unittest.TestCase):
                          (1, 1))
         self.assertEqual(glieder["luecken|je auftrag mit lücke"]["median"], 420)
 
+    def test_geraetewahl_nach_art(self):
+        sofort = {**ABSPIELEN, "kette": "eeee0006", "wahl": "sofort", "geraete_ms": 90}
+        self._schreiben([HOOK, ABSPIELEN, {**HOOK, "kette": "eeee0006"}, sofort], [])
+        glieder = self._auswerten()["glieder"]
+        self.assertEqual(glieder["geraetewahl|wahl sofort"]["median"], 40)
+        self.assertEqual(glieder["geraetewahl|wahl unbekannt"]["median"], 850)
+
     def test_warteschlange_nach_ursache(self):
         self._schreiben([HOOK, ABSPIELEN], [("Eingang", FREMD_EINGANG), ("Eingang", EINGANG),
                                             ("Auftrag", FREMD_ENDE), ("Auftrag", ENDE)])
