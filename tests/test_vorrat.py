@@ -71,6 +71,13 @@ class Schluessel(unittest.TestCase):
             (ordner / "erzaehler.txt").write_text("Ein anderer Referenztext.", encoding="utf-8")
             self.assertNotEqual(self.v.schluessel(**self.grund), vorher)
 
+    def test_nachlauf_aendert_den_schluessel_nicht(self):
+        # Der Sprechdienst rechnet ohne Nachlauf; das Füllwort von qwen.py darf den Vorrat
+        # nicht neu rechnen lassen
+        vorher = self.v.schluessel(**self.grund)
+        with unittest.mock.patch.object(self.v.qwen, "NACHLAUF", "Anders."):
+            self.assertEqual(self.v.schluessel(**self.grund), vorher)
+
     def test_ohne_mlx_audio_bleibt_der_schluessel_rechenbar(self):
         self.v.rechenweg.cache_clear()
         self.addCleanup(self.v.rechenweg.cache_clear)

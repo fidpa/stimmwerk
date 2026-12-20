@@ -834,7 +834,7 @@ def plan_mit_ansage(auftrag: "Auftrag", letzte_quelle: str, festes_stueck=None) 
 
 
 def stimmen() -> list[str]:
-    return sorted(f.stem for f in qwen.VOICES_DIR.glob("*.wav"))
+    return qwen.stimmen()
 
 
 def filterkette(tempo: float) -> str:
@@ -3389,7 +3389,8 @@ def main() -> int:
     parser.add_argument("text", nargs="?", help="zu sprechender Text; fehlt er oder ist er -, "
                                                 "kommt er von stdin")
     parser.add_argument("-v", "--stimme", default=qwen.DEFAULT_VOICE,
-                        help=f"Stimme aus stimmen/ (Standard: {qwen.DEFAULT_VOICE})")
+                        help=f"Stimme aus stimmen/ oder {qwen.EIGENE_STIMMEN} "
+                             f"(Standard: {qwen.DEFAULT_VOICE})")
     parser.add_argument("-t", "--tempo", type=float, default=DEFAULT_TEMPO,
                         help=f"Sprechtempo 0.5 bis 2.0 (Standard: {DEFAULT_TEMPO})")
     # Ohne Kurzform: -l heisst in vorlesen.sh --liste

@@ -6,6 +6,36 @@ dokumentiert.
 Das Format orientiert sich an [Keep a Changelog](https://keepachangelog.com/de/1.1.0/),
 und dieses Projekt folgt [Semantic Versioning](https://semver.org/lang/de/).
 
+## [0.50.0] - 2026-12-20: Private Stimmen und weichere Satzenden
+
+### Hinzugefügt
+
+- **Privater Ordner für Stimmen außerhalb des Repos.** Stimmen, die nicht in ein öffentliches
+  Repo gehören, etwa der Klon einer realen Person mit deren Erlaubnis, liegen in
+  `~/.config/stimmwerk/stimmen/` (unter `$XDG_CONFIG_HOME`, wenn gesetzt) oder in einem Ordner
+  aus `$STIMMWERK_STIMMEN`. `vorlesen.sh`, `qwen.py`, der Vorrat und der Sprechdienst finden sie
+  über `qwen.stimme_pfad` und `qwen.stimmen`. Gibt es einen Namen in beiden Ordnern, gilt
+  `stimmen/`, das Protokoll warnt einmal. Menü der App und Gesprächsmodus lesen weiter nur
+  `stimmen/`. `vorlesen.sh -l` zeigt bei leerem oder fehlendem Ordner kein „*“.
+
+### Geändert
+
+- **Satzende mit Nachlauf beim Vorlesen.** Am Ende eines Stücks brach das Modell den letzten Laut
+  ab: Der Ton fiel in 10 bis 40 ms auf Stille statt in 40 bis 100 ms wie zwischen zwei Sätzen,
+  und das klang abgehackt. Jetzt spricht es hinter jedem Stück das Füllwort „Ja.“, und `qwen.py`
+  schneidet in der Pause davor; die letzten 20 ms jedes Stücks werden ausgeblendet. Passt das
+  Muster nicht, folgen zwei neue Versuche, danach der Weg ohne Füllwort. Die Zusammenfassung
+  nennt diese Stücke. Kostet rund 15 % Rechenzeit (19.12.2026, Mac mini M4 Pro: 177 s statt
+  153 s für 294 s Ton). Ein Ordner `*.stuecke/` von vorher wird nicht übernommen, sondern neu
+  gerechnet. Der Sprechdienst bleibt ohne Nachlauf, dort zählt die Zeit bis zum ersten Ton.
+
+### Gemessen
+
+- **Aufnahmen mit Grundrauschen** (README, „Eigene Stimme“): Die nachgebildete Stimme übernimmt
+  das Rauschen, und der Nachlauf am Satzende findet keine Pause mehr. An einem Ausschnitt aus
+  einem Vortragsvideo griff er in 0 von 12 Stücken, mit entrauschter Aufnahme und Rauschsperre in
+  10 (20.12.2026). Die Regel „Die Aufnahme nicht nachbearbeiten“ hat dafür eine Ausnahme.
+
 ## [0.49.0] - 2026-12-18: Kürzere Rückfragen
 
 ### Geändert
@@ -1688,6 +1718,7 @@ es die Referenz bei jedem Satz neu kodiert.
 - **Test der Hörfassung** mit einem selbst erzeugten Test-PDF und erwarteter Ausgabe von
   `hoerfassung.py` und `pruefen.py`, als eigener Job in der CI
 
+[0.50.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.50.0
 [0.49.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.49.0
 [0.48.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.48.0
 [0.47.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.47.0

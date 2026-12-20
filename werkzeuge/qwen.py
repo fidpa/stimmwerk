@@ -12,7 +12,8 @@ Usage:
 Was passiert:
     - Stimme: Klon einer Referenzaufnahme stimmen/NAME.wav (gesprochener Text in
       NAME.txt), Default "erzaehler"; vorlesen.sh -l zeigt alle. Die Referenzen stammen aus
-      dem VoiceDesign-Modell; Beschreibung und Rezept stehen in der README.
+      dem VoiceDesign-Modell; Beschreibung und Rezept stehen in der README. Stimmen, die nicht
+      ins Repo gehören, liegen in EIGENE_STIMMEN (siehe stimme_pfad).
       Klonen statt Beschreibung, weil VoiceDesign die Stimme je Textstueck neu
       wuerfelt und bei langen Texten Saetze ausliess (Test vom 23.10.2026).
     - Absaetze: Enthaelt der Text Leerzeilen, trennen sie die Absaetze und einfache
@@ -26,6 +27,11 @@ Was passiert:
     - Kontrolle je Stueck: kein Audio oder Abbruch an der Token-Grenze (Modell findet
       kein Ende und erzeugt Rauschen) gilt als Fehlversuch; nach MAX_ATTEMPTS
       Fehlversuchen bricht der Lauf mit Exit 1 ab.
+    - Nachlauf: Am Ende eines Stücks bricht das Modell den letzten Laut ab. Deshalb spricht es
+      hinter jedem Stück das Füllwort NACHLAUF, und nachlauf_schneiden schneidet in der Pause
+      davor. Passt das Muster nicht, ein neuer Versuch, nach NACHLAUF_VERSUCHE der Rückweg
+      ohne Füllwort. Die letzten AUSKLANG Sekunden werden ausgeblendet. Nur hier, nicht im
+      Sprechdienst: Dort zählt die Wartezeit bis zum ersten Ton.
     - Atem: Qwen atmet hoerbar ein, vor allem am Anfang jedes Stuecks. atem.py
       erkennt die Atemzuege (Modell Respiro-en) und senkt sie um 18 dB ab, ohne etwas
       herauszuschneiden. --keep-breath laesst den Atem unveraendert.
@@ -73,6 +79,12 @@ STREAM_INTERVAL = 0.32
 WINDOWS = sys.platform == "win32"
 MODEL = "mlx-community/Qwen3-TTS-12Hz-1.7B-Base-8bit"
 VOICES_DIR = SCRIPT_DIR.parent / "stimmen"
+# Private Stimmen außerhalb des Repos, etwa der Klon einer realen Person mit deren Erlaubnis:
+# Sie gehören nicht in ein öffentliches Repo. $STIMMWERK_STIMMEN, sonst der Ordner unter
+# $XDG_CONFIG_HOME (Vorgabe ~/.config) wie sprechen.conf
+EIGENE_STIMMEN = Path(
+    os.environ.get("STIMMWERK_STIMMEN")
+    or Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "stimmwerk" / "stimmen")
 DEFAULT_VOICE = "erzaehler"
 MAX_CHARS = 450
 PAUSE_CHUNK = 0.35
@@ -83,6 +95,24 @@ SAMPLE_RATE = 24000
 TOKENS_PER_CHAR = 3
 MIN_TOKENS = 240
 MAX_ATTEMPTS = 2
+# Nachlauf: Am Ende eines Stücks bricht das Modell den letzten Laut ab. Von -15 dB auf -45 dB
+# (bezogen auf das ganze Stück) fällt der Ton dort in 10 bis 40 ms, mitten im Text zwischen zwei
+# Sätzen in 40 bis 100 ms (Stimme andacht, 12 und 14 Proben, 19.12.2026); der Betreiber hörte es
+# als abgehackt. Deshalb spricht das Modell hinter jedem Stück ein Füllwort, und geschnitten wird
+# in der Pause davor (160 bis 690 ms gemessen). Whisper fand in den geschnittenen Proben keinen
+# Rest des Füllworts. Neu erzeugen statt nur ausblenden halbierte die harten Enden lediglich.
+NACHLAUF = "Ja."
+NACHLAUF_VERSUCHE = 3
+# Pegel je 10 ms unter dieser Schwelle gilt als Pause.
+NACHLAUF_STILLE_DB = -45.0
+# Das Füllwort dauerte 180 bis 440 ms. Länger heißt: Es hängt an den letzten Wörtern des Satzes,
+# ein Schnitt davor träfe Text.
+NACHLAUF_WORT = (0.10, 0.50)
+NACHLAUF_LUECKE = 0.12
+# Geschnitten wird so weit hinter dem Satzende, höchstens in der Mitte der Pause.
+NACHLAUF_SCHNITT = 0.15
+# Die letzten 20 ms jedes Stücks auf null: kein Knacken, auch wenn der Rückweg ohne Nachlauf greift.
+AUSKLANG = 0.02
 CHUNK_FILE_RE = re.compile(r"^\d{5}_[0-9a-f]{16}\.wav(\.tmp)?$")
 
 log = logging.getLogger("qwen")
@@ -144,12 +174,38 @@ def modell_laden():
     return load_model(MODEL)
 
 
+_DOPPELT_GEMELDET: set[str] = set()
+
+
+def stimme_pfad(stimme: str) -> Path:
+    """WAV der Stimme: zuerst stimmen/ im Repo, dann EIGENE_STIMMEN. Die TXT liegt daneben.
+
+    Gibt es den Namen in beiden Ordnern, gilt stimmen/ und das Log warnt einmal je Name (der
+    Dienst fragt je Satz). Fehlt er in beiden, kommt der Pfad in stimmen/ zurück; der Aufrufer
+    meldet dann die fehlende Datei."""
+    im_repo = VOICES_DIR / f"{stimme}.wav"
+    eigen = EIGENE_STIMMEN / f"{stimme}.wav"
+    if im_repo.is_file():
+        if eigen.is_file() and stimme not in _DOPPELT_GEMELDET:
+            _DOPPELT_GEMELDET.add(stimme)
+            log.warning("Stimme %s liegt in %s und %s; es gilt stimmen/", stimme, VOICES_DIR,
+                        EIGENE_STIMMEN)
+        return im_repo
+    return eigen if eigen.is_file() else im_repo
+
+
+def stimmen() -> list[str]:
+    """Namen aller Stimmen aus stimmen/ und EIGENE_STIMMEN, sortiert und ohne Doppelte.
+    Ein fehlender privater Ordner ist kein Fehler."""
+    return sorted({f.stem for ordner in (VOICES_DIR, EIGENE_STIMMEN) for f in ordner.glob("*.wav")})
+
+
 def referenz_laden(model, stimme: str):
-    """Referenz der Stimme aus stimmen/ für synthesize_chunk: (ref_audio, ref_text).
+    """Referenz der Stimme (stimme_pfad) für synthesize_chunk: (ref_audio, ref_text).
 
     Unter Windows ist ref_audio der Stimmanker von qwen_gguf (Codes und Sprechervektor)."""
-    wav = VOICES_DIR / f"{stimme}.wav"
-    ref_text = (VOICES_DIR / f"{stimme}.txt").read_text(encoding="utf-8").strip()
+    wav = stimme_pfad(stimme)
+    ref_text = wav.with_suffix(".txt").read_text(encoding="utf-8").strip()
     if WINDOWS:
         import qwen_gguf
         return qwen_gguf.referenz_laden(model, wav, ref_text), ref_text
@@ -239,11 +295,86 @@ def synthesize_stream(model, chunk: str, ref_audio, ref_text: str):
                     chunk)
 
 
-def sound_key(ref_audio_path: Path, ref_text: str, keep_breath: bool) -> str:
-    """Pruefsumme ueber alles ausser dem Text, was den Klang eines Stuecks bestimmt."""
+def pegel(audio: np.ndarray) -> np.ndarray:
+    """Pegel je 10 ms in dB, bezogen auf den mittleren Pegel (RMS) des ganzen Stücks."""
+    fenster = SAMPLE_RATE // 100
+    n = len(audio) // fenster
+    if n == 0:
+        return np.zeros(0)
+    teile = audio[:n * fenster].reshape(n, fenster)
+    rms = np.sqrt(np.mean(np.square(teile), axis=1)) + 1e-9
+    gesamt = float(np.sqrt(np.mean(np.square(audio)))) + 1e-9
+    return 20 * np.log10(rms / gesamt)
+
+
+def nachlauf_schneiden(audio: np.ndarray) -> np.ndarray | None:
+    """Das Stück ohne das Füllwort am Ende, geschnitten in der Pause davor; None, wenn das
+    Muster nicht passt (Füllwort zu kurz, zu lang oder ohne Pause davor).
+
+    Von hinten: Stille, Füllwort, Pause, dann das Ende des eigentlichen Textes."""
+    p = pegel(audio)
+    still = p < NACHLAUF_STILLE_DB
+    i = len(p) - 1
+    while i >= 0 and still[i]:
+        i -= 1
+    wort_ende = i
+    while i >= 0 and not still[i]:
+        i -= 1
+    wort_anfang = i + 1
+    while i >= 0 and still[i]:
+        i -= 1
+    luecke_anfang = i + 1
+    wort = (wort_ende - wort_anfang + 1) / 100
+    luecke = (wort_anfang - luecke_anfang) / 100
+    if i < 0 or not NACHLAUF_WORT[0] <= wort <= NACHLAUF_WORT[1] or luecke < NACHLAUF_LUECKE:
+        return None
+    schnitt = luecke_anfang / 100 + min(NACHLAUF_SCHNITT, luecke / 2)
+    return audio[:int(schnitt * SAMPLE_RATE)]
+
+
+def stueck_erzeugen(erzeuge, chunk: str, versuche: int = MAX_ATTEMPTS,
+                    nachlauf_versuche: int = NACHLAUF_VERSUCHE) -> tuple[np.ndarray | None, bool]:
+    """Ein Stück über erzeuge(text) (liefert Audio oder None), dazu ob der Rückweg ohne
+    Nachlauf griff.
+
+    Erst mit Füllwort, bis zu nachlauf_versuche Mal, bis sich das Füllwort sauber abschneiden
+    lässt. Sonst wie früher ohne Füllwort; ein Fehlversuch (None) zählt dort gegen versuche.
+    Liefert None nur, wenn auch das kein Audio brachte."""
+    for _ in range(nachlauf_versuche):
+        audio = erzeuge(f"{chunk} {NACHLAUF}")
+        if audio is not None:
+            geschnitten = nachlauf_schneiden(audio)
+            if geschnitten is not None:
+                return geschnitten, False
+    for _ in range(versuche):
+        audio = erzeuge(chunk)
+        if audio is not None:
+            return audio, True
+    return None, True
+
+
+def ausklingen(audio: np.ndarray) -> np.ndarray:
+    """Die letzten AUSKLANG Sekunden linear auf null; ein schon leises Ende ändert sich kaum."""
+    n = min(len(audio), int(AUSKLANG * SAMPLE_RATE))
+    if n == 0:
+        return audio
+    audio = audio.copy()
+    audio[-n:] *= np.linspace(1.0, 0.0, n, dtype=np.float32)
+    return audio
+
+
+def sound_key(ref_audio_path: Path, ref_text: str, keep_breath: bool,
+              nachlauf: bool = True) -> str:
+    """Pruefsumme ueber alles ausser dem Text, was den Klang eines Stuecks bestimmt.
+
+    Der Nachlauf gehört dazu: Stücke ohne ihn klingen am Ende anders. Der Sprechdienst rechnet
+    ohne Nachlauf und fragt mit nachlauf=False; sein Vorrat behält so die Schlüssel von vorher."""
+    teile = [modell_kennung().encode(), ref_audio_path.read_bytes(), ref_text.encode(),
+             b"keep-breath" if keep_breath else b"breath-attenuated"]
+    if nachlauf:
+        teile.append(f"nachlauf:{NACHLAUF}".encode())
     h = hashlib.sha256()
-    for part in (modell_kennung().encode(), ref_audio_path.read_bytes(), ref_text.encode(),
-                 b"keep-breath" if keep_breath else b"breath-attenuated"):
+    for part in teile:
         h.update(hashlib.sha256(part).digest())
     return h.hexdigest()
 
@@ -264,7 +395,7 @@ def save_chunk(path: Path, audio: np.ndarray) -> None:
 def main() -> int:
     parser = argparse.ArgumentParser(description="Qwen3-TTS: Textdatei -> WAV (Stimmklon)")
     parser.add_argument("--voice", default=DEFAULT_VOICE,
-                        help=f"Stimme aus stimmen/ (Default: {DEFAULT_VOICE})")
+                        help=f"Stimme aus stimmen/ oder {EIGENE_STIMMEN} (Default: {DEFAULT_VOICE})")
     parser.add_argument("--keep-breath", action="store_true",
                         help="Atemgeraeusche nicht absenken")
     parser.add_argument("--stuecke", type=Path, metavar="ORDNER",
@@ -279,11 +410,10 @@ def main() -> int:
     logging.basicConfig(stream=sys.stderr, level=logging.WARNING, format="%(message)s")
     log.setLevel(logging.INFO)
 
-    ref_audio_path = VOICES_DIR / f"{args.voice}.wav"
-    ref_text_path = VOICES_DIR / f"{args.voice}.txt"
+    ref_audio_path = stimme_pfad(args.voice)
+    ref_text_path = ref_audio_path.with_suffix(".txt")
     if not ref_audio_path.is_file():
-        voices = sorted(f.stem for f in VOICES_DIR.glob("*.wav"))
-        log.error("Unbekannte Stimme: %s (vorhanden: %s)", args.voice, ", ".join(voices))
+        log.error("Unbekannte Stimme: %s (vorhanden: %s)", args.voice, ", ".join(stimmen()))
         return 1
     for path in (args.input, ref_text_path):
         if not path.is_file():
@@ -328,6 +458,7 @@ def main() -> int:
                    if args.stuecke else "")
     samples = 0
     breaths = 0
+    ohne_nachlauf = 0
     n = 0
     zeiten: list[dict] = []
     start = time.time()
@@ -338,18 +469,17 @@ def main() -> int:
                 if not todo:
                     audio, _ = sf.read(path, dtype="float32")
                 else:
-                    audio = None
-                    for _ in range(MAX_ATTEMPTS):
-                        audio = synthesize_chunk(model, chunk, ref_audio, ref_text)
-                        if audio is not None:
-                            break
+                    audio, ohne = stueck_erzeugen(
+                        lambda text: synthesize_chunk(model, text, ref_audio, ref_text), chunk)
+                    ohne_nachlauf += ohne
                     if audio is None:
                         log.error("Stück %d/%d nach %d Versuchen fehlgeschlagen, Abbruch. %s",
-                                  n, total, MAX_ATTEMPTS, resume_hint)
+                                  n, total, NACHLAUF_VERSUCHE + MAX_ATTEMPTS, resume_hint)
                         return 1
                     if attenuate is not None:
                         audio, k = attenuate(audio, SAMPLE_RATE)
                         breaths += k
+                    audio = ausklingen(audio)
                     if path:
                         save_chunk(path, audio)
                     log.info("Stück %d/%d (%.0f s)", n, total, time.time() - start)
@@ -379,6 +509,7 @@ def main() -> int:
     summary = [f"Audio {samples / SAMPLE_RATE:.0f} s", f"Rechenzeit {time.time() - start:.0f} s"]
     if reused < total:
         summary.append("Atem unverändert" if args.keep_breath else f"{breaths} Atemzüge abgesenkt")
+        summary.append(f"{ohne_nachlauf} Stücke ohne Nachlauf")
     if reused:
         summary.append(f"{reused} Stücke übernommen")
     log.info(", ".join(summary))

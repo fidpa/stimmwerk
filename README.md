@@ -113,7 +113,7 @@ Der erste Aufruf lädt die Sprachmodelle und braucht deshalb einige Minuten län
 
 Enthält eine Textdatei viele Abkürzungen, sie vorher durch die Hörfassung schicken: `.venv/bin/python werkzeuge/hoerfassung.py text.txt`. Die Hörfassung macht aus jedem nummerierten Kapitel („1 Einleitung“) einen Absatz. Hat der Text keine solchen Überschriften, wird er ein einziger Absatz.
 
-**Dauer:** Auf einem Mac mini M4 Pro entstehen etwa 2,6 Sekunden Audio pro Sekunde Rechenzeit. Faustregel bei Tempo 1,2: Hörbuchminuten sind etwa Wörter durch 150, Rechenminuten etwa Wörter durch 325. Ein Text mit 22 000 Wörtern ergab 2,5 Stunden Hörbuch in gut einer Stunde Rechenzeit.
+**Dauer:** Auf einem Mac mini M4 Pro entstehen etwa 2,6 Sekunden Audio pro Sekunde Rechenzeit. Faustregel bei Tempo 1,2: Hörbuchminuten sind etwa Wörter durch 150, Rechenminuten etwa Wörter durch 325. Ein Text mit 22 000 Wörtern ergab 2,5 Stunden Hörbuch in gut einer Stunde Rechenzeit. Gemessen wurde das vor dem [Nachlauf am Satzende](#was-beim-vorlesen-passiert), der rund 15 % Rechenzeit dazukostet.
 
 Ein MacBook Pro M1 mit 16 GB ist rund dreimal langsamer. Ein Testtext mit 5 100 Wörtern ergab dort 41 Minuten Hörbuch in 56 Minuten Rechenzeit, also 0,9 Sekunden Audio pro Sekunde Rechenzeit. Der M4 Pro brauchte für denselben Text 19 Minuten. Faustregel für den M1: Rechenminuten sind etwa Wörter durch 90.
 
@@ -134,7 +134,8 @@ Verwendung:
   ./vorlesen.sh [-v STIMME] [-t TEMPO] [-o AUSGABE.mp3] [-z ZEITEN.json] [--mit-atem] DATEI [DATEI ...]
 
 Optionen:
-  -v, --stimme NAME   Stimme aus stimmen/ (Standard: erzaehler; -l zeigt alle)
+  -v, --stimme NAME   Stimme aus stimmen/ oder dem privaten Ordner (Standard: erzaehler;
+                      -l zeigt alle)
   -t, --tempo FAKTOR  Sprechtempo, 0.5 bis 2.0 (Standard: 1.20, rund 150 Wörter pro Minute)
   -o, --ausgabe DATEI Ausgabepfad (nur bei genau einer Eingabedatei)
   -z, --zeiten DATEI  Beginn und Ende jedes gesprochenen Stücks als JSON, in Sekunden
@@ -144,6 +145,9 @@ Optionen:
   -h, --hilfe         diese Hilfe
 
 Eingabe: .txt direkt | .md .docx .odt .epub über pandoc | .pdf über werkzeuge/hoerfassung.py
+
+Privater Ordner: $STIMMWERK_STIMMEN, sonst ~/.config/stimmwerk/stimmen (NAME.wav und NAME.txt).
+Bei gleichem Namen gilt stimmen/.
 ```
 
 ### Sofort sprechen statt vorlesen
@@ -187,6 +191,7 @@ Aus einer macOS-Sandbox heraus (etwa aus dem Shell-Werkzeug eines KI-Agenten) l�
 
 1. **Hörfassung (nur PDF):** `werkzeuge/hoerfassung.py` holt den Fließtext aus dem PDF und bereitet ihn auf, wie unter [Funktionen](#funktionen) beschrieben. Die Hörfassung landet als `<name>_hoerfassung.txt` neben dem PDF. **Liegt diese Datei schon dort, nutzt `vorlesen.sh` sie unverändert.** So bleiben Korrekturen von Hand erhalten. Zum Neuerzeugen die Datei löschen.
 2. **Vertonung:** Die Stimme liest den Text in Stücken von bis zu 450 Zeichen, geteilt an Satzenden. Längere Stücke erzeugt das Modell unzuverlässig. Findet das Modell für ein Stück kein Ende oder liefert es kein Audio, versucht `qwen.py` das Stück ein zweites Mal und bricht sonst mit Fehler ab.
+   **Satzende mit Nachlauf:** Am Ende eines Stücks bricht das Modell den letzten Laut ab, der Ton fällt in 10 bis 40 ms auf Stille statt in 40 bis 100 ms wie zwischen zwei Sätzen. Deshalb spricht es hinter jedem Stück das Füllwort „Ja.“, und `qwen.py` schneidet in der Pause davor. Passt das Muster nicht (Füllwort zu kurz, zu lang oder ohne Pause davor), folgen zwei neue Versuche, danach der Weg ohne Füllwort; die Zusammenfassung am Ende nennt diese Stücke. Kostet rund 15 % mehr Rechenzeit (19.12.2026 auf einem Mac mini M4 Pro: 177 s statt 153 s für 294 s Ton).
 3. **Atem absenken:** `werkzeuge/atem.py` erkennt die Atemzüge und macht sie um 18 dB leiser. Die Pausen bleiben gleich lang.
 4. **Tempo und MP3:** Die Stimme spricht von sich aus rund 125 Wörter pro Minute. `vorlesen.sh` beschleunigt beim Umwandeln in MP3 auf das 1,2-Fache, also rund 150 Wörter pro Minute. Das ist ein übliches Hörbuchtempo. Die Tonhöhe bleibt gleich.
 
@@ -222,7 +227,9 @@ Jede Stimme besteht aus zwei Dateien in `stimmen/`: einer Aufnahme `<name>.wav` 
 
 - **Eigene Aufnahme:** ruhiger Raum, gleichmäßig gesprochen, kein Hall, keine Musik, am Ende ein vollständig ausgesprochenes Wort. Mono, 24 kHz, zum Beispiel mit `ffmpeg -i roh.m4a -ac 1 -ar 24000 stimmen/meinestimme.wav`.
 - **Fremde Stimmen nur mit Erlaubnis** der Person.
+- **Privater Ordner für Stimmen, die nicht ins Repo gehören**, etwa der Klon einer realen Person: `~/.config/stimmwerk/stimmen/` (unter `$XDG_CONFIG_HOME`, wenn gesetzt), oder ein Ordner in `$STIMMWERK_STIMMEN`. Darin liegen dieselben zwei Dateien. `vorlesen.sh -v <name>` und `vorlesen.sh -l` finden sie, ebenso der Sprechdienst über `./sprechen.sh -v <name>`. Gibt es einen Namen in beiden Ordnern, gilt `stimmen/`, und das Protokoll warnt. Im Menü der App und im Gesprächsmodus erscheinen private Stimmen nicht, beide lesen nur `stimmen/`.
 - **Die Aufnahme nicht nachbearbeiten.** Wer die Atemzüge in der Aufnahme durch Stille ersetzt, bekommt hörbar schlechtere Satzenden. Die Atemzüge senkt später ohnehin `atem.py` ab.
+- **Ausnahme: Aufnahme mit Grundrauschen**, etwa der Ton eines Videos. Die nachgebildete Stimme übernimmt das Rauschen, und der Nachlauf am Satzende (siehe [Was beim Vorlesen passiert](#was-beim-vorlesen-passiert)) findet dann keine Pause unter −45 dB. Gemessen am 20.12.2026 an einem 17-Sekunden-Ausschnitt aus einem Vortragsvideo mit einem Probetext von 12 Stücken: In der Originalaufnahme griff der Nachlauf in keinem Stück, entrauscht in 6, entrauscht mit Rauschsperre in 10 (`ffmpeg -af "afftdn=nr=24:nf=-50:tn=1,agate=threshold=0.01:ratio=9:attack=5:release=120:range=0.003"`). Die Sperre dämpft auch die Atemzüge der Aufnahme; der Hörer nahm die Stimme trotzdem ab. Die Zusammenfassung von `vorlesen.sh` nennt die Stücke ohne Nachlauf; sind es viele, liegt es meist am Rauschen.
 
 Die sechs mitgelieferten Stimmen entstanden mit dem Modell `mlx-community/Qwen3-TTS-12Hz-1.7B-VoiceDesign-8bit` aus einer Beschreibung; gesprochen wurde der Text in `stimmen/<name>.txt`.
 
@@ -366,6 +373,8 @@ Will der Nutzer Antworten gesprochen hören statt ein Hörbuch zu erzeugen, gilt
 | `ffmpeg fehlt` / `pandoc fehlt` | `brew install ffmpeg` beziehungsweise `pandoc`, unter Linux `sudo apt install` |
 | `cudaMallocAsync … out of memory` (Linux) | Die Grafikkarte ist voll, meist hält der Sprechdienst noch das Modell. `./sprechen.sh --beenden`, dann `vorlesen.sh` erneut |
 | `Stimme '…' fehlt` | Name aus `vorlesen.sh -l` nehmen |
+| `Stimme … liegt in … und …; es gilt stimmen/` | Der Name steht in `stimmen/` und im privaten Ordner. Die private Stimme umbenennen, sonst spricht die aus `stimmen/` |
+| Viele `Stücke ohne Nachlauf` in der Zusammenfassung | Meist rauscht die Aufnahme der Stimme; siehe [Eigene Stimme](#eigene-stimme), „Aufnahme mit Grundrauschen“. Ohne Nachlauf klingen Satzenden härter, und jedes solche Stück kostet bis zu viermal Rechenzeit |
 | `Token-Grenze erreicht …` oder `Kein Audio für Stück …`, danach `Stück … fehlgeschlagen, Abbruch` | Das Modell kam mit einer Stelle nicht zurecht. Die Meldung zeigt den Anfang des Stücks: die Stelle im Text umformulieren (oft Zeichensalat oder eine sehr lange Aufzählung; bei PDFs in `<name>_hoerfassung.txt`), dann denselben Aufruf wiederholen. Er übernimmt die fertigen Stücke davor |
 | `Abgebrochen, … Stücken sind fertig` | Der Lauf wurde unterbrochen. Derselbe Aufruf setzt beim ersten fehlenden Stück fort |
 | Download-Fehler beim ersten Lauf | Internetverbindung prüfen, erneut starten |
@@ -383,7 +392,9 @@ Diese Wege wurden beim Bau getestet und verworfen. Nicht erneut vorschlagen, au�
 - **Stimme je Textstück aus einer Beschreibung erzeugen** (VoiceDesign-Modell direkt): Die Stimme wechselt von Stück zu Stück, und es fielen ganze Sätze weg. Deshalb wird eine feste Aufnahme geklont.
 - **Atem über die Lautstärke herausfiltern** (leise Stellen absenken oder abschneiden): klang abgehackt und beschädigte leise Wortenden. Deshalb das trainierte Erkennungsmodell und nur Absenken.
 - **Atemzüge in der Referenzaufnahme stummschalten:** weniger Atem, aber schlechtere Satzenden.
-- **Satzzeichen wie „…“ am Ende eines Stücks,** damit das letzte Wort sauber ausklingt: machte das Ende eher knapper.
+- **Satzzeichen wie „…“ am Ende eines Stücks,** damit das letzte Wort sauber ausklingt: machte das Ende eher knapper. Ein Punkt statt keinem Satzzeichen ändert am Abbruch ebenfalls nichts (19.12.2026).
+- **Stücke mit hartem Ende neu erzeugen** und das weichste behalten (gemessen an der Lautstärke der letzten 60 ms): halbierte die harten Enden nur, der Hörer fand sie weiter. Der Abbruch ist die Regel, nicht der Ausreißer. Deshalb der Nachlauf mit Füllwort (19.12.2026).
+- **Die Atem-Absenkung als Ursache harter Enden:** roh und abgesenkt enden gleich, `atem.py` fasst das Ende nicht an.
 - **Lebhaftere Stimmbeschreibungen, auch auf Englisch, und eine höhere Temperatur** gegen den gleichförmigen Vortrag: kein messbarer Gewinn.
 - **Die Sprachausgabe Piper:** viel schneller, aber hölzern und nur mit Lautschrift für englische Wörter brauchbar. Daher stammt der Piper-Zweig in `hoerfassung.py` (`--engine piper`), der hier ungenutzt bleibt.
 

@@ -5,7 +5,7 @@
 # Usage:
 #   ./vorlesen.sh text.txt                 # -> text.mp3 daneben
 #   ./vorlesen.sh skript.pdf               # PDF: erst Hörfassung skript_hoerfassung.txt, dann MP3
-#   ./vorlesen.sh -v dozent text.txt       # andere Stimme aus stimmen/
+#   ./vorlesen.sh -v dozent text.txt       # andere Stimme aus stimmen/ oder dem privaten Ordner
 #   ./vorlesen.sh -t 1.0 text.txt          # ohne Beschleunigung
 #   ./vorlesen.sh kapitel*.txt             # mehrere Dateien, je eine MP3
 #   ./vorlesen.sh -z text.json text.txt    # dazu Beginn und Ende jedes Stücks in Sekunden
@@ -26,6 +26,9 @@ fi
 readonly ORDNER
 readonly PY="${ORDNER}/${PY_REL}"
 readonly STANDARD_STIMME="erzaehler"
+# Private Stimmen außerhalb des Repos, wie EIGENE_STIMMEN in werkzeuge/qwen.py
+EIGENE_STIMMEN="${STIMMWERK_STIMMEN:-${XDG_CONFIG_HOME:-${HOME}/.config}/stimmwerk/stimmen}"
+readonly EIGENE_STIMMEN
 # Qwen spricht rund 125 Wörter pro Minute; 1.20 ergibt rund 150 (Tonhöhe bleibt gleich)
 readonly STANDARD_TEMPO="1.20"
 
@@ -50,7 +53,8 @@ Verwendung:
   ./vorlesen.sh [-v STIMME] [-t TEMPO] [-o AUSGABE.mp3] [-z ZEITEN.json] [--mit-atem] DATEI [DATEI ...]
 
 Optionen:
-  -v, --stimme NAME   Stimme aus stimmen/ (Standard: erzaehler; -l zeigt alle)
+  -v, --stimme NAME   Stimme aus stimmen/ oder dem privaten Ordner (Standard: erzaehler;
+                      -l zeigt alle)
   -t, --tempo FAKTOR  Sprechtempo, 0.5 bis 2.0 (Standard: 1.20, rund 150 Wörter pro Minute)
   -o, --ausgabe DATEI Ausgabepfad (nur bei genau einer Eingabedatei)
   -z, --zeiten DATEI  Beginn und Ende jedes gesprochenen Stücks als JSON, in Sekunden
@@ -60,14 +64,19 @@ Optionen:
   -h, --hilfe         diese Hilfe
 
 Eingabe: .txt direkt | .md .docx .odt .epub über pandoc | .pdf über werkzeuge/hoerfassung.py
+
+Privater Ordner: $STIMMWERK_STIMMEN, sonst ~/.config/stimmwerk/stimmen (NAME.wav und NAME.txt).
+Bei gleichem Namen gilt stimmen/.
 EOF
 }
 
 stimmen_liste() {
     local f
-    for f in "${ORDNER}"/stimmen/*.wav; do
+    # Ohne Treffer bliebe das Muster stehen und ergäbe den Namen „*“
+    for f in "${ORDNER}"/stimmen/*.wav "${EIGENE_STIMMEN}"/*.wav; do
+        [ -e "${f}" ] || continue
         basename "${f}" .wav
-    done
+    done | sort -u
 }
 
 # Eingabe -> Textdatei für qwen.py; Pfad auf stdout
@@ -148,7 +157,7 @@ main() {
     [[ -z "${zeiten}" || ${#eingaben[@]} -eq 1 ]] || { fehler "-z geht nur bei genau einer Eingabedatei"; exit 1; }
     [[ -x "${PY}" ]] || { fehler "Umgebung fehlt, zuerst ./einrichten.sh ausführen"; exit 1; }
     command -v ffmpeg >/dev/null 2>&1 || { fehler "ffmpeg fehlt (brew install ffmpeg, unter Linux apt install ffmpeg)"; exit 1; }
-    [[ -f "${ORDNER}/stimmen/${stimme}.wav" ]] || { fehler "Stimme '${stimme}' fehlt; vorhanden: $(stimmen_liste | tr '\n' ' ')"; exit 1; }
+    [[ -f "${ORDNER}/stimmen/${stimme}.wav" || -f "${EIGENE_STIMMEN}/${stimme}.wav" ]] || { fehler "Stimme '${stimme}' fehlt; vorhanden: $(stimmen_liste | tr '\n' ' ')"; exit 1; }
     awk -v t="${tempo}" 'BEGIN { exit !(t+0 >= 0.5 && t+0 <= 2.0) }' || { fehler "Tempo ${tempo} liegt nicht zwischen 0.5 und 2.0"; exit 1; }
 
     # Ausdrücklich unter TMPDIR: macOS-mktemp legt -t unter /var/folders an und übergeht

@@ -71,9 +71,9 @@ def schluessel(text: str, stimme: str, tempo: float, lauter: float, mit_atem: bo
     """Prüfsumme über alles, was den Klang einer Aufnahme bestimmt. qwen.sound_key hasht Modell,
     WAV und Text der Stimme bei jedem Aufruf; eine ersetzte Stimme gibt so neue Aufnahmen.
     tempo_weg: ffmpeg, wsola oder ohne; atem_kennung: Stand der Atemerkennung, wenn abgesenkt."""
-    wav = qwen.VOICES_DIR / f"{stimme}.wav"
-    ref_text = (qwen.VOICES_DIR / f"{stimme}.txt").read_text(encoding="utf-8").strip()
-    teile = (FORMAT, qwen.sound_key(wav, ref_text, mit_atem), rechenweg(),
+    wav = qwen.stimme_pfad(stimme)
+    ref_text = wav.with_suffix(".txt").read_text(encoding="utf-8").strip()
+    teile = (FORMAT, qwen.sound_key(wav, ref_text, mit_atem, nachlauf=False), rechenweg(),
              "" if mit_atem else atem_kennung, f"{tempo:.2f}", f"{lauter:.1f}", tempo_weg, text)
     return hashlib.sha256("\n".join(teile).encode("utf-8")).hexdigest()
 

@@ -515,7 +515,8 @@ Player in `SPRECHEN_PLAYER` mit vollem Pfad angeben, `~/bin/player` fände der H
 jedes genannte Projekt mit seiner Stimme sprechen, alle anderen mit `SPRECHEN_STIMME`. Projekt ist
 der Ordnername, den auch die Ansage nennt (letzter Teil von `CLAUDE_PROJECT_DIR`), groß oder klein
 geschrieben. Mitgeliefert sind sechs Stimmen, `andacht`, `dozent`, `erzaehler`, `kollege`, `kollegin` und `marketing`;
-eigene kommen nach `stimmen/` dazu. Die Ansage „Aus <Projekt>.“ bleibt, solange
+eigene kommen nach `stimmen/` dazu. Stimmen aus dem privaten Ordner (`~/.config/stimmwerk/stimmen/`,
+README, „Eigene Stimme“) kennt der Gesprächsmodus nicht. Die Ansage „Aus <Projekt>.“ bleibt, solange
 `SPRECHEN_ANSAGE=0` sie nicht abschaltet. Ein Teil ohne `=` oder eine Stimme, die es in `stimmen/`
 nicht gibt, meldet `pruefen` als Fehler; der Hook spricht dann mit `SPRECHEN_STIMME`, statt zu
 schweigen. Im Fernbetrieb prüft keiner der beiden die Stimme, denn sie liegt in `stimmen/` auf dem
