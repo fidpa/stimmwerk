@@ -43,6 +43,10 @@ Usage (als Hook, Eingabe ist das Hook-JSON auf stdin; Einrichtung: README.md dan
     python3 integrationen/claude-code/claude_sprechen.py projekt-stumm NAME DAUER   Projekt mit
         Frist stumm (30m, 2h, bis 17:30); Exit 2, wenn DAUER keine Dauer ist
     python3 integrationen/claude-code/claude_sprechen.py projekt-laut NAME | --alle
+    python3 integrationen/claude-code/claude_sprechen.py projekt-solo NAME [DAUER]   Projekt in
+        die Solo-Liste; ohne DAUER gilt die laufende Frist, ist Solo aus, die Standardfrist;
+        Exit 2, wenn DAUER keine Dauer ist
+    python3 integrationen/claude-code/claude_sprechen.py projekt-solo-aus NAME | --alle
     python3 integrationen/claude-code/claude_sprechen.py lautstaerke [PROZENT] [--json]
         Lautstärke dieses Geräts lesen oder setzen, 0 bis 100
     python3 integrationen/claude-code/claude_sprechen.py mikrofon [an|aus] [--json]
@@ -115,10 +119,11 @@ steht in README.md daneben; hier nur das Nötigste zum Lesen des Codes:
   player.lock und LETZTE_PCM daneben, wo der Dienst läuft auch auf dessen eigene Wiedergabe.
 - Stop- und Notification-Hook schreiben den Text jeder Sprechmarke in den Verlauf
   (VERLAUF_ORDNER), bevor ein Gerät gewählt wird; feste Sätze nicht, außer dem Ersatzsatz des
-  Stop-Hooks. Der Stop-Hook legt die ganze Antwort dazu (Feld antwort), außer im Zug von
-  /sprechen ganz. Bleibt die Antwort still, vermerkt das der Eintrag. nochmal N und nochmal
-  --kennung vertonen einen Eintrag neu, über die Gerätewahl wie eine Antwort, mit --ganz die
-  ganze Antwort (hoerbar); verlauf listet und löscht. Die Mac-App zeigt ihn im Menü.
+  Stop-Hooks und einem Satz, der wegen Solo still bleibt. Der Stop-Hook legt die ganze Antwort
+  dazu (Feld antwort), außer im Zug von /sprechen ganz. Bleibt die Antwort still, vermerkt das
+  der Eintrag. nochmal N und nochmal --kennung vertonen einen Eintrag neu, über die Gerätewahl
+  wie eine Antwort, mit --ganz die ganze Antwort (hoerbar); verlauf listet und löscht. Die
+  Mac-App zeigt ihn im Menü.
 - /sprechen ganz geht an Claude (sprechen.md, „Bei ganz“) und ändert den Modus nicht; der
   Prompt-Hook fängt es ab, wo niemand die Antwort hörte (ganz_sperre).
 - /sprechen stumm und /sprechen laut (oder taste-stumm) legen die Datei STUMM neben player.lock
@@ -137,6 +142,13 @@ steht in README.md daneben; hier nur das Nötigste zum Lesen des Codes:
   vor sprechen.sh. Geprüft wird im Stop-Zweig (ohne SPRECHEN_ENTFERNT), in sprechdienst.py vor
   dem Start des Dienstes (STUMM_PROJEKT_RC, abspielen vermerkt es im Verlauf) und im Dienst bei
   der Übernahme eines wartenden Auftrags. Was beim Schalten schon klingt, spielt zu Ende.
+- Solo (/sprechen solo [DAUER], projekt-solo, Menü „Projekte“ der App) ist die Datei
+  SOLO_PROJEKTE auf dem Gerät, das rechnet: Bis zur Frist sprechen nur die Projekte darin. Aus
+  jedem anderen Projekt schweigt alles, auch Rückfragen, Freigaben und Abbrüche. Dafür gibt
+  sprechen_lassen jeder Ansage das Merkmal HERKUNFT_VARIABLE mit, über ssh als env davor.
+  Geprüft wird an denselben drei Stellen wie beim stummen Projekt, nach ihm (stumm gewinnt);
+  sprechdienst.py endet dann mit SOLO_RC. Eine still gebliebene Ansage kommt mit ihrem ganzen
+  Text in den Verlauf, auch ein fester Satz (STILL_SOLO). Ohne Projekt klingt ein Auftrag immer.
 - lautstaerke (Regler der Mac-App) legt die Datei LAUTSTAERKE neben player.lock nur auf diesem
   Gerät an. Leiser machen sie der Dienst, der selbst spielt (sprechdienst.py), und der Halter
   der Sperre (SPERRE_PY), beide beim Abspielen; was mitgeschrieben oder geliefert wird, bleibt
@@ -159,6 +171,12 @@ steht in README.md daneben; hier nur das Nötigste zum Lesen des Codes:
   letzte Marke zur Zeile „> 🔊 …“, aber nur, wenn eine Nachricht auf einmal kommt (index 0 und
   final). So liefert Claude Code sie über das Agent SDK an Apps wie T3 Code, die HTML-Kommentare
   sonst unsichtbar machen. Im Terminal kommt jede Zeile einzeln, dort bleibt die Marke roh.
+- Ein Zwischensatz vor längerer Arbeit steht in einer eigenen Marke, „<!-- zwischendurch: … -->“
+  (ZWISCHENMARKE). Der Hook anzeige sieht sie, bevor das erste Werkzeug läuft, und startet dafür
+  einen eigenen Prozess (Unterbefehl zwischendurch, intern); marke an und aus ändern daran
+  nichts. Für den Stop-Hook ist sie keine Sprechmarke. Der Satz entfällt, solange er nicht klingt,
+  sobald die Sitzung weiter ist oder er älter als ZWISCHEN_HOECHSTENS ist: im Dienst über
+  --zwischen, auf dem Weg zu anderen Geräten in abspielen (zwischensatz_veraltet).
 - Unter Windows (WINDOWS) ohne SPERRE_PY: Gespielt wird immer im Hintergrundprozess mit ffplay,
   ob der Ton aus dem Fernbetrieb kommt oder vom Dienst hier (nach einrichten.sh, Vulkan-Karte;
   er liefert nur, kern_befehl). Der Hintergrundprozess sperrt mit msvcrt, nennt sich in
@@ -169,10 +187,13 @@ steht in README.md daneben; hier nur das Nötigste zum Lesen des Codes:
 Einstellungen über Umgebungsvariablen oder je Gerät in ~/.config/stimmwerk/sprechen.conf
 (XDG_CONFIG_HOME, eine Zeile NAME=WERT je Variable, außer SPRECHEN_AUS); die Umgebung gilt vor
 der Datei (konfig_anwenden):
-    SPRECHEN_STIMME  Stimme aus stimmen/ (Standard: kollege, ein sachlicher Gesprächston)
+    SPRECHEN_STIMME  Stimme aus stimmen/ oder dem privaten Ordner (eigene_stimmen_ordner;
+                     Standard: kollege, ein sachlicher Gesprächston)
     SPRECHEN_STIMMEN  eigene Stimme je Projekt, Paare Projekt=Stimme durch Leerzeichen getrennt
                      ("stimmwerk=dozent notizen=erzaehler"); Projekt ist der Ordnername wie bei
-                     der Ansage, ohne Paar gilt SPRECHEN_STIMME (projekt_stimme)
+                     der Ansage, ohne Paar gilt SPRECHEN_STIMME (projekt_stimme); mehrere
+                     Stimmen durch Komma ("notizen=erzaehler,dozent"): die erste spricht, eine
+                     Marke wie <!-- sprechen dozent: … --> wählt eine der übrigen
     SPRECHEN_ANSAGE  0: kein „Aus <Projekt>.“ beim Wechsel der Sitzung (Standard: Ansage an)
     SPRECHEN_TEMPO   Sprechtempo 0.5 bis 2.0 (Standard: 1.0, nur damit streamt der Dienst);
                      das Menü der App bietet eine Auswahl daraus an (Kennung.tempoWerte)
@@ -181,6 +202,7 @@ der Datei (konfig_anwenden):
                      Musik bei Streamingdiensten, damit sie daneben hörbar bleiben.
     SPRECHEN_UNTERBRECHEN  1: jede neue Eingabe bricht die laufende Ausgabe ab (bis v0.6.1
                      das Verhalten ohne Einstellung)
+    SPRECHEN_ZWISCHENDURCH  0: keine Zwischensätze vor längerer Arbeit (zwischendurch)
     SPRECHEN_AUS     1: alle Hooks tun nichts, für Dienste, die Claude ohne Nutzer starten
                      (Bots, zeitgesteuerte Läufe) und dabei die Einstellungen des Nutzers laden.
                      Kein Modus von Anfang an, kein Ton, kein Stoppwort; die Eingabe geht
@@ -429,9 +451,21 @@ PROTOKOLL_ALTE = 3
 # "speak" ist die Marke von voicemill, dem englischen Port. Wer mit diesen Hooks an dessen Code
 # arbeitet, liest sie dort ueberall, und Claude uebernimmt sie dann oft (29.11.2026: 20 von 52).
 # Kein "<!--" im Inhalt: Eine erwähnte Marke ohne Schluss verschluckte sonst den Text bis zum
-# Schluss der echten. Welche Marke zählt, entscheidet marke_finden
-MARKE = re.compile(r"<!--\s*(?:sprechen|speak)\s*:((?:(?!<!--).)*?)-->",
-                   re.DOTALL | re.IGNORECASE)
+# Schluss der echten. Welche Marke zählt, entscheidet marke_finden. Vor dem Doppelpunkt darf
+# eine Stimme stehen („<!-- sprechen dozent: … -->“), sie gilt nur, wenn SPRECHEN_STIMMEN sie
+# dem Projekt erlaubt (projekt_stimme)
+MARKE = re.compile(r"<!--\s*(?:sprechen|speak)(?:[ \t]+(?P<stimme>[\w.-]+))?\s*:"
+                   r"(?P<inhalt>(?:(?!<!--).)*?)-->", re.DOTALL | re.IGNORECASE)
+# Zwischensatz vor längerer Arbeit, „<!-- zwischendurch: … -->“, gebaut wie MARKE. Ein eigenes Wort:
+# So hält ihn kein Hook für die Marke am Ende der Antwort, und MARKE trifft ihn nie. Gesprochen
+# wird er vom Hook anzeige aus (zwischensatz_anstossen), nicht vom Stop-Hook
+ZWISCHENMARKE = re.compile(MARKE.pattern.replace("sprechen|speak", "zwischendurch"), MARKE.flags)
+# Älter als das klingt ein Zwischensatz nicht mehr an, etwa hinter der langen Antwort einer
+# anderen Sitzung: Er sagt, was Claude gleich tut. Gesetzt, nicht gemessen; wie im Dienst
+# (sprechdienst.py), ein Test hält beide gleich
+ZWISCHEN_HOECHSTENS = 20  # Sekunden ab dem Start des Hooks
+ZWISCHEN_AUS = "SPRECHEN_ZWISCHENDURCH"  # 0: keine Zwischensätze
+ZWISCHEN_ABSCHNITT = "### Zwischendurch"  # Überschrift in sprechen.md, letzter Teil der Regeln
 # Zaun eines Codeblocks wie in CommonMark (``` oder ~~~), nur beliebig eingerückt, damit auch
 # ein Block in einer Liste zählt; bei Backticks ohne Backtick in der Info-Zeile
 ZAUN = re.compile(r"[ \t]*(`{3,}|~{3,})(.*)", re.DOTALL)
@@ -584,11 +618,28 @@ STUMM_PROJEKTE_SPERRE = "stumm-projekte.lock"
 # Freigaben und Abbrüche tragen es nie, ältere Hooks auch nicht: Dann klingt es. Über ssh kommt
 # es als env vor dem Befehl mit (entfernter_befehl), ältere Stände dort übergehen es
 PROJEKT_VARIABLE = "SPRECHEN_PROJEKT"
+# Merkmal eines Zwischensatzes, dessen Ton über --liefern kommt, mit seinem Zeitpunkt: Der Dienst
+# bringt ihn dann auf den Pegel der Antworten. Nur abspielen setzt es; als Umgebung statt als
+# Option, weil ein älteres sprechen.sh auf einem anderen Gerät an --zwischen abbräche
+ZWISCHEN_VARIABLE = "SPRECHEN_ZWISCHENSATZ"
 STUMM_PROJEKT_RC = 76  # sprechen.sh hat den Auftrag nicht angenommen, das Projekt ist stumm
 PROJEKT_STUMM_STANDARD = 3600  # Sekunden, ohne Dauer und ohne SPRECHEN_STUMM_DAUER
 PROJEKTE_ZEITRAUM = 24 * 3600  # Sekunden des Verlaufs, aus denen projekte die Liste bildet
 PROJEKTE_MAX = 20  # Projekte in der Liste; gemessen am 04.12.2026 bis 17 am Tag
 PROJEKT_WORT = "projekt"  # /sprechen stumm projekt [DAUER], /sprechen laut projekt
+# Solo (solo_dazu): eine Zeile FRIST<TAB>NAME je Projekt in SOLO_PROJEKTE neben STUMM_PROJEKTE,
+# alle mit derselben Frist; der Leser nimmt die späteste. Ohne Datei, unlesbar oder abgelaufen
+# ist Solo aus. Eine eigene Datei, weil ein älterer Kern (etwa im Bundle der App) beim Umschreiben
+# von STUMM_PROJEKTE jede Zeile verwirft, die er nicht versteht
+SOLO_PROJEKTE = "solo-projekte"
+SOLO_SPERRE = "solo-projekte.lock"
+# Merkmal jeder Ansage aus einer Sitzung mit ihrem Projekt, auch Rückfrage, Freigabe und Abbruch
+# (sprechen_lassen). Nur Solo prüft es; über ssh als env davor wie PROJEKT_VARIABLE
+HERKUNFT_VARIABLE = "SPRECHEN_HERKUNFT"
+SOLO_RC = 77  # sprechen.sh hat den Auftrag nicht angenommen, sein Projekt ist nicht im Solo
+STILL_SOLO = "solo"
+SOLO_WORT = "solo"  # /sprechen solo [DAUER], /sprechen solo aus
+SOLO_AUS = "aus"
 SPIELER_WAHL = (
     "if command -v paplay >/dev/null 2>&1; then "
     "exec paplay --raw --rate=24000 --channels=1 --format=s16le; "
@@ -835,13 +886,14 @@ HOOKS_NOETIG = ("Stop", "UserPromptSubmit")
 HOOKS_GRUND = (*HOOKS_NOETIG, "StopFailure")
 # Die Ansage beim Warten (eintragen --ansage-warten): drei Hooks, die sich gegenseitig entdoppeln
 HOOKS_WARTEN = ("Notification", "PreToolUse", "PermissionRequest")
-# Die Sprechmarke in Apps zeigen (eintragen --anzeige, Schalter marke). Nicht im Grundbestand:
+# Zwischensätze sprechen und die Sprechmarke in Apps zeigen (eintragen --anzeige, Schalter
+# SPRECHEN_ZWISCHENDURCH und marke). Nicht im Grundbestand:
 # Claude Code wartet bei jedem Zeilenstapel im Terminal auf den Hook, rund 0,06 s je Zeile
 HOOKS_ANZEIGE = ("MessageDisplay",)
 # Was in der Einstellungsdatei je Gerät stehen darf (konfig_pfad); SPRECHEN_AUS nicht, es gilt
 # für einen Dienst, nicht für das Gerät
 KONFIG_NAMEN = ("SPRECHEN_STIMME", "SPRECHEN_STIMMEN", "SPRECHEN_ANSAGE", "SPRECHEN_TEMPO",
-                "SPRECHEN_LAUTER", "SPRECHEN_UNTERBRECHEN",
+                "SPRECHEN_LAUTER", "SPRECHEN_UNTERBRECHEN", ZWISCHEN_AUS,
                 "SPRECHEN_ENTFERNT", "SPRECHEN_ENTFERNT_REPO", "SPRECHEN_PLAYER",
                 "SPRECHEN_GERAETE", "SPRECHEN_LEERLAUF", "SPRECHDIENST_LEERLAUF",
                 "SPRECHEN_AUSGABE", STUMM_DAUER, MIKROFON_IGNORIEREN)
@@ -893,39 +945,52 @@ def _ohne_codebloecke(text: str) -> str:
     return "".join(teile)
 
 
-def marke_stelle(antwort: str) -> tuple[int, int, str] | None:
-    """Anfang, Ende und Inhalt der letzten Sprechmarke, die zählt, im Text der Antwort; Inhalt
-    mit zusammengezogenem Leerraum, None ohne Marke. Es zählt eine Marke außerhalb eines
-    Codeblocks, die eine Zeile beginnt oder nach der nur Leerraum folgt. Eine Marke in Backticks,
-    in einem Zitat oder mitten im Text ist ein Beispiel, etwa wenn Claude an diesem Skript
-    arbeitet. Gemessen am 02.12.2026 an rund 1 000 Antworten mit Marke: Keine echte stand
-    anders."""
+def _marke_treffer(antwort: str, muster: re.Pattern = MARKE) -> re.Match | None:
+    """Die letzte Sprechmarke, die zählt, im Text der Antwort; None ohne Marke. Es zählt eine
+    Marke außerhalb eines Codeblocks, die eine Zeile beginnt oder nach der nur Leerraum folgt.
+    Eine Marke in Backticks, in einem Zitat oder mitten im Text ist ein Beispiel, etwa wenn
+    Claude an diesem Skript arbeitet. Gemessen am 02.12.2026 an rund 1 000 Antworten mit Marke:
+    Keine echte stand anders. Mit muster ZWISCHENMARKE gilt dasselbe für den Zwischensatz."""
     text = _ohne_codebloecke(antwort or "")
     letzte = None
-    for treffer in MARKE.finditer(text):
+    for treffer in muster.finditer(text):
         davor = text[text.rfind("\n", 0, treffer.start()) + 1:treffer.start()]
         zeilenanfang = not davor.strip() and len(davor.expandtabs(4)) <= MARKE_EINZUG
         if zeilenanfang or not text[treffer.end():].strip():
             letzte = treffer
+    return letzte
+
+
+def marke_stelle(antwort: str, muster: re.Pattern = MARKE) -> tuple[int, int, str] | None:
+    """Anfang, Ende und Inhalt der letzten Sprechmarke, die zählt (_marke_treffer); Inhalt mit
+    zusammengezogenem Leerraum, None ohne Marke."""
+    letzte = _marke_treffer(antwort, muster)
     if not letzte:
         return None
-    return letzte.start(), letzte.end(), " ".join(letzte.group(1).split())
+    return letzte.start(), letzte.end(), " ".join(letzte.group("inhalt").split())
 
 
-def marke_finden(antwort: str) -> str | None:
+def marke_stimme(antwort: str, muster: re.Pattern = MARKE) -> str:
+    """Die Stimme, die die letzte Sprechmarke, die zählt, vor dem Doppelpunkt nennt; leer ohne.
+    Ob sie gilt, entscheidet projekt_stimme."""
+    letzte = _marke_treffer(antwort, muster)
+    return (letzte.group("stimme") or "") if letzte else ""
+
+
+def marke_finden(antwort: str, muster: re.Pattern = MARKE) -> str | None:
     """Inhalt der letzten Sprechmarke, die zählt (marke_stelle); None ohne Marke, leer bei einer
     leeren."""
-    stelle = marke_stelle(antwort)
+    stelle = marke_stelle(antwort, muster)
     return stelle[2] if stelle else None
 
 
-def marke_als_zitat(antwort: str) -> str | None:
+def marke_als_zitat(antwort: str, muster: re.Pattern = MARKE) -> str | None:
     """Die Antwort mit der letzten Sprechmarke als sichtbarer Zitatzeile („> 🔊 Inhalt“), für
     den MessageDisplay-Hook (anzeige); None, wenn nichts umzuformen ist. Unverändert bleiben eine
     leere Marke, eine in einem Zitat und eine nach einem offenen Kommentar am Zeilenanfang: Der
     HTML-Block, der am Schluss der Marke endete, verschluckte sonst die Zitatzeile. Steht Text
     davor oder danach, trennt ihn eine Leerzeile, damit er nicht ins Zitat rutscht."""
-    stelle = marke_stelle(antwort)
+    stelle = marke_stelle(antwort, muster)
     if not stelle or not stelle[2]:
         return None
     anfang, ende, inhalt = stelle
@@ -1300,40 +1365,63 @@ def ansage(eingabe: dict) -> str:
     return f"Aus {name}." if name else ""
 
 
-def stimmen_paare(wert: str) -> tuple[dict[str, str], list[str]]:
-    """SPRECHEN_STIMMEN als Projekt (klein geschrieben) zu Stimme, dazu die Teile, die kein
-    Paar Projekt=Stimme sind."""
-    paare: dict[str, str] = {}
+def stimmen_paare(wert: str) -> tuple[dict[str, tuple[str, ...]], list[str]]:
+    """SPRECHEN_STIMMEN als Projekt (klein geschrieben) zu seinen Stimmen, dazu die Teile, die
+    kein Paar Projekt=Stimme sind. Mehrere Stimmen stehen durch Komma getrennt
+    (Projekt=Stimme,Stimme); die erste spricht, die übrigen darf eine Sprechmarke wählen."""
+    paare: dict[str, tuple[str, ...]] = {}
     falsch = []
     for teil in wert.split():
-        name, gleich, stimme = teil.partition("=")
-        if name and gleich and stimme:
-            paare[name.casefold()] = stimme
+        name, gleich, rest = teil.partition("=")
+        stimmen = tuple(s for s in rest.split(",") if s)
+        if name and gleich and stimmen:
+            paare[name.casefold()] = stimmen
         else:
             falsch.append(teil)
     return paare, falsch
 
 
+def eigene_stimmen_ordner() -> Path:
+    """Ordner der privaten Stimmen wie EIGENE_STIMMEN in werkzeuge/qwen.py: $STIMMWERK_STIMMEN,
+    sonst stimmwerk/stimmen unter $XDG_CONFIG_HOME (Vorgabe ~/.config). Das Hook-Skript
+    importiert qwen.py nicht und liest die Umgebung erst beim Aufruf."""
+    return Path(os.environ.get("STIMMWERK_STIMMEN")
+                or Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
+                / "stimmwerk" / "stimmen")
+
+
 def vorhandene_stimmen() -> set[str]:
-    """Namen der Stimmen in stimmen/ dieses Klons; leer, wenn der Ordner fehlt. Im Fernbetrieb
-    ebenso leer: Dann rechnet der Mac aus SPRECHEN_ENTFERNT mit seinem eigenen stimmen/, und
-    eine Stimme, die nur dort liegt, fiele hier sonst auf SPRECHEN_STIMME zurück."""
+    """Namen der Stimmen in stimmen/ dieses Klons und im privaten Ordner (eigene_stimmen_ordner),
+    die der Sprechdienst ebenso kennt (qwen.stimmen). Leer, wenn stimmen/ fehlt oder leer ist:
+    Dann prüft niemand die Stimme. Im Fernbetrieb ebenso leer: Dann rechnet der Mac aus
+    SPRECHEN_ENTFERNT mit seinen eigenen Ordnern, und eine Stimme, die nur dort liegt, fiele hier
+    sonst auf SPRECHEN_STIMME zurück."""
     if os.environ.get("SPRECHEN_ENTFERNT"):
         return set()
-    ordner = sprechen_sh().parent / "stimmen"
-    try:
-        return {p.stem for p in ordner.glob("*.wav")}
-    except OSError:
-        return set()
+    namen: list[set[str]] = []
+    for ordner in (sprechen_sh().parent / "stimmen", eigene_stimmen_ordner()):
+        try:
+            namen.append({p.stem for p in ordner.glob("*.wav")})
+        except OSError:
+            namen.append(set())
+    return namen[0] | namen[1] if namen[0] else set()
 
 
-def projekt_stimme(eingabe: dict) -> str:
-    """Stimme für das Projekt der Sitzung aus SPRECHEN_STIMMEN, sonst SPRECHEN_STIMME. Eine
-    Stimme, die es in stimmen/ nicht gibt, wiese der Dienst ab, und die Antwort bliebe stumm;
-    dann gilt auch SPRECHEN_STIMME."""
+def projekt_stimme(eingabe: dict, wunsch: str = "") -> str:
+    """Stimme für das Projekt der Sitzung aus SPRECHEN_STIMMEN, sonst SPRECHEN_STIMME. wunsch
+    ist die Stimme aus der Sprechmarke (marke_stimme); sie gilt nur, wenn SPRECHEN_STIMMEN sie
+    dem Projekt zuordnet, sonst spricht dessen erste. So zieht keine Marke in einem anderen
+    Projekt eine private Stimme. Eine Stimme, die es weder in stimmen/ noch im privaten Ordner
+    gibt, wiese der Dienst ab, und die Antwort bliebe stumm; dann gilt auch SPRECHEN_STIMME."""
     standard = os.environ.get("SPRECHEN_STIMME", STIMME)
     paare, _ = stimmen_paare(os.environ.get("SPRECHEN_STIMMEN", ""))
-    stimme = paare.get(projekt(eingabe).casefold(), standard)
+    erlaubt = paare.get(projekt(eingabe).casefold(), ())
+    if wunsch and wunsch in erlaubt:
+        stimme = wunsch
+    else:
+        if wunsch:
+            log.info("Stimme %s aus der Marke gehört nicht zum Projekt", wunsch)
+        stimme = erlaubt[0] if erlaubt else standard
     vorhanden = vorhandene_stimmen()
     if stimme != standard and vorhanden and stimme not in vorhanden:
         log.error("SPRECHEN_STIMMEN: Stimme %s gibt es nicht, es spricht %s", stimme, standard)
@@ -1410,7 +1498,7 @@ def aufrufen(args: list[str], text: str | None = None) -> int:
     except (OSError, subprocess.TimeoutExpired) as e:
         log.error("sprechen.sh scheiterte: %s", e)
         return 1
-    if lauf.returncode not in (0, STUMM_PROJEKT_RC):
+    if lauf.returncode not in (0, STUMM_PROJEKT_RC, SOLO_RC):
         log.error("sprechen.sh: %s", lauf.stderr.strip())
     return lauf.returncode
 
@@ -1421,10 +1509,13 @@ def entfernter_befehl(ziel: str, args: list[str]) -> list[str]:
     """ssh-Aufruf von sprechen.sh auf dem Mac. ssh fügt die Argumente zu einer Zeile für die
     Shell dort zusammen, deshalb ist jedes einzeln gequotet; ~ wird zu "$HOME", damit es
     dort aufgelöst wird und nicht hier. Trägt dieser Prozess das Merkmal PROJEKT_VARIABLE
-    (Stop-Zweig), steht es als env davor: ssh reicht keine Umgebung weiter."""
-    projekt_name = os.environ.get(PROJEKT_VARIABLE)
-    vorn = (["env", shlex.quote(f"{PROJEKT_VARIABLE}={projekt_name}")]
-            if projekt_name else [])
+    (Stop-Zweig), HERKUNFT_VARIABLE (sprechen_lassen) oder ZWISCHEN_VARIABLE (abspielen), steht
+    es als env davor: ssh reicht keine Umgebung weiter."""
+    vorn = [shlex.quote(f"{name}={os.environ[name]}")
+            for name in (PROJEKT_VARIABLE, HERKUNFT_VARIABLE, ZWISCHEN_VARIABLE)
+            if os.environ.get(name)]
+    if vorn:
+        vorn.insert(0, "env")
     return ["ssh", *SSH_OPTIONEN, ziel,
             " ".join([*vorn, _fern_pfad("sprechen.sh"), *map(shlex.quote, args)])]
 
@@ -1749,12 +1840,13 @@ def _kennung(quelle: str) -> str:
 
 
 def wiedergabe_starten(args: list[str], text: str, quelle: str, kennung: str = "",
-                       vorrang: bool = False, fest: str = "", abloesen: int = 0) -> None:
+                       vorrang: bool = False, fest: str = "", abloesen: int = 0,
+                       zwischen: int = 0) -> None:
     """Wiedergabe an einen eigenen Prozess in eigener Sitzung übergeben und zurückkehren:
     Ein Hook, der bis zum Ende der Ausgabe liefe, stieße an das Zeitlimit von Claude Code.
     kennung nennt den Eintrag im Verlauf, in dem der Prozess eine stille Antwort vermerkt.
-    vorrang, fest und abloesen hängt abspielen nur an, wo es das sprechen.sh dieses Geräts
-    aufruft."""
+    vorrang, fest, abloesen und zwischen hängt abspielen nur an, wo es das sprechen.sh dieses
+    Geräts aufruft."""
     log_pfad = wiedergabe_log()
     if _UHR is not None:
         _UHR.marke("vor_popen")
@@ -1764,11 +1856,28 @@ def wiedergabe_starten(args: list[str], text: str, quelle: str, kennung: str = "
                                 stderr=protokoll, **_hintergrund())
     kind.stdin.write(json.dumps({"args": args, "text": text, "quelle": quelle,
                                  "kennung": kennung, "vorrang": vorrang, "fest": fest,
-                                 "abloesen": abloesen,
+                                 "abloesen": abloesen, "zwischen": zwischen,
                                  "kette": _UHR.kette if _UHR is not None else ""}).encode())
     kind.stdin.close()
     if _UHR is not None:
         _UHR.marke("uebergabe")
+
+
+def zwischensatz_veraltet(auftrag: dict) -> bool:
+    """Ob auftrag ein Zwischensatz ist, der nicht mehr klingen soll: älter als
+    ZWISCHEN_HOECHSTENS, oder ein anderer Hook hat seither eine Marke dieser Sitzung gesprochen
+    (gesprochen_merken), Claude ist also weiter. Wo der Dienst hier spielt, prüft er es in seiner
+    Warteschlange selbst (--zwischen); das hier gilt für den Weg dorthin und für andere
+    Geräte."""
+    ms = auftrag.get("zwischen")
+    if not isinstance(ms, int) or isinstance(ms, bool) or ms <= 0:
+        return False
+    if time.time() * 1000 - ms > ZWISCHEN_HOECHSTENS * 1000:
+        return True
+    try:
+        return _gesprochen_pfad(str(auftrag.get("quelle") or "")).stat().st_mtime * 1000 > ms
+    except OSError:
+        return False
 
 
 def abspielen(auftrag: dict) -> int:
@@ -1830,6 +1939,10 @@ def abspielen(auftrag: dict) -> int:
             verlauf_still(str(auftrag.get("kennung") or ""), STILL_STUMM)
             melden("still")
             return 0
+        if zwischensatz_veraltet(auftrag):
+            log.info("Zwischensatz veraltet, er entfällt")
+            melden("veraltet")
+            return 0
         if geraet == HIER and not ziel and not WINDOWS:
             # Rechnet und spielt dieses Gerät, spielt der Dienst selbst wie ohne Gerätewahl.
             # Unter Windows spielt der Dienst nie selbst; dort liefert er an den Player unten
@@ -1839,17 +1952,20 @@ def abspielen(auftrag: dict) -> int:
             ms = auftrag.get("abloesen")
             abloesen = (["--abloesen", str(ms)] if isinstance(ms, int)
                         and not isinstance(ms, bool) and ms > 0 else [])
+            zwischen = (["--zwischen", str(auftrag["zwischen"])] if auftrag.get("zwischen")
+                        else [])
             if uhr is not None:
                 uhr.marke("aufruf")
-            rc = aufrufen([*auftrag["args"], *vorrang, *abloesen, *fest, "-"], auftrag["text"])
+            rc = aufrufen([*auftrag["args"], *vorrang, *abloesen, *zwischen, *fest, "-"],
+                          auftrag["text"])
             if uhr is not None:
                 uhr.marke("angenommen")
             if rc == 0:
                 log.info("an den Dienst hier übergeben")
                 melden("hier")
-            elif rc == STUMM_PROJEKT_RC:
+            elif rc in (STUMM_PROJEKT_RC, SOLO_RC):
                 melden("still")
-                _projekt_still_vermerken(str(auftrag.get("kennung") or ""))
+                _projekt_still_vermerken(str(auftrag.get("kennung") or ""), rc)
                 return 0
             else:
                 melden("fehler")
@@ -1873,11 +1989,18 @@ def abspielen(auftrag: dict) -> int:
             _sperren(sperre)
             if uhr is not None:
                 uhr.marke("sperre")
+            if zwischensatz_veraltet(auftrag):  # das Warten auf die Sperre dauert oft am längsten
+                log.info("Zwischensatz veraltet, er entfällt")
+                melden("veraltet")
+                return 0
             if WINDOWS:
                 _spielt_pfad().write_text(_ich(), encoding="utf-8")
             log.info("Wiedergabe auf %s, gerechnet auf %s", geraet or HIER, ziel or HIER)
             # Ohne SPRECHEN_ENTFERNT ruft rechen_befehl das sprechen.sh dieses Geräts auf; nur
             # dorthin die Kennung der Kette, ein Dienst auf einem anderen Gerät protokolliert dort
+            os.environ.pop(ZWISCHEN_VARIABLE, None)
+            if auftrag.get("zwischen"):
+                os.environ[ZWISCHEN_VARIABLE] = str(auftrag["zwischen"])
             if uhr is not None:
                 uhr.marke("aufruf")
             ssh = _popen(rechen_befehl([*auftrag["args"], *([] if ziel else fest),
@@ -1919,11 +2042,11 @@ def abspielen(auftrag: dict) -> int:
                               ziel or HIER, NACHLAUF)
                     return 0
                 # Endet der Player vorzeitig, stirbt ssh an SIGPIPE; kein Fehler des Macs. Ein
-                # stummes Projekt zuerst: Dann kam kein Ton, und ein Player, der an leerer Eingabe
-                # scheitert, ist kein Fehler
-                if ssh.returncode == STUMM_PROJEKT_RC:
+                # stummes Projekt und Solo zuerst: Dann kam kein Ton, und ein Player, der an
+                # leerer Eingabe scheitert, ist kein Fehler
+                if ssh.returncode in (STUMM_PROJEKT_RC, SOLO_RC):
                     ausgang = "still"
-                    _projekt_still_vermerken(str(auftrag.get("kennung") or ""))
+                    _projekt_still_vermerken(str(auftrag.get("kennung") or ""), ssh.returncode)
                 elif spieler.returncode == STUMM_RC:
                     ausgang = "stumm"
                     log.info("%s ist stumm geschaltet, die Antwort bleibt still", geraet or HIER)
@@ -2666,9 +2789,13 @@ def projekte_liste(jetzt: float | None = None) -> dict:
     dazu jedes stumme Projekt, auch wenn es dort fehlt. Der Name ist der aus der Ansage
     (projekt_anzeige), so sehen Ordnernamen und Aufträge anderer Geräte gleich aus; zuletzt ist
     die Zeit seiner jüngsten Antwort im Verlauf (null ohne). weitere zählt, was über
-    PROJEKTE_MAX hinaus wegfiel. Ein nicht lesbarer Verlauf ist OSError."""
+    PROJEKTE_MAX hinaus wegfiel. Mit Solo: solo_bis ist dessen Frist (null ohne), jedes Projekt
+    der Solo-Liste steht in der Liste, solo sagt, ob es dazugehört, und still, warum fertige
+    Antworten schweigen ("stumm" vor "solo", null wenn sie klingen); so muss die App nichts
+    selbst ableiten. Ein nicht lesbarer Verlauf ist OSError."""
     jetzt = time.time() if jetzt is None else jetzt
     stumm = projekte_stumm_lesen(jetzt)
+    solo_bis, solo = solo_lesen(jetzt)
     gesehen: dict[str, tuple[str, float]] = {}
     for eintrag in verlauf_lesen():
         if eintrag["zeit"] < jetzt - PROJEKTE_ZEITRAUM:
@@ -2678,20 +2805,33 @@ def projekte_liste(jetzt: float | None = None) -> dict:
         if schluessel and schluessel not in gesehen:
             gesehen[schluessel] = (name, eintrag["zeit"])
     gezeigt = list(gesehen)[:PROJEKTE_MAX]
-    gezeigt += [k for k in stumm if k not in gezeigt]
+    gezeigt += [k for k in [*solo, *stumm] if k not in gezeigt]
+
+    def name_von(k: str) -> str:
+        if k in gesehen:
+            return gesehen[k][0]
+        return projekt_anzeige(stumm[k][1] if k in stumm else solo[k])
+
+    def still_von(k: str) -> str | None:
+        if k in stumm:
+            return STILL_STUMM
+        return STILL_SOLO if solo_bis is not None and k not in solo else None
+
     return {"ok": True,
-            "projekte": [{"name": gesehen[k][0] if k in gesehen
-                          else projekt_anzeige(stumm[k][1]),
+            "projekte": [{"name": name_von(k),
                           "stumm_bis": stumm[k][0] if k in stumm else None,
-                          "zuletzt": int(gesehen[k][1]) if k in gesehen else None}
+                          "zuletzt": int(gesehen[k][1]) if k in gesehen else None,
+                          "solo": k in solo,
+                          "still": still_von(k)}
                          for k in gezeigt],
-            "weitere": sum(1 for k in gesehen if k not in gezeigt)}
+            "weitere": sum(1 for k in gesehen if k not in gezeigt),
+            "solo_bis": solo_bis}
 
 
-def _projekte_entfernt(args: list[str]) -> tuple[int, str, str]:
+def _projekte_entfernt(args: list[str], was: str = "stumme Projekte") -> tuple[int, str, str]:
     """sprechen.sh mit args auf dem Rechner aus SPRECHEN_ENTFERNT, wo die Datei liegt: Exit-Code,
-    stdout, Meldung. Ein Stand dort, der die Optionen nicht kennt, endet mit 2; leere Ausgabe und
-    ein nicht erreichter Rechner sind ebenso Fehler, nie Erfolg."""
+    stdout, Meldung. Ein Stand dort, der die Optionen nicht kennt, endet mit 2 (die Meldung nennt
+    was); leere Ausgabe und ein nicht erreichter Rechner sind ebenso Fehler, nie Erfolg."""
     ziel = os.environ.get("SPRECHEN_ENTFERNT", "")
     rc, aus, fehler = _lauf(entfernter_befehl(ziel, args), STOPP_TIMEOUT)
     if rc == 0 and aus.strip():
@@ -2699,7 +2839,7 @@ def _projekte_entfernt(args: list[str]) -> tuple[int, str, str]:
     if rc == 255 or rc == 124:
         return 1, "", f"{ziel} nicht erreicht: {fehler or 'keine Antwort'}"
     if rc == 2 and "unrecognized arguments" in fehler:
-        return 1, "", f"Der Stand auf {ziel} kennt stumme Projekte noch nicht; dort aktualisieren"
+        return 1, "", f"Der Stand auf {ziel} kennt {was} noch nicht; dort aktualisieren"
     # --projekte meldet seinen Fehler als JSON auf stdout; sonst die letzte Zeile von stderr,
     # ohne die Uhrzeit, mit der sprechdienst.py seine Meldungen beginnt
     try:
@@ -2747,11 +2887,182 @@ def projekt_schalter_aus_eingabe(prompt: str, jetzt: float | None = None,
     return schalter, frist, unverstanden
 
 
-def _projekt_still_vermerken(kennung: str) -> None:
-    """sprechen.sh nahm die Antwort nicht an, weil ihr Projekt stumm ist (STUMM_PROJEKT_RC)."""
+def _projekt_still_vermerken(kennung: str, rc: int = STUMM_PROJEKT_RC) -> None:
+    """sprechen.sh nahm die Antwort nicht an, weil ihr Projekt stumm ist (STUMM_PROJEKT_RC) oder
+    nicht im Solo (SOLO_RC)."""
+    if rc == SOLO_RC:
+        log.info("Projekt %s ist nicht im Solo, die Ansage bleibt still",
+                 os.environ.get(HERKUNFT_VARIABLE, ""))
+        verlauf_still(kennung, STILL_SOLO)
+        return
     log.info("Projekt %s ist stumm, die Antwort bleibt still",
              os.environ.get(PROJEKT_VARIABLE, ""))
     verlauf_still(kennung, STILL_PROJEKT)
+
+
+# --- Solo ------------------------------------------------------------------------------------
+# Bis zur Frist sprechen nur die Projekte in SOLO_PROJEKTE; aus jedem anderen schweigt jede
+# Ansage mit Projekt (HERKUNFT_VARIABLE, bei Hooks ohne Solo PROJEKT_VARIABLE). Die Datei liegt
+# wie STUMM_PROJEKTE auf dem Gerät, das rechnet; geprüft wird an denselben Stellen, nach der
+# Stummliste. sprechdienst.py liest die Datei nach denselben Regeln (_solo_schweigt)
+
+def _solo_pfad() -> Path:
+    return player_sperre().with_name(SOLO_PROJEKTE)
+
+
+def solo_lesen(jetzt: float | None = None,
+               streng: bool = False) -> tuple[int | None, dict[str, str]]:
+    """(Frist, Schlüssel zu Name) der Solo-Liste. Die Frist ist die späteste der Zeilen und gilt
+    für alle; ist sie vorbei, fehlt die Datei oder ist sie nicht lesbar, ist Solo aus: (None,
+    {}). Ein kaputter Zusatzschalter soll nicht alles still machen. Mit streng geht ein
+    Lesefehler als OSError an den Aufrufer (pruefen, Schreiben)."""
+    try:
+        inhalt = _solo_pfad().read_text(encoding="utf-8", errors="replace")
+    except (FileNotFoundError, NotADirectoryError):
+        return None, {}
+    except OSError:
+        if streng:
+            raise
+        return None, {}
+    zeilen = _projekte_zeilen(inhalt)
+    frist = max((f for f, _ in zeilen.values()), default=0)
+    if frist <= (time.time() if jetzt is None else jetzt):
+        return None, {}
+    return frist, {k: n for k, (_, n) in zeilen.items()}
+
+
+def solo_schweigt(name: str, jetzt: float | None = None) -> bool:
+    """Ob eine Ansage aus diesem Projekt wegen Solo still bleibt; ohne Projekt nie."""
+    if not name.strip():
+        return False
+    frist, projekte = solo_lesen(jetzt)
+    return frist is not None and projekt_schluessel(name) not in projekte
+
+
+def _solo_schreiben(name: str | None, dazu: bool, frist: int | None,
+                    jetzt: float) -> tuple[int | None, list[str]]:
+    """Die Solo-Liste unter SOLO_SPERRE ändern: name dazu (mit frist für alle, ohne mit der
+    laufenden, ist Solo aus, mit der Standardfrist) oder heraus; name None beendet Solo. Gibt
+    Frist und Namen danach zurück, (None, []) wenn Solo aus ist. OSError geht an den Aufrufer."""
+    pfad = _solo_pfad()
+    pfad.parent.mkdir(parents=True, exist_ok=True)
+    with open(pfad.with_name(SOLO_SPERRE), "w") as sperre:
+        _sperren(sperre)
+        # Beenden braucht den Inhalt nicht: So räumt es auch eine Datei weg, die nicht lesbar ist
+        bis, projekte = (None, {}) if name is None else solo_lesen(jetzt, streng=True)
+        if name is not None and dazu:
+            projekte[projekt_schluessel(name)] = " ".join(name.split())
+            if frist is not None:
+                bis = frist
+            elif bis is None:
+                bis = stumm_standard(jetzt) or int(jetzt) + PROJEKT_STUMM_STANDARD
+        elif name is not None:
+            projekte.pop(projekt_schluessel(name), None)
+        if not projekte or bis is None:
+            pfad.unlink(missing_ok=True)
+            return None, []
+        namen = sorted(projekte.values(), key=str.casefold)
+        inhalt = "".join(f"{bis}\t{n}\n" for n in namen)
+        try:
+            _ersetzen(pfad, inhalt.encode("utf-8"))
+        except PermissionError:
+            if not WINDOWS:
+                raise
+            # Unter Windows scheitert das Ersetzen, solange ein Leser die Datei offen hat
+            pfad.write_text(inhalt, encoding="utf-8")
+        return bis, namen
+
+
+def solo_dazu(name: str, frist: int | None = None,
+              jetzt: float | None = None) -> tuple[int | None, list[str]]:
+    """Projekt in die Solo-Liste und aus der Stummliste (beides schaltet man nicht zugleich).
+    frist gilt dann für alle; ohne gilt die laufende, ist Solo aus, SPRECHEN_STUMM_DAUER oder
+    PROJEKT_STUMM_STANDARD. Solo ist nie ohne Frist."""
+    ergebnis = _solo_schreiben(name, True, frist, time.time() if jetzt is None else jetzt)
+    projekt_stumm_schalten(name, None)
+    return ergebnis
+
+
+def solo_heraus(name: str, jetzt: float | None = None) -> tuple[int | None, list[str]]:
+    """Projekt aus der Solo-Liste; mit dem letzten endet Solo."""
+    return _solo_schreiben(name, False, None, time.time() if jetzt is None else jetzt)
+
+
+def solo_beenden() -> None:
+    _solo_schreiben(None, False, None, time.time())
+
+
+def _namen_text(namen: list[str]) -> str:
+    """„A“, „A und B“, „A, B und C“, Namen wie in der Ansage."""
+    namen = [projekt_anzeige(n) for n in namen]
+    return namen[0] if len(namen) == 1 else f"{', '.join(namen[:-1])} und {namen[-1]}"
+
+
+def solo_satz(frist: int | None, namen: list[str]) -> str:
+    """Satz für den Nutzer nach dem Schalten von Solo."""
+    if frist is None or not namen:
+        return "Gesprächsmodus: Solo beendet, alle Projekte sprechen wieder."
+    return (f"Gesprächsmodus: Solo für {_namen_text(namen)} {_bis_text(frist)}. Andere "
+            "Projekte schweigen ganz, auch Rückfragen. /sprechen solo aus beendet es.")
+
+
+def solo_hinweis(name: str) -> str:
+    """Zusatz für Sätze in einer Sitzung, deren Projekt wegen Solo still bleibt; sonst leer. Im
+    Fernbetrieb leer, die Datei liegt auf dem Rechner dort."""
+    if os.environ.get("SPRECHEN_ENTFERNT") or not solo_schweigt(name):
+        return ""
+    frist, projekte = solo_lesen()
+    if frist is None:
+        return ""
+    return (f" Solo gilt {_bis_text(frist)} für {_namen_text(list(projekte.values()))}, dieses "
+            "Projekt bleibt still; /sprechen solo nimmt es dazu.")
+
+
+def solo_schalten(name: str | None, dazu: bool, frist: int | None = None) -> tuple[int, str]:
+    """Solo dort schalten, wo die Datei liegt: hier oder auf dem Rechner aus SPRECHEN_ENTFERNT.
+    name dazu (frist wie bei solo_dazu) oder heraus; name None beendet Solo. Rückgabe Exit-Code
+    und Satz für den Nutzer."""
+    if os.environ.get("SPRECHEN_ENTFERNT"):
+        if name is None:
+            args = ["--solo-aus"]
+        elif dazu:
+            args = ["--projekt-solo", name, *([str(int(frist))] if frist is not None else [])]
+        else:
+            args = ["--projekt-solo-aus", name]
+        rc, aus, fehler = _projekte_entfernt(args, "Solo")
+        return (0, aus.strip()) if rc == 0 else (rc, f"Gesprächsmodus: {fehler}.")
+    try:
+        if name is None:
+            solo_beenden()
+            bis, namen = None, []
+        elif dazu:
+            bis, namen = solo_dazu(name, frist)
+        else:
+            bis, namen = solo_heraus(name)
+    except OSError as e:
+        return 1, f"Gesprächsmodus: Solo nicht schreibbar ({e})."
+    satz = solo_satz(bis, namen)
+    protokollieren(satz)
+    return 0, satz
+
+
+def solo_aus_eingabe(prompt: str, jetzt: float | None = None,
+                     ) -> tuple[str | None, int | None, str]:
+    """Für /sprechen solo [DAUER] und /sprechen solo aus: ("dazu", Frist oder None, Hinweis)
+    oder ("aus", None, ""), sonst (None, None, ""). Ohne Dauer None: Dann gilt die laufende
+    Frist (solo_dazu). Eine Dauer, die der Hook nicht versteht, gilt als keine; der Hinweis nennt
+    sie."""
+    treffer = SPRECHEN_EINGABE.match(prompt or "")
+    teile = (treffer.group(1) or "").split(None, 1) if treffer else []
+    if not teile or _erstes_wort(teile[0]) != SOLO_WORT:
+        return None, None, ""
+    rest = teile[1].strip() if len(teile) > 1 else ""
+    if rest and _erstes_wort(rest) == SOLO_AUS and len(rest.split()) == 1:
+        return "aus", None, ""
+    if not rest:
+        return "dazu", None, ""
+    frist, unverstanden = stumm_dauer(rest, time.time() if jetzt is None else jetzt)
+    return "dazu", frist, unverstanden
 
 
 def projekte_befehl(argumente: list[str]) -> int:
@@ -2779,12 +3090,46 @@ def projekte_befehl(argumente: list[str]) -> int:
     elif not liste.get("ok"):
         log.error("%s", liste.get("fehler"))
     else:
+        solo_bis = liste.get("solo_bis")
+        if solo_bis:
+            print(f"Solo {_bis_text(int(solo_bis))}")
         for eintrag in liste.get("projekte") or []:
             bis = eintrag.get("stumm_bis")
-            print(f"{eintrag.get('name')}" + (f"  stumm {_bis_text(int(bis))}" if bis else ""))
+            zusatz = (f"  stumm {_bis_text(int(bis))}" if bis
+                      else "  solo" if eintrag.get("solo")
+                      else "  still" if eintrag.get("still") else "")
+            print(f"{eintrag.get('name')}{zusatz}")
         if liste.get("weitere"):
             print(f"und {liste['weitere']} weitere")
     return 0 if liste.get("ok") else 1
+
+
+def solo_befehl(argumente: list[str], dazu: bool) -> int:
+    """projekt-solo NAME [DAUER] und projekt-solo-aus NAME | --alle für Menü und Terminal. Ohne
+    DAUER gilt die laufende Frist (solo_dazu). Der Satz geht nach stdout; Exit 0, 1 wenn nicht
+    geschaltet, 2 bei falschem Aufruf oder einer DAUER, die keine Dauer ist."""
+    if not argumente or not argumente[0].strip():
+        print("Aufruf: projekt-solo NAME [DAUER] (30m, 2h, bis 17:30) | "
+              "projekt-solo-aus NAME | --alle", file=sys.stderr)
+        return 2
+    if dazu:
+        frist = None
+        if len(argumente) > 1:
+            frist, unverstanden = stumm_dauer(" ".join(argumente[1:]), time.time())
+            if frist is None:
+                print(f"projekt-solo: „{unverstanden}“ ist keine Dauer (30m, 2h, bis 17:30)",
+                      file=sys.stderr)
+                return 2
+        rc, satz = solo_schalten(argumente[0], True, frist)
+    elif argumente == ["--alle"]:
+        rc, satz = solo_schalten(None, False)
+    elif len(argumente) == 1:
+        rc, satz = solo_schalten(argumente[0], False)
+    else:
+        print("Aufruf: projekt-solo-aus NAME | --alle", file=sys.stderr)
+        return 2
+    print(satz, file=sys.stdout if rc == 0 else sys.stderr)
+    return rc
 
 
 def projekt_schalten_befehl(argumente: list[str], stumm: bool) -> int:
@@ -2890,12 +3235,13 @@ def anzeige(eingabe: dict) -> str | None:
     delta = eingabe.get("delta")
     if not isinstance(delta, str) or not marke_zeigen_an():
         return None
-    return marke_als_zitat(delta)
+    return marke_als_zitat(delta) or marke_als_zitat(delta, ZWISCHENMARKE)
 
 
 def anzeige_befehl() -> int:
     """Hook MessageDisplay (eintragen --anzeige). Gibt nichts aus, wenn nichts umzuformen ist;
-    endet immer mit 0, damit Claude Code bei jedem Fehler das Original zeigt."""
+    endet immer mit 0, damit Claude Code bei jedem Fehler das Original zeigt. Einen Zwischensatz
+    gibt er danach an einen eigenen Prozess (zwischensatz_anstossen)."""
     try:
         eingabe = json.load(sys.stdin)
     except ValueError:
@@ -2910,7 +3256,12 @@ def anzeige_befehl() -> int:
         return 0
     if text is not None:
         print(json.dumps({"hookSpecificOutput": {"hookEventName": "MessageDisplay",
-                                                 "displayContent": text}}))
+                                                 "displayContent": text}}), flush=True)
+    try:
+        zwischensatz_anstossen(eingabe)
+    # Breit wie oben: Die Anzeige geht vor, ein Zwischensatz darf fehlen
+    except Exception as e:
+        log.error("Zwischensatz nicht angestoßen: %s", e)
     return 0
 
 
@@ -3252,20 +3603,36 @@ def fester_teil(text: str) -> str:
 
 
 def sprechen_lassen(eingabe: dict, text: str, marke: str = "", vorrang: bool = False,
-                    antwort: str = "", abloesen: int = 0) -> None:
+                    antwort: str = "", abloesen: int = 0, wunsch: str = "",
+                    zwischen: int = 0) -> None:
     """Text mit Stimme, Sitzung und Ansage an den Dienst. marke ist der Teil des Textes, der aus
     einer Sprechmarke stammt; nur er kommt in den Verlauf, feste Sätze nicht, außer dem
     Ersatzsatz des Stop-Zweigs. antwort ist dort die ganze Antwort für nochmal --ganz.
-    abloesen (Start des Hooks in Epoch-ms) siehe vertonen."""
+    abloesen und zwischen (Start des Hooks in Epoch-ms) siehe vertonen. wunsch ist die Stimme aus
+    der Marke (projekt_stimme).
+    Jede Ansage trägt ihr Projekt als HERKUNFT_VARIABLE. Bleibt sie wegen Solo still und rechnet
+    dieses Gerät selbst, kommt sie gar nicht zum Dienst; im Verlauf steht dann die Marke oder,
+    ohne Marke, der feste Satz, mit STILL_SOLO: Er ist der einzige Hinweis, dass ein stilles
+    Projekt wartet. Die Marke zuerst, damit verlauf_ergaenzen sie dort findet."""
     sitzung = str(eingabe.get("session_id") or "")
     name = ansage(eingabe) if sitzung and os.environ.get("SPRECHEN_ANSAGE") != "0" else ""
-    stimme = projekt_stimme(eingabe)
-    kennung = verlauf_merken(eingabe, marke, stimme, antwort=antwort) if marke else ""
-    vertonen(text, stimme, sitzung, name, kennung, vorrang, fester_teil(text), abloesen)
+    stimme = projekt_stimme(eingabe, wunsch)
+    herkunft = projekt(eingabe)
+    if herkunft:
+        os.environ[HERKUNFT_VARIABLE] = herkunft
+    if herkunft and not os.environ.get("SPRECHEN_ENTFERNT") and solo_schweigt(herkunft):
+        verlauf_merken(eingabe, marke or text, stimme, still=STILL_SOLO, antwort=antwort,
+                       zwischen=zwischen > 0)
+        log.info("Projekt %s ist nicht im Solo, die Ansage bleibt still", herkunft)
+        return
+    kennung = (verlauf_merken(eingabe, marke, stimme, antwort=antwort, zwischen=zwischen > 0)
+               if marke else "")
+    vertonen(text, stimme, sitzung, name, kennung, vorrang, fester_teil(text), abloesen, zwischen)
 
 
 def vertonen(text: str, stimme: str, quelle: str, name: str = "", kennung: str = "",
-             vorrang: bool = False, fest: str = "", abloesen: int = 0) -> int:
+             vorrang: bool = False, fest: str = "", abloesen: int = 0,
+             zwischen: int = 0) -> int:
     """Text an den Dienst, über Gerätewahl oder Fernbetrieb in einem Hintergrundprozess, sonst
     direkt. kennung nennt den Eintrag im Verlauf, den eine stille Antwort vermerkt. vorrang gilt
     nur, wo dieses Gerät seinen eigenen Dienst spielen lässt: Im Weg über --liefern ordnen die
@@ -3273,7 +3640,8 @@ def vertonen(text: str, stimme: str, quelle: str, name: str = "", kennung: str =
     bräche an der Option ab. fest (der feste Teil für den Vorrat) geht nur an das sprechen.sh
     dieses Geräts, aus demselben Grund nie über ssh. abloesen (Start des Hooks in Epoch-ms, 0
     ohne) lässt den Dienst ältere Rückfragen und Freigaben derselben Sitzung beenden
-    (sprechdienst.py --abloesen); ebenfalls nur an das sprechen.sh dieses Geräts. Exit-Code: 0
+    (sprechdienst.py --abloesen); ebenfalls nur an das sprechen.sh dieses Geräts, ebenso zwischen
+    (Start des Hooks in Epoch-ms, 0 ohne), das den Auftrag als Zwischensatz ausweist. Exit-Code: 0
     übergeben oder still, sonst 1."""
     if WINDOWS:
         fest = ""  # Der Dienst dort liefert nur, einen Vorrat hat er nicht
@@ -3289,7 +3657,7 @@ def vertonen(text: str, stimme: str, quelle: str, name: str = "", kennung: str =
         # Unter Windows auch ohne Fernbetrieb: Der Dienst dort liefert nur, gespielt wird im
         # Hintergrundprozess mit ffplay wie im Fernbetrieb
         try:
-            wiedergabe_starten(sprechen, text, quelle, kennung, vorrang, fest, abloesen)
+            wiedergabe_starten(sprechen, text, quelle, kennung, vorrang, fest, abloesen, zwischen)
         except OSError as e:
             log.error("Wiedergabe nicht startbar: %s", e)
             return 1
@@ -3302,11 +3670,12 @@ def vertonen(text: str, stimme: str, quelle: str, name: str = "", kennung: str =
         _UHR.marke("vor_popen")
     rc = aufrufen([*sprechen, *(["--vorrang"] if vorrang else []),
                    *(["--abloesen", str(abloesen)] if abloesen > 0 and quelle else []),
+                   *(["--zwischen", str(zwischen)] if zwischen > 0 and quelle else []),
                    *(["--fest", fest] if fest else []), "-"], text)
     if _UHR is not None:
         _UHR.marke("uebergabe")
-    if rc == STUMM_PROJEKT_RC:
-        _projekt_still_vermerken(kennung)
+    if rc in (STUMM_PROJEKT_RC, SOLO_RC):
+        _projekt_still_vermerken(kennung, rc)
         return 0
     return 0 if rc == 0 else 1
 
@@ -3347,20 +3716,23 @@ def _verlauf_aufraeumen(ordner: Path) -> None:
 
 
 def verlauf_merken(eingabe: dict, text: str, stimme: str, projekt_name: str | None = None,
-                   still: str = "", *, antwort: str = "") -> str:
+                   still: str = "", *, antwort: str = "", zwischen: bool = False) -> str:
     """Text einer Sprechmarke in den Verlauf, bevor ein Gerät gewählt wird: So steht dort auch,
     was still blieb. Gibt die Kennung zurück, leer, wenn nichts geschrieben wurde. Ein Fehler
     hält die Antwort nicht auf. projekt_name ersetzt das Projekt aus der Eingabe; so ruft es
     sprechdienst.py für Aufträge anderer Geräte auf (fremden_auftrag_merken), mit Positionen,
     deshalb steht antwort nur als Schlüsselwort dahinter. still vermerkt gleich, dass die
     Antwort still bleibt (STILL_PROJEKT). antwort ist die ganze Antwort (nur aus dem
-    Stop-Zweig), ungefiltert wie im Transkript; hoerbar filtert beim Vorlesen je Absatz."""
+    Stop-Zweig), ungefiltert wie im Transkript; hoerbar filtert beim Vorlesen je Absatz. zwischen
+    kennzeichnet einen Zwischensatz, damit nochmal --ganz ohne N ihn übergeht."""
     kennung = f"{time.time_ns()}-{os.getpid()}"
     name = projekt(eingabe) if projekt_name is None else projekt_name
     eintrag = {"zeit": time.time(), "projekt": name, "stimme": stimme,
                "quelle": str(eingabe.get("session_id") or ""), "text": text, "still": still}
     if antwort:
         eintrag["antwort"] = antwort[:ANTWORT_MAX]
+    if zwischen:
+        eintrag["zwischen"] = True
     ordner = verlauf_ordner()
     try:
         ordner.mkdir(parents=True, exist_ok=True)
@@ -3465,6 +3837,9 @@ def ganz_sperre(prompt: str, sitzung: str, eingabe: dict) -> str:
             return (f"Gesprächsmodus: Dieses Projekt ist stumm bis "
                     f"{time.strftime('%H:%M', time.localtime(bis))}, /sprechen laut projekt hebt "
                     "es auf.")
+    hinweis_solo = solo_hinweis(name) if name else ""
+    if hinweis_solo:
+        return "Gesprächsmodus: Die Antwort bleibt still." + hinweis_solo
     return ""
 
 
@@ -3862,7 +4237,8 @@ def verlauf_spielen(eintrag: dict, text: str | None = None) -> int:
 def nochmal_befehl(argumente: list[str]) -> int:
     """nochmal: ohne Argument die letzte Ausgabe dieses Geräts (letzte.pcm), mit N oder
     --kennung einen Eintrag des Verlaufs, neu vertont; mit --ganz die ganze Antwort des Eintrags
-    (ohne N der neueste), aufbereitet mit hoerbar. Exit 0, 1 Fehler, 2 falscher Aufruf."""
+    (ohne N der neueste, der kein Zwischensatz ist), aufbereitet mit hoerbar. Exit 0, 1 Fehler,
+    2 falscher Aufruf."""
     parser = argparse.ArgumentParser(prog="claude_sprechen.py nochmal",
                                      description="eine frühere Antwort noch einmal")
     gruppe = parser.add_mutually_exclusive_group()
@@ -3873,7 +4249,8 @@ def nochmal_befehl(argumente: list[str]) -> int:
                         help="die ganze Antwort statt der Sprechmarke, ohne Code, höchstens "
                              f"rund {HOERBAR_WOERTER_MAX} Wörter")
     args = parser.parse_args(argumente)
-    if args.nummer is None and args.kennung is None:
+    neueste = args.nummer is None and args.kennung is None
+    if neueste:
         if not args.ganz:
             return nochmal()
         args.nummer = 1
@@ -3887,6 +4264,11 @@ def nochmal_befehl(argumente: list[str]) -> int:
     except OSError as e:
         log.error("Verlauf nicht lesbar: %s", e)
         return 1
+    if neueste:
+        # Ohne Nummer die neueste Antwort, die zu hören war: kein Zwischensatz und nichts, was
+        # wegen Solo still blieb (sonst träfe es meist ein anderes Projekt)
+        eintraege = [e for e in eintraege
+                     if not e.get("zwischen") and e.get("still") != STILL_SOLO]
     if args.kennung is not None:
         eintrag = next((e for e in eintraege if e["kennung"] == args.kennung), None)
     else:
@@ -4209,17 +4591,19 @@ def _zug_rueckwaerts(transcript: str, fenster: int = ZUG_FENSTER):
             yield [b for b in inhalt if isinstance(b, dict)]
 
 
-def marke_im_zug(transcript: str) -> str:
-    """Inhalt der letzten Sprechmarke in den Texten von Claude seit der letzten Eingabe; leer
-    ohne Marke. Vor einer Rückfrage steht die Marke im Text direkt davor."""
+def marke_im_zug(transcript: str) -> tuple[str, str]:
+    """Inhalt der letzten Sprechmarke in den Texten von Claude seit der letzten Eingabe und die
+    Stimme, die sie nennt (marke_stimme); beides leer ohne Marke. Vor einer Rückfrage steht die
+    Marke im Text direkt davor."""
     for bloecke in _zug_rueckwaerts(transcript):
         # Je Block für sich: Ein offener Codeblock in einem verdeckte sonst die Marke im nächsten
         for b in reversed(bloecke):
             if b.get("type") == "text":
-                text = gesprochener_text(str(b.get("text", "")))
+                block = str(b.get("text", ""))
+                text = gesprochener_text(block)
                 if text:
-                    return text
-    return ""
+                    return text, marke_stimme(block)
+    return "", ""
 
 
 def werkzeug_im_zug(transcript: str, eingabe: dict, fenster: int = ZUG_FENSTER) -> bool:
@@ -4342,28 +4726,130 @@ def gesprochen_von(sitzung: str, text: str) -> str:
     return quelle if wert == hashlib.sha256(text.encode()).hexdigest() else ""
 
 
-def offene_marke(eingabe: dict) -> str:
+def offene_marke(eingabe: dict) -> tuple[str, str]:
     """Für notification, frage, freigabe und abbruch: die Marke im laufenden Zug, die noch kein
-    Hook gesprochen hat. Schreibt Claude vor einer Rückfrage die Antwort samt Marke, endet der
-    Zug erst nach der Antwort des Nutzers, und der Stop-Hook käme zu spät oder sähe die Marke
-    nie; nach einem Abbruch durch Fehler kommt er gar nicht."""
+    Hook gesprochen hat, und die Stimme, die sie nennt; beides leer ohne. Schreibt Claude vor
+    einer Rückfrage die Antwort samt Marke, endet der Zug erst nach der Antwort des Nutzers, und
+    der Stop-Hook käme zu spät oder sähe die Marke nie; nach einem Abbruch durch Fehler kommt er
+    gar nicht."""
     transcript = str(eingabe.get("transcript_path") or "")
     sitzung = str(eingabe.get("session_id") or "")
     if not transcript:
-        return ""
+        return "", ""
     try:
-        text = marke_im_zug(transcript)
+        text, wunsch = marke_im_zug(transcript)
     except (OSError, ValueError) as e:  # ValueError: Nullbyte im Pfad
         log.error("Transkript nicht lesbar: %s", e)
-        return ""
+        return "", ""
     if not text or gesprochen_von(sitzung, text):
-        return ""
+        return "", ""
     gesprochen_merken(sitzung, text, GESPROCHEN_HINWEIS)
     if geheimnis_verdacht(text):
         # Als gesprochen vermerkt: Auch der Stop-Hook spricht sie danach nicht
         protokollieren(f"{VERDACHT_MARKE} ({_kennung(sitzung)})")
-        return ""
-    return text
+        return "", ""
+    return text, wunsch
+
+
+# --- Zwischensatz ----------------------------------------------------------------------------
+
+def zwischensatz_moeglich() -> bool:
+    """Ob Zwischensätze hier klingen können: nicht mit ZWISCHEN_AUS=0 abgeschaltet, und der Hook
+    MessageDisplay ist eingetragen. Sonst lässt der SessionStart-Hook den Abschnitt aus
+    sprechen.md weg, und Claude schreibt keine Marke, die niemand spricht."""
+    if os.environ.get(ZWISCHEN_AUS) == "0":
+        return False
+    try:
+        eingetragen = hooks_lesen(settings_lesen()[0])[1]
+    except (OSError, UnicodeDecodeError, ValueError):
+        return False
+    return HOOKS["MessageDisplay"] in eingetragen.get("MessageDisplay", [])
+
+
+def zwischensatz_anstossen(eingabe: dict) -> None:
+    """Aus dem Hook anzeige: Steht im gezeigten Text eine Zwischenmarke, übernimmt ein eigener
+    Prozess (zwischendurch), damit die Anzeige nicht wartet. Ob die Marke zählt und klingen
+    darf, prüft erst er. Text eines Subagenten löst MessageDisplay nicht aus (gemessen 22.12.2026
+    mit Claude Code 2.1.353); agent_id fängt eine Version ab, die das ändert."""
+    delta = eingabe.get("delta")
+    if not isinstance(delta, str) or eingabe.get("agent_id") or not ZWISCHENMARKE.search(delta):
+        return
+    with open(wiedergabe_log(), "a", encoding="utf-8") as protokoll:
+        kind = subprocess.Popen([sys.executable, str(SKRIPT), "zwischendurch"],
+                                stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+                                stderr=protokoll, **_hintergrund())
+    kind.stdin.write(json.dumps({**eingabe, "zwischen": _GESTARTET[0]}).encode())
+    kind.stdin.close()
+
+
+def _textblock_mit(transcript: str, inhalt: str) -> str:
+    """Der jüngste Textblock dieses Zugs, dessen Zwischenmarke inhalt trägt; leer ohne."""
+    for bloecke in _zug_rueckwaerts(transcript):
+        for b in reversed(bloecke):
+            if b.get("type") == "text":
+                block = str(b.get("text", ""))
+                if marke_finden(block, ZWISCHENMARKE) == inhalt:
+                    return block
+    return ""
+
+
+def zwischensatz(eingabe: dict) -> tuple[str, str]:
+    """Der Zwischensatz einer Nachricht und die Stimme, die er nennt; beides leer, wenn keiner
+    zählt. Über das Agent SDK (T3 Code) kommt die Nachricht auf einmal. Das Terminal schickt sie
+    zeilenweise, und eine Zeile verrät nicht, ob sie in einem Codeblock steht; der ganze Text steht
+    dann aber schon im Transkript (gemessen 22.12.2026). Trägt die Nachricht auch eine Sprechmarke,
+    ist sie die fertige Antwort oder steht vor einer Rückfrage, und nur die Sprechmarke klingt."""
+    text = str(eingabe.get("delta") or "")
+    inhalt = marke_finden(text, ZWISCHENMARKE)
+    if not inhalt:
+        return "", ""
+    if eingabe.get("index") != 0 or eingabe.get("final") is not True:
+        transcript = str(eingabe.get("transcript_path") or "")
+        text = ""
+        frist = time.monotonic() + TRANSKRIPT_WARTEN
+        while transcript and not text:
+            try:
+                text = _textblock_mit(transcript, inhalt)
+            except (OSError, ValueError) as e:  # ValueError: Nullbyte im Pfad
+                log.error("Transkript nicht lesbar: %s", e)
+                break
+            if not text and time.monotonic() >= frist:
+                log.info("Zwischensatz nicht im Transkript, er bleibt still")
+                break
+            if not text:
+                time.sleep(0.1)
+    if not text or marke_finden(text) is not None:
+        return "", ""
+    return inhalt, marke_stimme(text, ZWISCHENMARKE)
+
+
+def zwischendurch(eingabe: dict) -> None:
+    """Im Prozess, den zwischensatz_anstossen startet: den Zwischensatz sprechen, mit Stimme,
+    Gerätewahl, Verlauf und Stummschaltern wie eine Antwort. Er gilt nicht als gesprochene Marke
+    (gesprochen_merken): Der Stop-Hook spricht danach wie immer."""
+    sitzung = str(eingabe.get("session_id") or "")
+    if (os.environ.get("SPRECHEN_AUS") == "1" or os.environ.get(ZWISCHEN_AUS) == "0"
+            or modus_lesen(sitzung) in ("aus", "datei")):
+        return
+    text, wunsch = zwischensatz(eingabe)
+    if not text:
+        return
+    if geheimnis_verdacht(text):
+        protokollieren(f"{VERDACHT_MARKE} ({_kennung(sitzung)})")
+        return
+    # Wie eine fertige Antwort: Ein stummes Projekt lässt nur Rückfragen und Freigaben durch
+    name = projekt(eingabe)
+    if name and not os.environ.get("SPRECHEN_ENTFERNT") and projekt_stumm_bis(name) is not None:
+        verlauf_merken(eingabe, text, projekt_stimme(eingabe, wunsch), still=STILL_PROJEKT,
+                       zwischen=True)
+        return
+    if name:
+        os.environ[PROJEKT_VARIABLE] = name
+    ms = eingabe.get("zwischen")
+    sprechen_lassen(eingabe, text, text, wunsch=wunsch,
+                    zwischen=ms if isinstance(ms, int) else _GESTARTET[0])
+    if _UHR is not None and "uebergabe" in _UHR.marken:
+        kette_melden(_UHR, "zwischendurch", sitzung, eingabe, "")
 
 
 # --- Einstellungen je Gerät ----------------------------------------------------------------
@@ -4823,10 +5309,12 @@ def pruefen(als_json: bool = False) -> int:
     vorhanden = vorhandene_stimmen()
     for teil in falsch:
         melden("Stimme", f"SPRECHEN_STIMMEN: {teil} ist kein Paar Projekt=Stimme", True)
-    for name, stimme in paare.items():
-        if vorhanden and stimme not in vorhanden:
-            melden("Stimme", f"SPRECHEN_STIMMEN: {stimme} für {name} gibt es nicht "
-                   f"({', '.join(sorted(vorhanden))}), dort spricht SPRECHEN_STIMME", True)
+    for name, stimmen in paare.items():
+        for stimme in stimmen:
+            if vorhanden and stimme not in vorhanden:
+                melden("Stimme", f"SPRECHEN_STIMMEN: {stimme} für {name} gibt es nicht "
+                       f"({', '.join(sorted(vorhanden))}), statt ihr spricht SPRECHEN_STIMME",
+                       True)
 
     if WINDOWS and link_lage()[0] == "veraltet":
         melden("Command", f"{command_link()} ist eine ältere Kopie; eintragen erneuert sie", True)
@@ -4941,6 +5429,15 @@ def pruefen(als_json: bool = False) -> int:
                        f"projekt-laut hebt es früher auf", hinweis=True)
         except OSError as e:
             melden("Stumm", f"{STUMM_PROJEKTE} nicht lesbar ({e}); kein Projekt ist stumm",
+                   problem=True)
+        try:
+            solo_bis, solo = solo_lesen(streng=True)
+            if solo_bis is not None:
+                melden("Stumm", f"Solo {_bis_text(solo_bis)}: "
+                       f"{', '.join(sorted(solo.values(), key=str.casefold))}; andere Projekte "
+                       "schweigen ganz, projekt-solo-aus --alle beendet es", hinweis=True)
+        except OSError as e:
+            melden("Stumm", f"{SOLO_PROJEKTE} nicht lesbar ({e}); Solo gilt nicht",
                    problem=True)
     # Bei 0 % klingt nichts, und anders als stumm zeigt das kein Symbol in der Menüleiste
     lautstaerke = lautstaerke_lesen()
@@ -5491,8 +5988,9 @@ def einrichten(befehl: str, argumente: list[str]) -> int:
                             help="Hooks Notification, PreToolUse und PermissionRequest: Ansage, "
                             "wenn Claude fragt oder auf eine Freigabe wartet")
         parser.add_argument("--anzeige", action="store_true",
-                            help="Hook MessageDisplay: Sprechmarke in Apps wie T3 Code zeigen "
-                            "können (Schalter: marke an)")
+                            help="Hook MessageDisplay: Zwischensätze vor längerer Arbeit sprechen "
+                            "und die Sprechmarke in Apps wie T3 Code zeigen können (Schalter: "
+                            "marke an)")
         parser.add_argument("--umstellen", action="store_true",
                             help="Einträge einer anderen Installation auf diese umstellen")
     parser.add_argument("--anwenden", nargs="?", const="", default=None, metavar="PRUEFWERT",
@@ -5723,9 +6221,10 @@ def main() -> int:
     os.environ[VERLAUF_GEMERKT] = "1"
     # Das Merkmal einer fertigen Antwort setzt nur der Stop-Zweig. Ein Wert aus settings.json oder
     # aus der Umgebung von Claude Code ließe sonst Rückfragen schweigen; abspielen erbt ihn vom
-    # Stop-Hook und braucht ihn
+    # Stop-Hook und braucht ihn. Ebenso das Merkmal für Solo, das nur sprechen_lassen setzt
     if sys.argv[1:2] != ["abspielen"]:
         os.environ.pop(PROJEKT_VARIABLE, None)
+        os.environ.pop(HERKUNFT_VARIABLE, None)
     if sys.argv[1:2] == ["datei"]:
         # Ein Befehl mit eigenen Optionen und Text, kein Hook
         logging.basicConfig(stream=sys.stderr, level=logging.INFO, format="%(message)s")
@@ -5756,6 +6255,20 @@ def main() -> int:
         logging.basicConfig(stream=sys.stderr, level=logging.INFO, format=LOG_FORMAT,
                             datefmt=LOG_ZEIT)
         return anzeige_befehl()
+    # Intern wie abspielen: der Prozess, den anzeige für einen Zwischensatz startet. Variablen vor
+    # dem Stop-Hook in settings.json (Fernbetrieb, Gerätewahl) fehlen dem Hook anzeige
+    if sys.argv[1:2] == ["zwischendurch"]:
+        global _UHR
+        logging.basicConfig(stream=sys.stderr, level=logging.INFO, format=LOG_FORMAT,
+                            datefmt=LOG_ZEIT)
+        konfig_anwenden()
+        _aus_settings()
+        _UHR = Stoppuhr()
+        try:
+            zwischendurch(json.load(sys.stdin))
+        except (OSError, ValueError, AttributeError) as e:
+            log.error("Zwischensatz gescheitert: %s", e)
+        return 0
     if sys.argv[1:2] in (["daempfen"], ["daempfung"]):
         logging.basicConfig(stream=sys.stderr, level=logging.INFO, format="%(message)s")
         if sys.argv[1] == "daempfen":
@@ -5770,11 +6283,14 @@ def main() -> int:
         return nochmal_befehl(sys.argv[2:])
     # Projekte auf Zeit stumm: vor argparse, weil ein älterer Stand unbekannte Ereignisse still
     # mit Exit 0 übergeht und die App das von Erfolg nicht unterscheiden könnte
-    if sys.argv[1:2] in (["projekte"], ["projekt-stumm"], ["projekt-laut"]):
+    if sys.argv[1:2] in (["projekte"], ["projekt-stumm"], ["projekt-laut"], ["projekt-solo"],
+                         ["projekt-solo-aus"]):
         logging.basicConfig(stream=sys.stderr, level=logging.INFO, format="%(message)s")
         konfig_anwenden(melden=False)
         if sys.argv[1] == "projekte":
             return projekte_befehl(sys.argv[2:])
+        if sys.argv[1] in ("projekt-solo", "projekt-solo-aus"):
+            return solo_befehl(sys.argv[2:], sys.argv[1] == "projekt-solo")
         return projekt_schalten_befehl(sys.argv[2:], sys.argv[1] == "projekt-stumm")
     if sys.argv[1:3] == ["pruefen", "--json"]:
         logging.basicConfig(stream=sys.stderr, level=logging.INFO, format="%(message)s")
@@ -5808,7 +6324,6 @@ def main() -> int:
         return taste_stopp()
     if args.ereignis == "taste-stumm":
         return taste_stumm()
-    global _UHR
     if args.ereignis in KETTE_EREIGNISSE:
         _UHR = Stoppuhr()
 
@@ -5857,6 +6372,8 @@ def main() -> int:
                 teil = f"{datei}\n\n{KNAPP}\n\n{stil}" if datei and stil else ""
             else:
                 teil = regeln()
+                if not zwischensatz_moeglich():
+                    teil = teil.partition(ZWISCHEN_ABSCHNITT)[0].rstrip()
         except OSError as e:
             log.error("sprechen.md nicht lesbar: %s", e)
             return 0
@@ -5881,6 +6398,22 @@ def main() -> int:
 
     if args.ereignis == "prompt":
         prompt = str(eingabe.get("prompt", ""))
+        solo, frist, unverstanden = solo_aus_eingabe(prompt)
+        if solo:
+            # Wie /sprechen stumm erreicht die Eingabe Claude nicht. solo aus beendet Solo ganz,
+            # damit es auch aus einer stillen Sitzung geht
+            projekt_name = projekt(eingabe)
+            if solo == "aus":
+                satz = solo_schalten(None, False)[1]
+            elif not projekt_name:
+                satz = "Gesprächsmodus: Das Projekt dieser Sitzung ist nicht erkennbar."
+            else:
+                satz = solo_schalten(projekt_name, True, frist)[1]
+                if unverstanden:
+                    satz += (f" Die Dauer „{unverstanden}“ habe ich nicht verstanden, es gilt "
+                             "die laufende Frist oder die Standardfrist.")
+            print(json.dumps({"decision": "block", "reason": satz}, ensure_ascii=False))
+            return 0
         schalter, frist, unverstanden = projekt_schalter_aus_eingabe(prompt)
         if schalter:
             # Wie /sprechen stumm erreicht die Eingabe Claude nicht
@@ -5892,6 +6425,8 @@ def main() -> int:
                 if unverstanden:
                     satz += (f" Die Dauer „{unverstanden}“ habe ich nicht verstanden, es gilt "
                              "die Standardfrist.")
+                if schalter == "laut":
+                    satz += solo_hinweis(projekt_name)
             print(json.dumps({"decision": "block", "reason": satz}, ensure_ascii=False))
             return 0
         schalter, frist, unverstanden = stumm_aus_eingabe(prompt)
@@ -5901,9 +6436,10 @@ def main() -> int:
             # Standardfrist, sonst stumm ohne Frist
             if schalter == "stumm" and frist is None:
                 frist = stumm_standard()
-            print(json.dumps({"decision": "block",
-                              "reason": stumm_schalten(schalter == "stumm", frist, unverstanden)},
-                             ensure_ascii=False))
+            satz = stumm_schalten(schalter == "stumm", frist, unverstanden)
+            if schalter == "laut":
+                satz += solo_hinweis(projekt(eingabe))
+            print(json.dumps({"decision": "block", "reason": satz}, ensure_ascii=False))
             return 0
         # /sprechen ganz geht an Claude (sprechen.md, „Bei ganz“), außer niemand hörte die Antwort
         ganz = ganz_aus_eingabe(prompt)
@@ -5940,6 +6476,8 @@ def main() -> int:
 
     # Nur Text aus einer Sprechmarke kommt in den Verlauf, keine festen Sätze
     marke = ""
+    # Stimme, die die Marke nennt (marke_stimme); ob sie gilt, entscheidet projekt_stimme
+    wunsch = ""
     # Vorrang im Dienst (sprechdienst.py --vorrang): Wer wartet, dass du antwortest, kommt vor
     # wartende Antworten anderer Sitzungen. Nur mit festem Satz, eine Marke allein ist eine
     # gewöhnliche Antwort
@@ -5951,7 +6489,7 @@ def main() -> int:
     if args.ereignis == "notification":
         text = hinweis(eingabe)
         # Erst die Antwort, dann der Satz, warum Claude wartet; hinweis prüft den Modus
-        marke = offene_marke(eingabe) if text else ""
+        marke, wunsch = offene_marke(eingabe) if text else ("", "")
         if (text and eingabe.get("notification_type") == "permission_prompt"
                 and kuerzlich_angesagt(sitzung)):
             # frage oder freigabe hat schon angesagt. Eine Marke, die dort noch nicht im
@@ -5969,7 +6507,7 @@ def main() -> int:
             transkript = transkript_abwarten(eingabe)
             if _UHR is not None:
                 _UHR.marke("transkript")
-            marke = offene_marke(eingabe)
+            marke, wunsch = offene_marke(eingabe)
             if marke:
                 text = f"{marke} {text}"
     elif args.ereignis == "abbruch":
@@ -5978,7 +6516,7 @@ def main() -> int:
         # abgeschlossenen Antwort. last_assistant_message ist hier der Fehlertext
         text = abbruch_ansage(eingabe)
         if text:
-            marke = offene_marke(eingabe)
+            marke, wunsch = offene_marke(eingabe)
             if marke:
                 text = f"{marke} {text}"
     elif modus_lesen(sitzung) in ("aus", "datei"):
@@ -5992,6 +6530,7 @@ def main() -> int:
             fuer_verlauf = antwort
         gefunden = marke_finden(antwort)
         text = gefunden or ""
+        wunsch = marke_stimme(antwort)
         if text and gesprochen_von(sitzung, text) == GESPROCHEN_HINWEIS:
             # Die Marke stand vor einer Rückfrage und klang schon; danach kam kein neuer Text.
             # Kein Ersatzsatz: Er sagte „Fertig“, obwohl die Antwort schon gesprochen ist. Den
@@ -6014,7 +6553,7 @@ def main() -> int:
             # sie sich nachhören lässt, ein Ersatzsatz klingt auch nicht. Im Fernbetrieb prüft
             # der Rechner dort (PROJEKT_VARIABLE)
             if marke:
-                verlauf_merken(eingabe, marke, projekt_stimme(eingabe), still=STILL_PROJEKT,
+                verlauf_merken(eingabe, marke, projekt_stimme(eingabe, wunsch), still=STILL_PROJEKT,
                                antwort=fuer_verlauf)
             log.info("Projekt %s ist stumm, die Antwort bleibt still", projekt_name)
             return 0
@@ -6038,7 +6577,8 @@ def main() -> int:
         # Ihre ältere Rückfrage oder Freigabe ist dann beantwortet, der Dienst beendet sie
         # (--abloesen). Notification nicht, sie trägt die Marke einer offenen Rückfrage
         abloesen = _GESTARTET[0] if args.ereignis in ABLOESEN_EREIGNISSE else 0
-        sprechen_lassen(eingabe, text, marke, vorrang, antwort=fuer_verlauf, abloesen=abloesen)
+        sprechen_lassen(eingabe, text, marke, vorrang, antwort=fuer_verlauf, abloesen=abloesen,
+                        wunsch=wunsch)
         if _UHR is not None and "uebergabe" in _UHR.marken:
             kette_melden(_UHR, args.ereignis, sitzung, eingabe, transkript)
     return 0

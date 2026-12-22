@@ -33,6 +33,7 @@ enum Texte {
     }
     static let ausgabeGestoertHilfe = "Mit ⌥ „Dienst beenden“, die nächste Antwort startet ihn neu"
     static let symbolGestoert = "Stimmwerk, Tonausgabe gestört"
+    static let symbolSolo = "Stimmwerk, Solo"
     static let ausDerApp = "aus der App"
     static let ausDemKlon = "aus dem Klon"
     static let stumm = "Stumm"
@@ -54,13 +55,32 @@ enum Texte {
         if minuten % 60 != 0 { return "\(minuten) Minuten" }
         return minuten == 60 ? "1 Stunde" : "\(minuten / 60) Stunden"
     }
-    /// Projekte auf Zeit stumm: „Projekte“, mit stummen „Projekte (1 stumm)“
+    /// Projekte auf Zeit stumm: „Projekte“, mit stummen „Projekte (1 stumm)“, mit Solo
+    /// „Projekte (Solo bis 17:30)“
     static let projekte = "Projekte"
-    static func projekteTitel(stumm: Int) -> String {
-        stumm == 0 ? projekte : "\(projekte) (\(stumm) stumm)"
+    static func projekteTitel(stumm: Int, soloBis: Date? = nil) -> String {
+        if let soloBis { return "\(projekte) (Solo \(projektBis(soloBis)))" }
+        return stumm == 0 ? projekte : "\(projekte) (\(stumm) stumm)"
     }
     /// Kopf des Menüs „Projekte“: was ein Klick tut, und die Wahl der Dauer
     static let projekteHinweis = "Klick schaltet stumm für"
+    static let projekteHinweisTipp = "Mit ⌥ wird ein Klick zu Solo: Dann sprechen nur Projekte "
+        + "im Solo, alle anderen schweigen ganz, auch Rückfragen."
+    /// Solo: Eintrag mit ⌥, rechte Spalte, Ende
+    static func soloEintrag(_ name: String, aus: Bool) -> String {
+        aus ? "Solo aus: \(name)" : "Solo: \(name)"
+    }
+    static let projektSolo = "solo"
+    static func projektStill(_ zuletzt: String) -> String {
+        zuletzt.isEmpty ? "still" : "still · \(zuletzt)"
+    }
+    static let soloBeenden = "Solo beenden"
+    static func soloTippDazu(_ minuten: Int, laeuft: Bool) -> String {
+        laeuft ? "Nimmt das Projekt ins Solo, die Frist bleibt"
+            : "Solo für \(stummDauer(minuten)): Nur dieses Projekt spricht, alle anderen "
+                + "schweigen ganz, auch Rückfragen"
+    }
+    static let soloTippAus = "Nimmt das Projekt aus dem Solo; mit dem letzten endet es"
     static func projekteDauer(_ minuten: Int) -> String { "Dauer: \(stummDauer(minuten))" }
     /// Rechte Spalte je Projekt: „bis 15:40“ (stumm), „spricht“, „vor 4 Min.“ (laut)
     static func projektBis(_ bis: Date) -> String {
@@ -98,6 +118,7 @@ enum Texte {
     static let verlaufAbstand = "   "
     static let nichtGespielt = "(nicht gespielt)"
     static let projektStumm = "(Projekt stumm)"
+    static let projektNichtImSolo = "(Solo)"
     /// Mit ⌥ wird jeder Eintrag zur ganzen Antwort (nochmal --ganz); ohne sie steht nur die
     /// Kurzfassung im Verlauf (älterer Eintrag, Auftrag eines anderen Geräts)
     static let ganzVorlesen = "(ganz vorlesen)"
@@ -290,7 +311,8 @@ enum Texte {
     static let ansageWarten = "Ansage, wenn Claude fragt oder auf eine Freigabe wartet"
     static let anzeige = "Sprechmarke in Apps zeigen können"
     static let anzeigeHinweis = "Für Apps wie T3 Code; den Schalter dazu gibt es danach unter "
-        + "Gesprächsmodus. Im Terminal wartet jede Zeile dann kurz auf Stimmwerk, rund 0,06 s."
+        + "Gesprächsmodus. Vor längerer Arbeit spricht Claude damit auch einen kurzen Satz. Im "
+        + "Terminal wartet jede Zeile dann kurz auf Stimmwerk, rund 0,06 s."
     static let aenderungZeigen = "Änderung zeigen"
     static let eintragen = "Eintragen"
     static let andereInstallation = "Claude Code spricht schon über eine andere Installation von "

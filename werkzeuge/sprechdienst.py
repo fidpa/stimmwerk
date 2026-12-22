@@ -9,11 +9,12 @@ nach Abbruch).
 Usage:
     .venv/bin/python werkzeuge/sprechdienst.py [-v STIMME] [-t TEMPO] [--lauter DB] [--mit-atem]
         [--warten | --liefern | --datei] [--quelle ID [--ansage TEXT]] [--vorrang]
-        [--abloesen MS] [--fest TEIL] [TEXT | -]
+        [--abloesen MS] [--zwischen MS] [--fest TEIL] [TEXT | -]
     .venv/bin/python werkzeuge/sprechdienst.py --stopp [--quelle ID [--sonst-aktuell]] | --status
     .venv/bin/python werkzeuge/sprechdienst.py --beenden | --vorstart
     .venv/bin/python werkzeuge/sprechdienst.py --projekte | --projekt-stumm NAME FRIST
-        | --projekt-laut NAME | --projekte-laut
+        | --projekt-laut NAME | --projekte-laut | --projekt-solo NAME [FRIST]
+        | --projekt-solo-aus NAME | --solo-aus
 
 Aufbau:
     - Ein Dienst hält das Modell geladen und lauscht auf einem Unix-Socket
@@ -46,6 +47,10 @@ Aufbau:
       und gelieferte Aufträge bleiben. Gemessen 08. bis 17.12.2026: Rückfragen klingen im Median
       29 s, und in 49 Fällen kam der nächste Auftrag derselben Sitzung, während ihre Ansage noch
       klang (Backlog B15).
+    - --zwischen MS weist einen Zwischensatz des Hook-Skripts aus („Ich schaue kurz nach“, MS wie
+      bei --abloesen). Er wartet wie eine Antwort und hat keinen Vorrang. Solange er nicht klingt,
+      beenden ihn ein Auftrag mit --abloesen und ein jüngerer Zwischensatz derselben Quelle, und
+      nach ZWISCHEN_HOECHSTENS verfällt er; klingt er schon, spielt er zu Ende.
     - --fest nennt einen festen Teil des Textes, etwa „Claude wartet auf deine Freigabe für
       einen Befehl:“. Der Dienst rechnet ihn einmal, prüft die Aufnahme und legt sie im Vorrat
       unter VORRAT_ORDNER ab; danach spielt er ihn ohne Rechnen (vorrat.py, _plan_mit_vorrat).
@@ -95,14 +100,24 @@ Aufbau:
       noch vor dem Start des Dienstes; über ssh vermerkt er sie im Verlauf. Im Dienst trägt der
       Auftrag das Projekt (Feld projekt), und ein wartender Auftrag, dessen Projekt inzwischen
       stumm ist, endet bei der Übernahme (_projekt_still); was schon klingt, spielt zu Ende.
-      --projekte, --projekt-stumm, --projekt-laut und --projekte-laut lesen und schalten die
-      Datei für ein anderes Gerät, dessen Hook-Skript hier rechnen lässt.
+      Solo (Datei SOLO_PROJEKTE daneben, gleiche Zeilen, eine Frist für alle): Ein Aufruf mit
+      dem Merkmal HERKUNFT_VARIABLE (jede Ansage einer Sitzung, auch Rückfragen und Freigaben)
+      oder, von einem Hook ohne Solo, PROJEKT_VARIABLE, dessen Projekt nicht in der Liste
+      steht, wird nach der Stummliste ebenso nicht angenommen und endet mit SOLO_RC, ohne
+      HERKUNFT_VARIABLE mit STUMM_PROJEKT_RC, den ein älterer Hook kennt. Im Dienst trägt der
+      Auftrag das Feld herkunft, _projekt_still verwirft ihn ebenso bei der Übernahme, und ein
+      wartender stiller Auftrag hält keine Antwort an (_vorrang_wartet).
+      --projekte, --projekt-stumm, --projekt-laut, --projekte-laut, --projekt-solo,
+      --projekt-solo-aus und --solo-aus lesen und schalten die Dateien für ein anderes Gerät,
+      dessen Hook-Skript hier rechnen lässt.
       Messpunkte der Kette vom Hook bis zum ersten Ton: Das Hook-Skript gibt je Auftrag eine
       Kennung mit (Umgebung KETTE_VARIABLE, "<8 Hex> <Epoch-ms>"), der Aufruf reicht sie als
       Feld kette weiter. Der Dienst schreibt je Auftrag eine Zeile "Eingang: {...}" und genau
       eine Endzeile "Auftrag: {...}" mit grund (fertig, abgebrochen, angehalten, still,
       gestoppt, abgeloest, verfallen, fehler) und Zeitpunkten in ms ab dem Eingang, bis zum ersten
-      hörbaren Ton am DAC (Feld ton_ms); auch ohne Kennung. Ausgewertet von kette.py.
+      hörbaren Ton am DAC (Feld ton_ms); auch ohne Kennung. Ausgewertet von kette.py. Hat die
+      Stimme Zusatzreferenzen (qwen.haltungen_laden), zählt das Feld haltungen die Stücke je
+      Aufnahme.
       Die Lautstärke dieses Geräts (Datei LAUTSTAERKE daneben, 0 bis 100 Prozent) wendet er
       beim Abspielen an (mit_lautstaerke) und liest sie neu, solange er spielt; Ton für
       --liefern, --datei und LETZTE_PCM bleibt unverändert.
@@ -131,8 +146,8 @@ Aufbau:
 Protokoll: eine JSON-Zeile je Verbindung, eine JSON-Zeile als Antwort.
     {"cmd": "sprich", "text": "...", "stimme": "erzaehler", "tempo": 1.2, "lauter": 0,
      "quelle": "", "ansage": "", "mit_atem": false, "warten": false, "vorrang": false,
-     "projekt": "", "fest": "", "abloesen": 0, "kette": "", "kette_senden_ms": 0,
-     "kette_dienst_gestartet": false}
+     "projekt": "", "herkunft": "", "fest": "", "abloesen": 0, "zwischen": 0, "kette": "",
+     "kette_senden_ms": 0, "kette_dienst_gestartet": false}
     {"cmd": "stopp", "quelle": "", "sonst_aktuell": false} | {"cmd": "status"} | {"cmd": "beenden"}
     kette und die beiden Felder danach dienen nur dem Protokoll; ein kette, das nicht dem Muster
     "<8 Hex> <13 Ziffern>" folgt, übergeht der Dienst, ohne den Auftrag abzuweisen.
@@ -153,8 +168,12 @@ Protokoll: eine JSON-Zeile je Verbindung, eine JSON-Zeile als Antwort.
     der Fortsetzung und nennt deren Werte. "vorrang" mit "liefern" übergeht der Dienst.
     "abloesen" ist eine ganze Zahl (Epoch-ms, 0 aus) und wirkt nur mit "quelle": Aufträge mit
     Vorrang derselben Quelle, die älter sind, enden mit grund abgeloest. Älter heißt: früher
-    nach abloesen, sonst nach der Uhrzeit aus kette, sonst nach dem Eingang; ein Wert nach dem
-    Eingang zählt als Eingang.
+    nach abloesen oder zwischen, sonst nach der Uhrzeit aus kette, sonst nach dem Eingang; ein
+    Wert nach dem Eingang zählt als Eingang. "zwischen" (Epoch-ms, 0 aus) wirkt ebenso nur mit
+    "quelle": Der Auftrag ist ein Zwischensatz (--zwischen) und endet mit grund abgeloest oder
+    verfallen, wenn er nicht rechtzeitig klingt; mit "liefern" entscheidet darüber der Aufrufer.
+    Er wird am Stück gerechnet und auf den Pegel der Antworten gebracht (_angleichen), die
+    Korrektur je Stück steht als angleichen_db in der Endzeile.
     Unter Windows trägt jede Anfrage zusätzlich "token" aus der Adressdatei.
     Neben dem Socket liegt, solange der Dienst läuft, sprechdienst.zustand mit einer JSON-Zeile
     {"zustand": "lädt" | "bereit" | "spricht" | "fehler", "pid": ..., "version": ..., "kern": ...},
@@ -330,7 +349,15 @@ STUMM_PROJEKTE = "stumm-projekte"
 PROJEKT_VARIABLE = "SPRECHEN_PROJEKT"  # wie im Hook-Skript
 STUMM_PROJEKT_RC = 76  # wie im Hook-Skript: Auftrag nicht angenommen, das Projekt ist stumm
 STILL_PROJEKT = "projekt"  # Vermerk im Verlauf, wie im Hook-Skript
-_projekte_stand: tuple = (None, {})  # (Kennung der Datei, Schlüssel zu Frist), _projekte_stumm
+# Solo (solo_dazu im Hook-Skript): Zeilen wie STUMM_PROJEKTE, eine Frist für alle. Ein Auftrag
+# mit Projekt (HERKUNFT_VARIABLE, sonst PROJEKT_VARIABLE) schweigt, wenn es nicht in der Liste
+# steht; ohne Projekt klingt er
+SOLO_PROJEKTE = "solo-projekte"
+HERKUNFT_VARIABLE = "SPRECHEN_HERKUNFT"  # wie im Hook-Skript
+SOLO_RC = 77  # wie im Hook-Skript: Auftrag nicht angenommen, das Projekt ist nicht im Solo
+STILL_SOLO = "solo"  # Vermerk im Verlauf, wie im Hook-Skript
+# Dateiname zu (Kennung der Datei, Schlüssel zu Frist), _fristen
+_fristen_stand: dict[str, tuple] = {}
 # Messpunkte der Kette vom Hook bis zum ersten Ton: Kennung je Auftrag aus dem Hook-Skript,
 # "<8 Hex> <Epoch-ms des Aufrufs>", wie im Hook-Skript. Der Dienst schreibt je Auftrag eine Zeile
 # Eingang und eine Endzeile Auftrag ins Protokoll; ein Wert, der nicht passt, bleibt leer
@@ -356,17 +383,17 @@ def _projekt_anzeige(name: str) -> str:
     return f"{name[:1].upper()}{name[1:]}"
 
 
-def _projekte_stumm() -> dict:
-    """Schlüssel zu Frist aus STUMM_PROJEKTE, nach den Regeln von projekte_stumm_lesen im
-    Hook-Skript: ohne Datei oder unlesbar keines. Neu gelesen nur, wenn sich die Datei geändert
-    hat; der Dienst fragt bei jedem Auftrag."""
-    global _projekte_stand
-    pfad = LETZTE_PCM.with_name(STUMM_PROJEKTE)
+def _fristen(datei: str) -> dict:
+    """Schlüssel zu Frist aus STUMM_PROJEKTE oder SOLO_PROJEKTE, nach den Regeln von
+    _projekte_zeilen im Hook-Skript: ohne Datei oder unlesbar leer. Neu gelesen nur, wenn sich
+    die Datei geändert hat; der Dienst fragt bei jedem Auftrag."""
+    pfad = LETZTE_PCM.with_name(datei)
     try:
         info = pfad.stat()
         kennung = (info.st_ino, info.st_mtime_ns, info.st_size)
-        if kennung == _projekte_stand[0]:
-            return _projekte_stand[1]
+        stand = _fristen_stand.get(datei)
+        if stand is not None and kennung == stand[0]:
+            return stand[1]
         inhalt = pfad.read_text(encoding="utf-8", errors="replace")
     except OSError:
         return {}
@@ -375,14 +402,24 @@ def _projekte_stumm() -> dict:
         frist, tab, name = zeile.partition("\t")
         if tab and name.strip() and frist and not frist.strip("0123456789"):
             projekte[_projekt_schluessel(name)] = int(frist)
-    _projekte_stand = (kennung, projekte)
+    _fristen_stand[datei] = (kennung, projekte)
     return projekte
 
 
 def _projekt_stumm(name: str) -> bool:
     """Ob das Projekt gerade stumm ist; ein leerer Name nie."""
-    frist = _projekte_stumm().get(_projekt_schluessel(name)) if name.strip() else None
+    frist = _fristen(STUMM_PROJEKTE).get(_projekt_schluessel(name)) if name.strip() else None
     return frist is not None and frist > time.time()
+
+
+def _solo_schweigt(name: str) -> bool:
+    """Ob ein Auftrag aus diesem Projekt wegen Solo still bleibt, wie solo_schweigt im
+    Hook-Skript: Solo gilt bis zur spätesten Frist der Liste; ein leerer Name nie."""
+    if not name.strip():
+        return False
+    solo = _fristen(SOLO_PROJEKTE)
+    return (max(solo.values(), default=0) > time.time()
+            and _projekt_schluessel(name) not in solo)
 
 
 def _stumm() -> bool:
@@ -591,6 +628,17 @@ MIKROFON_ENTPRELLEN = 0.5  # zweiter Treffer frühestens danach; erst zwei hinte
 MIKROFON_NACHLAUF = 3.0  # so lange ohne Treffer, bevor der Dienst weiterspricht
 MIKROFON_HOECHSTENS = 300.0  # so lange wartet ein Auftrag in der Pause, dann verfällt er
 MIKROFON_HOECHSTENS_VORRANG = 1800.0  # ebenso für Rückfragen, je Quelle die jüngste
+# So alt darf ein Zwischensatz sein (Feld zwischen), wenn er an die Reihe kommt; danach verfällt
+# er. Wie im Hook-Skript, ein Test hält beide gleich
+ZWISCHEN_HOECHSTENS = 20
+# Pegel eines Zwischensatzes (_angleichen): Ziel in dB gegen die Lautheit der Aufnahme der Stimme,
+# und die größte Korrektur nach oben und unten. Gemessen am 22.12.2026 an neun Stimmen mit je 16
+# kurzen Sätzen und fünf Antworten, nach 8 dB Anhebung: Abstand zur Antwort vorher -2,6 bis +5,4 dB
+ANGLEICHEN_ABSTAND = -0.5
+ANGLEICHEN_HOECHSTENS = 6.0
+# Kommt der Ton über --liefern, trägt der Aufruf den Zeitpunkt in dieser Variable statt als Option
+# (wie im Hook-Skript): Ein älteres sprechen.sh auf einem anderen Gerät bräche an --zwischen ab
+ZWISCHEN_VARIABLE = "SPRECHEN_ZWISCHENSATZ"
 # So lange nach dem letzten Auftrag fragt die Wache noch: Gelieferter Ton läuft bis zu rund 40 s
 # aus den Puffern von ssh nach
 MIKROFON_WACH = 60.0
@@ -849,8 +897,9 @@ def anheben(audio: np.ndarray, db: float) -> np.ndarray:
     die nötige Absenkung in dB bestimmt; das Maximum über ein Fenster von zweimal
     LIMIT_VORAUS, gemittelt über LIMIT_VORAUS, setzt die Absenkung schon vor der Spitze ein
     und liegt nie unter dem nötigen Wert. Danach geht sie um LIMIT_RUECKGANG dB je Sekunde
-    zurück, wie das release von alimiter. Ohne Anhebung bleibt der Ton unverändert."""
-    if db <= 0 or not len(audio):
+    zurück, wie das release von alimiter. Mit 0 dB bleibt der Ton unverändert; negativ wird er
+    leiser (Dienst._angleichen)."""
+    if db == 0 or not len(audio):
         return audio
     # Ein NaN oder Inf liefe sonst über cummax und cumsum in den ganzen Rest des Stücks
     x = np.nan_to_num(audio.astype(np.float32), nan=0.0, posinf=1.0, neginf=-1.0)
@@ -872,6 +921,53 @@ def anheben(audio: np.ndarray, db: float) -> np.ndarray:
     n = np.arange(len(x))
     mittel = (summe[n + voraus] - summe[n]) / voraus
     return (x * (10 ** (-mittel / 20))).astype(np.float32)
+
+
+def _k_bewertung(freq: np.ndarray, rate: int) -> np.ndarray:
+    """Betrag der K-Bewertung aus ITU-R BS.1770 je Frequenz: Höhenanhebung und Hochpass, aus den
+    analogen Eckwerten für jede Abtastrate (die Norm nennt Koeffizienten nur für 48 kHz)."""
+    z = np.exp(-2j * np.pi * freq / rate)
+
+    def filter_(b, f0: float, q: float) -> np.ndarray:
+        k = math.tan(math.pi * f0 / rate)
+        nenner = (1 + k / q + k * k) + 2 * (k * k - 1) * z + (1 - k / q + k * k) * z ** 2
+        zaehler = b(k, q)
+        return (zaehler[0] + zaehler[1] * z + zaehler[2] * z ** 2) / nenner
+
+    hoch = 10 ** (3.999843853973347 / 20)
+    band = hoch ** 0.4996667741545416
+    anhebung = filter_(lambda k, q: (hoch + band * k / q + k * k, 2 * (k * k - hoch),
+                                     hoch - band * k / q + k * k),
+                       1681.974450955533, 0.7071752369554196)
+    # Der Hochpass ist wie in der Norm nicht auf 1 normiert, daher der Faktor des Nenners
+    hochpass = filter_(lambda k, q: [(1 + k / q + k * k) * c for c in (1.0, -2.0, 1.0)],
+                       38.13547087602444, 0.5003270373238773)
+    return np.abs(anhebung * hochpass)
+
+
+def lautheit(audio: np.ndarray, rate: int = qwen.SAMPLE_RATE) -> float | None:
+    """Integrierte Lautheit in LUFS nach EBU R 128 (Mono), wie ffmpeg ebur128: K-Bewertung,
+    Blöcke von 0,4 s alle 0,1 s, Schwellen bei -70 LUFS und 10 dB unter dem Mittel. None ohne
+    Sprache. Ein Ton unter 0,4 s gilt als ein Block, mit Stille aufgefüllt."""
+    if not len(audio):
+        return None
+    x = np.nan_to_num(np.asarray(audio, np.float64), nan=0.0, posinf=1.0, neginf=-1.0)
+    n = len(x) + rate // 2  # Platz für das Ausschwingen, die Faltung über die FFT ist zyklisch
+    spektrum = np.fft.rfft(x, n) * _k_bewertung(np.fft.rfftfreq(n, 1 / rate), rate)
+    block, schritt = int(0.4 * rate), int(0.1 * rate)
+    y = np.fft.irfft(spektrum, n)[:max(len(x), block)]
+    summe = np.concatenate([[0.0], np.cumsum(y * y)])
+    beginn = np.arange(0, len(y) - block + 1, schritt)
+    leistung = np.maximum((summe[beginn + block] - summe[beginn]) / block, 1e-20)
+
+    def lufs(wert):
+        return -0.691 + 10 * np.log10(wert)
+
+    leistung = leistung[lufs(leistung) > -70]
+    if not len(leistung):
+        return None
+    leistung = leistung[lufs(leistung) > lufs(leistung.mean()) - 10]
+    return float(lufs(leistung.mean()))
 
 
 def wsola(audio: np.ndarray, tempo: float) -> np.ndarray:
@@ -1139,6 +1235,9 @@ class Auftrag:
     # Merkmal einer fertigen Antwort mit ihrem Projekt (PROJEKT_VARIABLE): Ist das Projekt bei
     # der Übernahme stumm, schweigt der Auftrag (Dienst._projekt_still); leer klingt er immer
     projekt: str = ""
+    # Projekt jeder Ansage einer Sitzung (HERKUNFT_VARIABLE, sonst das Merkmal oben): Steht es
+    # bei der Übernahme nicht in der Solo-Liste, schweigt der Auftrag (Dienst._projekt_still)
+    herkunft: str = ""
     # Rest einer angehaltenen Antwort: Sätze als (satz, absatzende) statt Text, damit die
     # Absatzpausen bleiben; teilt fertig, abbruch und ergebnis mit dem Original
     fortsetzung: bool = False
@@ -1171,6 +1270,13 @@ class Auftrag:
     # einer, den das traf, und seine Endzeile trägt dann den grund abgeloest
     abloesen_ms: int = 0
     abgeloest: bool = False
+    # Feld zwischen der Anfrage (Start des Hooks in Epoch-ms, 0 ohne): ein Zwischensatz vor
+    # längerer Arbeit. Solange er nicht klingt, beendet ihn jeder Auftrag mit abloesen und jeder
+    # jüngere Zwischensatz seiner Quelle, und nach ZWISCHEN_HOECHSTENS verfällt er
+    zwischen_ms: int = 0
+    # Zwischensatz, auch ein gelieferter (dort bleibt zwischen_ms 0): am Stück rechnen und auf den
+    # Pegel der Antworten bringen (Dienst._angleichen)
+    angleichen: bool = False
 
     def vorbei(self, runde: int) -> bool:
         return self.runde != runde or self.abbruch.is_set()
@@ -1180,7 +1286,8 @@ class Auftrag:
         """Wann der Auftrag entstand, für „älter“ beim Ablösen: der Start des Hooks, sonst die
         Uhrzeit des Aufrufs aus kette, sonst der Eingang; nie nach dem Eingang. Eine
         Fortsetzung erbt die Werte ihres Originals."""
-        return min(self.abloesen_ms or self.kette_aufruf_ms or self.eingang_ms, self.eingang_ms)
+        return min(self.abloesen_ms or self.zwischen_ms or self.kette_aufruf_ms
+                   or self.eingang_ms, self.eingang_ms)
 
 
 class Warteschlange(queue.Queue):
@@ -1270,6 +1377,7 @@ class Dienst:
         self.vorrat = vorrat.Vorrat(VORRAT_ORDNER, VORRAT_SCHALTER)
         # Stand der Atemerkennung für den Schlüssel im Vorrat, gesetzt mit attenuate
         self.atem_kennung = ""
+        self._stimme_lufs: dict[str, float | None] = {}  # Lautheit der Aufnahme, _angleichen
         self.modell = None  # gesetzt vom Sprecher-Thread nach dem Laden
         # Streaming (Strom): festgestellt nach dem Laden (strom_moeglich), sonst aus, auch in
         # Tests, die den Dienst ohne Modell anlegen. atem_verstaerkung ist atem.verstaerkung,
@@ -1509,13 +1617,15 @@ class Dienst:
             liefern = _feld(anfrage, "liefern", bool, False)
             vorrang = _feld(anfrage, "vorrang", bool, False)
             projekt = _feld(anfrage, "projekt", str, "").strip()
+            herkunft = _feld(anfrage, "herkunft", str, "").strip()
             # Leer oder nicht im Text: Der Auftrag läuft wie ohne, abgewiesen wird er nicht
             fest = _feld(anfrage, "fest", str, "").strip()
             abloesen = _feld(anfrage, "abloesen", int, 0)
+            zwischen = _feld(anfrage, "zwischen", int, 0)
         except (TypeError, ValueError) as e:
             return {"ok": False, "fehler": str(e)}
-        if abloesen < 0:
-            return {"ok": False, "fehler": "abloesen darf nicht negativ sein"}
+        if abloesen < 0 or zwischen < 0:
+            return {"ok": False, "fehler": "abloesen und zwischen dürfen nicht negativ sein"}
         if liefern and (warten or conn is None):
             return {"ok": False, "fehler": "liefern geht nicht zusammen mit warten"}
         if WINDOWS and not liefern:
@@ -1539,10 +1649,12 @@ class Dienst:
         auftrag = Auftrag(text=text, stimme=stimme, tempo=tempo, mit_atem=mit_atem,
                           runde=self.runde, lauter=lauter, quelle=quelle, ansage=ansage,
                           ziel=conn if liefern else None, vorrang=vorrang and not liefern,
-                          projekt=projekt, fest_text=fest,
-                          abloesen_ms=abloesen if quelle else 0)
+                          projekt=projekt, herkunft=herkunft, fest_text=fest,
+                          abloesen_ms=abloesen if quelle else 0,
+                          zwischen_ms=zwischen if quelle and not liefern else 0,
+                          angleichen=bool(zwischen and quelle))
         self._eingang_melden(auftrag, anfrage)
-        if auftrag.abloesen_ms:
+        if auftrag.abloesen_ms or auftrag.zwischen_ms:
             # Vor dem Einreihen: Der neue Auftrag steht so nicht unter den Getroffenen
             self._abloesen(auftrag)
         if liefern:
@@ -1586,6 +1698,8 @@ class Dienst:
                  "mono_ms": round(auftrag.eingang * 1000)}
         if auftrag.abloesen_ms:
             werte["abloesen"] = True
+        if auftrag.zwischen_ms:
+            werte["zwischen"] = True
         if auftrag.kette:
             werte["kette"] = auftrag.kette
             werte["client_ms"] = auftrag.eingang_ms - auftrag.kette_aufruf_ms
@@ -1749,9 +1863,13 @@ class Dienst:
         Grenze, die _uebernehmen prüft; dann unter der Player-Sperre, wie der Stopp je Quelle,
         die wartenden, den abgeholten und den, der gerade spielt. Nur dann leert flush den
         Puffer, sonst klänge dort eine andere Antwort. Ein gelieferter Auftrag hat nie Vorrang
-        und bleibt; eine Fortsetzung teilt abbruch mit ihrem Original."""
+        und bleibt; eine Fortsetzung teilt abbruch mit ihrem Original.
+        Ebenso enden ältere Zwischensätze der Quelle, aber nur, solange sie nicht klingen: Der
+        kurze Satz endet sonst mitten im Wort. Ist neu selbst ein Zwischensatz, trifft er nur
+        ältere Zwischensätze; eine offene Rückfrage bleibt."""
         quelle, zeit = neu.quelle, neu.zeit_ms
-        if zeit > self._abgeloest.get(quelle, 0):
+        nur_zwischen = not neu.abloesen_ms
+        if not nur_zwischen and zeit > self._abgeloest.get(quelle, 0):
             self._abgeloest[quelle] = zeit
         getroffen = 0
         with self._player_sperre:
@@ -1760,8 +1878,13 @@ class Dienst:
             aktuell = self.aktuell
             for auftrag in {id(a): a for a in (*kandidaten, self.in_arbeit, aktuell)
                             if a is not None}.values():
-                if (auftrag is neu or not auftrag.vorrang or auftrag.quelle != quelle
+                if (auftrag is neu or auftrag.quelle != quelle
                         or auftrag.zeit_ms >= zeit or auftrag.vorbei(self.runde)):
+                    continue
+                if auftrag.zwischen_ms:
+                    if "eingereiht" in auftrag.zeiten:
+                        continue  # klingt schon; gesetzt unter der Player-Sperre
+                elif nur_zwischen or not auftrag.vorrang:
                     continue
                 auftrag.abgeloest = True
                 auftrag.abbruch.set()
@@ -1769,27 +1892,48 @@ class Dienst:
                 if auftrag is aktuell and auftrag.ziel is None and self.player is not None:
                     self.player.flush()
         if getroffen:
-            log.info("%d Auftrag/Aufträge mit Vorrang derselben Quelle abgelöst", getroffen)
+            log.info("%d Auftrag/Aufträge derselben Quelle abgelöst", getroffen)
+
+    def _zwischen_verfallen(self, auftrag: Auftrag) -> bool:
+        """Ob ein Zwischensatz zu alt ist, um noch zu klingen (ZWISCHEN_HOECHSTENS)."""
+        return (auftrag.zwischen_ms > 0
+                and _ms_epoch() - auftrag.zeit_ms > ZWISCHEN_HOECHSTENS * 1000)
 
     def _sprechendes_projekt(self) -> str:
         """Projekt des Auftrags, den der Dienst gerade spricht oder liefert, wie die Ansage es
-        nennt; für die Statuszeile der App. Aus dem Merkmal einer fertigen Antwort, sonst aus
-        der Ansage; leer, wenn nichts spricht oder der Auftrag keines nennt."""
+        nennt; für die Statuszeile der App. Aus dem Merkmal einer fertigen Antwort oder dem
+        Feld herkunft, sonst aus der Ansage; leer, wenn nichts spricht oder der Auftrag keines
+        nennt."""
         auftrag = self.aktuell
         if auftrag is None or not self.spricht:
             return ""
-        if auftrag.projekt:
-            return _projekt_anzeige(auftrag.projekt)
+        if auftrag.projekt or auftrag.herkunft:
+            return _projekt_anzeige(auftrag.projekt or auftrag.herkunft)
         treffer = ANSAGE_PROJEKT.fullmatch(auftrag.ansage.strip())
         return treffer.group(1) if treffer else ""
 
+    @staticmethod
+    def _wird_still(auftrag: Auftrag) -> str:
+        """Warum der Auftrag jetzt schweigen würde: "stumm" (fertige Antwort eines stummen
+        Projekts), "solo" (Projekt nicht im Solo), sonst leer."""
+        if auftrag.projekt and _projekt_stumm(auftrag.projekt):
+            return "stumm"
+        if _solo_schweigt(auftrag.herkunft or auftrag.projekt):
+            return "solo"
+        return ""
+
     def _projekt_still(self, auftrag: Auftrag) -> bool:
-        """Auftrag mit dem Merkmal einer fertigen Antwort, dessen Projekt inzwischen stumm ist:
-        endet still, bevor er beginnt; auch eine Fortsetzung. True, wenn er verworfen ist. Was
-        schon klingt, spielt zu Ende."""
-        if not auftrag.projekt or not _projekt_stumm(auftrag.projekt):
+        """Auftrag mit dem Merkmal einer fertigen Antwort, dessen Projekt inzwischen stumm ist,
+        oder mit einem Projekt, das nicht im Solo steht: endet still, bevor er beginnt; auch eine
+        Fortsetzung. True, wenn er verworfen ist. Was schon klingt, spielt zu Ende."""
+        grund = self._wird_still(auftrag)
+        if not grund:
             return False
-        log.info("Projekt %s ist stumm, Auftrag verworfen", auftrag.projekt)
+        if grund == "solo":
+            log.info("Projekt %s ist nicht im Solo, Auftrag verworfen",
+                     auftrag.herkunft or auftrag.projekt)
+        else:
+            log.info("Projekt %s ist stumm, Auftrag verworfen", auftrag.projekt)
         self._ende(auftrag, "still")
         # An Ort und Stelle: Eine Fortsetzung teilt das Ergebnis mit dem Original
         auftrag.ergebnis["abgebrochen"] = True
@@ -1803,10 +1947,13 @@ class Dienst:
         self.aktuell = auftrag
         if auftrag.quelle and auftrag.eingang <= self._gestoppt.get(auftrag.quelle, -1.0):
             auftrag.abbruch.set()
-        if (auftrag.vorrang and auftrag.quelle
+        if ((auftrag.vorrang or auftrag.zwischen_ms) and auftrag.quelle
                 and auftrag.zeit_ms < self._abgeloest.get(auftrag.quelle, 0)):
             # Ein jüngerer Auftrag derselben Quelle hat ihn schon abgelöst
             auftrag.abgeloest = True
+            auftrag.abbruch.set()
+        verfallen = not auftrag.vorbei(self.runde) and self._zwischen_verfallen(auftrag)
+        if verfallen:
             auftrag.abbruch.set()
         if auftrag.vorbei(self.runde):
             self.aktuell = None
@@ -1814,7 +1961,7 @@ class Dienst:
                 # Das Ergebnis teilt sie mit dem Original, dort stand noch nicht abgebrochen
                 auftrag.ergebnis["abgebrochen"] = True
                 log.info("Fortsetzung verworfen (gestoppt)")
-            self._ende(auftrag, "gestoppt")
+            self._ende(auftrag, "verfallen" if verfallen else "gestoppt")
             auftrag.fertig.set()
             return False
         return True
@@ -1861,6 +2008,7 @@ class Dienst:
         log.info("Modell geladen in %.1f s, Streaming %s", self.ladezeit,
                  "an" if self.strom_an else "aus")
 
+        # Je Stimme (ref_audio, ref_text, Zusatzreferenzen aus qwen.haltungen_laden)
         refs: dict[str, tuple] = {}
         while not self.ende.is_set():
             if self._mikrofon_haelt_an():
@@ -1891,7 +2039,12 @@ class Dienst:
             self._zustand_melden()
             try:
                 if auftrag.stimme not in refs:
-                    refs[auftrag.stimme] = qwen.referenz_laden(model, auftrag.stimme)
+                    refs[auftrag.stimme] = (*qwen.referenz_laden(model, auftrag.stimme),
+                                            qwen.haltungen_laden(model, auftrag.stimme))
+                    if refs[auftrag.stimme][2]:
+                        log.info("Stimme %s mit Haltungen: %s", auftrag.stimme,
+                                 ", ".join(refs[auftrag.stimme][2]))
+                ref_audio, ref_text, haltungen = refs[auftrag.stimme]
                 auftrag.beginn = time.monotonic()
                 auftrag.zeiten["beginn"] = auftrag.beginn
                 if auftrag.fest_text and auftrag.plan is None:
@@ -1902,8 +2055,8 @@ class Dienst:
                 else:
                     auftrag.text = text_mit_ansage(auftrag, self.letzte_quelle)
                 auftrag.zeiten["plan"] = time.monotonic()
-                self._sprechen(model, auftrag, *refs[auftrag.stimme],
-                               None if auftrag.mit_atem else self.attenuate)
+                self._sprechen(model, auftrag, ref_audio, ref_text,
+                               None if auftrag.mit_atem else self.attenuate, haltungen)
                 if auftrag.ergebnis.get("audio_s"):
                     self.letzte_quelle = auftrag.quelle
             except Exception as e:
@@ -2131,14 +2284,15 @@ class Dienst:
         self.atem = "an"
         return atem.attenuate
 
-    def _sprechen(self, model, auftrag: Auftrag, ref_audio, ref_text: str, attenuate) -> None:
+    def _sprechen(self, model, auftrag: Auftrag, ref_audio, ref_text: str, attenuate,
+                  haltungen: dict | None = None) -> None:
         # Gesperrt wird vor dem ersten Stück: Wartet der Auftrag, kostet das Rechnen danach
         # nur die Zeit bis zum ersten Ton, und der Stummschalter greift noch vor ihm
         gesperrt = self._sperre_nehmen(auftrag) if auftrag.ziel is None else False
         if auftrag.ziel is None:
             auftrag.zeiten["sperre"] = time.monotonic()
         try:
-            self._ausgeben(model, auftrag, ref_audio, ref_text, attenuate)
+            self._ausgeben(model, auftrag, ref_audio, ref_text, attenuate, haltungen)
         finally:
             if gesperrt:
                 self.geraetesperre.freigeben("auftrag")
@@ -2156,7 +2310,7 @@ class Dienst:
                 if gehalten is None:
                     log.warning("Sperre des Players nicht nutzbar, spiele ohne: %s", inhalt)
                     return False
-                if self.ende.is_set():
+                if self.ende.is_set() or self._zwischen_verfallen(auftrag):
                     auftrag.abbruch.set()
                 if auftrag.vorbei(self.runde):
                     return False
@@ -2171,13 +2325,15 @@ class Dienst:
 
     def _vorrang_wartet(self, auftrag: Auftrag) -> bool:
         """Ob ein Auftrag mit Vorrang einer anderen Quelle wartet, der noch gilt (nicht
-        gestoppt, nicht verworfen); Anlass, auftrag anzuhalten."""
+        gestoppt, nicht verworfen); Anlass, auftrag anzuhalten. Ein Vorrang, der bei der
+        Übernahme still bliebe (stummes Projekt, nicht im Solo), hält nichts an."""
         with self.auftraege.mutex:
             for wartend in self.auftraege.queue:
                 if (wartend.vorrang and wartend.quelle != auftrag.quelle
                         and not wartend.vorbei(self.runde)
                         and not (wartend.quelle and wartend.eingang
-                                 <= self._gestoppt.get(wartend.quelle, -1.0))):
+                                 <= self._gestoppt.get(wartend.quelle, -1.0))
+                        and not self._wird_still(wartend)):
                     return True
         return False
 
@@ -2245,9 +2401,11 @@ class Dienst:
             quelle=auftrag.quelle, ansage=auftrag.ansage, eingang=auftrag.eingang,
             fertig=auftrag.fertig, abbruch=auftrag.abbruch, ergebnis=auftrag.ergebnis,
             fortsetzung=True, plan=plan, nummer=auftrag.nummer, vorrang=auftrag.vorrang,
-            projekt=auftrag.projekt, fest=auftrag.fest, nr=auftrag.nr, kette=auftrag.kette,
-            kette_aufruf_ms=auftrag.kette_aufruf_ms, eingang_ms=auftrag.eingang_ms,
-            abloesen_ms=auftrag.abloesen_ms)
+            projekt=auftrag.projekt, herkunft=auftrag.herkunft, fest=auftrag.fest, nr=auftrag.nr,
+            kette=auftrag.kette, kette_aufruf_ms=auftrag.kette_aufruf_ms,
+            eingang_ms=auftrag.eingang_ms, abloesen_ms=auftrag.abloesen_ms,
+            zwischen_ms=auftrag.zwischen_ms,
+            angleichen=auftrag.angleichen)
         # Erst einreihen, dann als angehalten markieren: Sonst setzte niemand fertig, wenn
         # dazwischen etwas schiefginge
         self.auftraege.put(fortsetzung)
@@ -2563,13 +2721,23 @@ class Dienst:
         self.auftraege.put(auftrag)
         return True
 
-    def _ausgeben(self, model, auftrag: Auftrag, ref_audio, ref_text: str, attenuate) -> None:
+    def _ausgeben(self, model, auftrag: Auftrag, ref_audio, ref_text: str, attenuate,
+                  haltungen: dict | None = None) -> None:
         if auftrag.ziel is None:
             self._lautstaerke_setzen()
             # Der vorige Auftrag hat den Stream gestoppt, der Puffer ist leer: Der erste Block
             # danach gehört zu diesem Auftrag
             self._player_messung_zuruecksetzen()
         plan = auftrag.plan if auftrag.plan is not None else stuecke(auftrag.text)
+        # Referenz je Stück (qwen.haltungen_waehlen). Ein Zwischensatz und feste Stücke bleiben
+        # bei der Aufnahme der Stimme: Ihr Pegel und ihr Vorrat beziehen sich auf sie
+        aufnahme = (ref_audio, ref_text)
+        wahl = ["aufnahme"] * len(plan)
+        if haltungen and not auftrag.angleichen:
+            wahl = [("aufnahme" if e[0] in auftrag.fest else h) for e, h
+                    in zip(plan, qwen.haltungen_waehlen([e[0] for e in plan], haltungen),
+                           strict=True)]
+            auftrag.messung["haltungen"] = {h: wahl.count(h) for h in dict.fromkeys(wahl)}
         # Je Satz im Puffer: [Ton, Satz, Absatzende, zurückgenommen, für die Pause vorgemerkt],
         # für _anhalten und LETZTE_PCM (was der Lautsprecher bekommt). Am Dienst, damit die
         # Wache des Mikrofons zu Beginn der Pause vormerken kann (_puffer_zuruecknehmen)
@@ -2586,15 +2754,18 @@ class Dienst:
         ausgelassen = 0
         atemzuege = None if attenuate is None else 0  # None: nicht abgesenkt
         # Streamen (Strom): nicht unter Windows, vor mlx-audio 0.6.4, beim ersten Auftrag nach
-        # dem Laden, bei einem Tempo ungleich 1 (atempo liefe je Block und gäbe Nähte) und wenn
-        # der Dienst zuletzt zu langsam rechnete
+        # dem Laden, bei einem Tempo ungleich 1 (atempo liefe je Block und gäbe Nähte), wenn der
+        # Dienst zuletzt zu langsam rechnete und bei einem Zwischensatz (_angleichen braucht den
+        # ganzen Satz)
         faktor = self._strom_faktor()
         strom = (self.strom_an and not self.nach_laden and not filterkette(auftrag.tempo)
+                 and not auftrag.angleichen
                  and (faktor is None or faktor < STROM_HOECHSTENS))
         if self.strom_an and faktor is not None:
             auftrag.messung["strom_faktor"] = round(faktor, 2)
         for i, eintrag in enumerate(plan):
             satz, absatzende = eintrag[0], eintrag[1]
+            ref_audio, ref_text = aufnahme if wahl[i] == "aufnahme" else haltungen[wahl[i]]
             # Ton eines Satzes, den _anhalten fertig gerechnet aus dem Puffer zurücknahm
             vorab = eintrag[2] if len(eintrag) > 2 else None
             if auftrag.ziel is None and _stumm():
@@ -2667,7 +2838,12 @@ class Dienst:
                         atemzuege = None
                     atem += time.monotonic() - t
                 weg: list = []
-                audio = nachbearbeiten(audio, auftrag.tempo, auftrag.lauter, weg)
+                db = auftrag.lauter
+                if auftrag.angleichen:
+                    korrektur = self._angleichen(audio, auftrag.stimme)
+                    auftrag.messung.setdefault("angleichen_db", []).append(round(korrektur, 1))
+                    db += korrektur
+                audio = nachbearbeiten(audio, auftrag.tempo, db, weg)
                 if satz in auftrag.fest:
                     roh = audio
                 if "gerechnet" not in auftrag.zeiten:
@@ -2791,6 +2967,27 @@ class Dienst:
             self._strom_faktoren.append(rechnen / gerechnet_s)
         self.nach_laden = False
         self._ende(auftrag, grund, werte)
+
+    def _angleichen(self, audio: np.ndarray, stimme: str) -> float:
+        """Korrektur in dB für einen Satz, der allein klingt: auf den Pegel, den Antworten mit
+        dieser Stimme haben (ANGLEICHEN_ABSTAND zur Aufnahme der Stimme), höchstens
+        ANGLEICHEN_HOECHSTENS nach oben oder unten. Kommt zu lauter dazu, deshalb wirken
+        SPRECHEN_LAUTER und der Lautstärkeregler wie sonst. 0, wenn etwas nicht messbar ist."""
+        if stimme not in self._stimme_lufs:
+            try:
+                import soundfile
+                ton, rate = soundfile.read(str(qwen.stimme_pfad(stimme)), dtype="float32",
+                                           always_2d=True)
+                self._stimme_lufs[stimme] = lautheit(ton.mean(axis=1), rate)
+            # Breit: Der Pegel ist Beiwerk, der Satz soll auch ohne ihn klingen
+            except Exception as e:
+                log.warning("Pegel der Stimme %s nicht messbar: %s", stimme, e)
+                self._stimme_lufs[stimme] = None
+        ziel, ist = self._stimme_lufs[stimme], lautheit(audio)
+        if ziel is None or ist is None:
+            return 0.0
+        return max(-ANGLEICHEN_HOECHSTENS,
+                   min(ANGLEICHEN_HOECHSTENS, ziel + ANGLEICHEN_ABSTAND - ist))
 
     # Streaming (Strom)
     def _strom_faktor(self) -> float | None:
@@ -2970,30 +3167,33 @@ def fremden_auftrag_merken(text: str, stimme: str, quelle: str, ansage: str,
         return ""
 
 
-def _fremd_still_vermerken(kennung: str) -> None:
-    """Eintrag aus fremden_auftrag_merken als still vermerken (STILL_PROJEKT); ein Fehler
-    kostet nur den Vermerk."""
+def _fremd_still_vermerken(kennung: str, grund: str = STILL_PROJEKT) -> None:
+    """Eintrag aus fremden_auftrag_merken als still vermerken (STILL_PROJEKT, STILL_SOLO); ein
+    Fehler kostet nur den Vermerk."""
     if not kennung:
         return
     try:
-        _hook_modul().verlauf_still(kennung, STILL_PROJEKT)
+        _hook_modul().verlauf_still(kennung, grund)
     # Breit wie in fremden_auftrag_merken: Hook-Skript fehlt oder ist von einem anderen Stand
     except Exception as e:
         log.warning("Vermerk im Verlauf fehlt: %s", e)
 
 
 def projekte_befehl(args) -> int:
-    """--projekte, --projekt-stumm NAME FRIST, --projekt-laut NAME, --projekte-laut: für das
-    Hook-Skript eines Geräts mit SPRECHEN_ENTFERNT, das hier schaltet, wo die Datei liegt. Die
-    Arbeit tut das Hook-Skript (projekte_liste, projekt_stumm_schalten); hier nur der Weg über
-    sprechen.sh, das auf jedem Rechner das richtige Python wählt. Ausgabe JSON oder der Satz;
-    Exit 0, sonst 1 mit Meldung auf stderr."""
+    """--projekte, --projekt-stumm NAME FRIST, --projekt-laut NAME, --projekte-laut,
+    --projekt-solo NAME [FRIST], --projekt-solo-aus NAME, --solo-aus: für das Hook-Skript eines
+    Geräts mit SPRECHEN_ENTFERNT, das hier schaltet, wo die Dateien liegen. Die Arbeit tut das
+    Hook-Skript (projekte_liste, projekt_stumm_schalten, solo_dazu, solo_heraus,
+    solo_beenden); hier nur der Weg über sprechen.sh, das auf jedem Rechner das richtige Python
+    wählt. Ausgabe JSON oder der Satz; Exit 0, sonst 1 mit Meldung auf stderr."""
     try:
         modul = _hook_modul()
     # Breit, weil das Hook-Skript fehlen oder von einem anderen Stand sein kann
     except Exception as e:
         log.error("Hook-Skript nicht ladbar: %s", e)
         return 1
+    if args.projekt_solo or args.projekt_solo_aus is not None or args.solo_aus:
+        return _solo_befehl(modul, args)
     try:
         if args.projekte:
             try:
@@ -3022,6 +3222,36 @@ def projekte_befehl(args) -> int:
         log.error("Projekte nicht schreibbar: %s", e)
         return 1
     satz = modul.projekt_satz(" ".join(name.split()), frist)
+    modul.protokollieren(satz)
+    print(satz)
+    return 0
+
+
+def _solo_befehl(modul, args) -> int:
+    """--projekt-solo NAME [FRIST], --projekt-solo-aus NAME und --solo-aus für projekte_befehl.
+    Ohne FRIST gilt die laufende Frist (solo_dazu im Hook-Skript)."""
+    try:
+        if args.solo_aus:
+            modul.solo_beenden()
+            bis, namen = None, []
+        elif args.projekt_solo:
+            name, *rest = args.projekt_solo
+            if len(rest) > 1 or (rest and (not rest[0] or rest[0].strip("0123456789"))):
+                log.error("Frist %s ist keine Zahl", " ".join(rest))
+                return 1
+            if not name.strip():
+                log.error("Kein Projekt angegeben")
+                return 1
+            bis, namen = modul.solo_dazu(name, int(rest[0]) if rest else None)
+        else:
+            if not args.projekt_solo_aus.strip():
+                log.error("Kein Projekt angegeben")
+                return 1
+            bis, namen = modul.solo_heraus(args.projekt_solo_aus)
+    except OSError as e:
+        log.error("Solo nicht schreibbar: %s", e)
+        return 1
+    satz = modul.solo_satz(bis, namen)
     modul.protokollieren(satz)
     print(satz)
     return 0
@@ -3343,8 +3573,9 @@ def _dienst_prozess(logdatei) -> None:
     Dienst sonst mit dem Hook beendete; erlaubt der Job das nicht, ohne diese Ablösung."""
     befehl = [sys.executable, str(SCRIPT), "--dienst"]
     # Ohne Merkmal und Kennung des Auftrags, der den Dienst startet: Beide gelten je Auftrag
-    # (Felder projekt und kette)
-    env = {k: v for k, v in os.environ.items() if k not in (PROJEKT_VARIABLE, KETTE_VARIABLE)}
+    # (Felder projekt, herkunft und kette)
+    env = {k: v for k, v in os.environ.items()
+           if k not in (PROJEKT_VARIABLE, HERKUNFT_VARIABLE, KETTE_VARIABLE, ZWISCHEN_VARIABLE)}
     env["HF_HUB_VERBOSITY"] = "error"
     if not WINDOWS:
         subprocess.Popen(befehl, stdin=subprocess.DEVNULL, stdout=logdatei, stderr=logdatei,
@@ -3421,6 +3652,11 @@ def main() -> int:
                         help="Projekt stumm bis FRIST (Sekunden seit 1970)")
     gruppe.add_argument("--projekt-laut", metavar="NAME", help="Projekt wieder laut")
     gruppe.add_argument("--projekte-laut", action="store_true", help="alle Projekte wieder laut")
+    gruppe.add_argument("--projekt-solo", nargs="+", metavar="NAME [FRIST]",
+                        help="Projekt ins Solo, mit FRIST (Sekunden seit 1970) für alle, sonst "
+                             "mit der laufenden Frist")
+    gruppe.add_argument("--projekt-solo-aus", metavar="NAME", help="Projekt aus dem Solo")
+    gruppe.add_argument("--solo-aus", action="store_true", help="Solo beenden")
     parser.add_argument("--quelle", default="",
                         help="Kennung des Aufrufers, etwa eine Sitzung; --stopp mit --quelle "
                              "bricht nur deren Aufträge ab")
@@ -3440,6 +3676,10 @@ def main() -> int:
                         help="mit --quelle: Aufträge mit Vorrang dieser Quelle beenden, die vor "
                              "MS (Epoch-Millisekunden, etwa der Start des Hooks) entstanden; "
                              "eine Rückfrage ist erledigt, wenn die Sitzung weitergeht")
+    parser.add_argument("--zwischen", type=int, default=0, metavar="MS",
+                        help="mit --quelle: Zwischensatz, der um MS (Epoch-Millisekunden) "
+                             "entstand; er entfällt, solange er nicht klingt, sobald die Quelle "
+                             f"weiter ist, und nach {ZWISCHEN_HOECHSTENS} s")
     parser.add_argument("--fest", default="", metavar="TEIL",
                         help="fester Teil des Textes, etwa der Anfang einer Freigabe: Der Dienst "
                              "spielt ihn aus dem Vorrat, sobald er einmal gerechnet ist")
@@ -3455,7 +3695,8 @@ def main() -> int:
         leerlauf = args.leerlauf if args.leerlauf is not None else leerlauf_vorgabe()
         return Dienst(socket_pfad(), leerlauf).laufen()
 
-    if args.projekte or args.projekt_stumm or args.projekt_laut is not None or args.projekte_laut:
+    if (args.projekte or args.projekt_stumm or args.projekt_laut is not None or args.projekte_laut
+            or args.projekt_solo or args.projekt_solo_aus is not None or args.solo_aus):
         return projekte_befehl(args)
 
     if args.vorstart:
@@ -3517,6 +3758,18 @@ def main() -> int:
             fremden_auftrag_merken(text, args.stimme, args.quelle, args.ansage, projekt,
                                    STILL_PROJEKT)
         return STUMM_PROJEKT_RC
+    # Projekt jeder Ansage einer Sitzung, für Solo (sprechen_lassen im Hook-Skript, über ssh als
+    # env davor). Ein Hook ohne Solo schickt nur das Merkmal oben; dann gilt es, und die Antwort
+    # endet mit STUMM_PROJEKT_RC, den er kennt
+    mit_herkunft = " ".join(os.environ.get(HERKUNFT_VARIABLE, "").split())
+    herkunft = mit_herkunft or projekt
+    solo_rc = SOLO_RC if mit_herkunft else STUMM_PROJEKT_RC
+    if herkunft and not args.datei and _solo_schweigt(herkunft):
+        log.info("Projekt %s ist nicht im Solo, Auftrag nicht angenommen", herkunft)
+        if args.liefern:
+            fremden_auftrag_merken(text, args.stimme, args.quelle, args.ansage, herkunft,
+                                   STILL_SOLO)
+        return solo_rc
     neu_gestartet: list = []
     try:
         gestartet = dienst_starten(gestartet=neu_gestartet)
@@ -3539,24 +3792,38 @@ def main() -> int:
         anfrage["vorrang"] = True
     if args.abloesen > 0 and args.quelle:
         anfrage["abloesen"] = args.abloesen
+    zwischen = args.zwischen
+    if args.liefern and not zwischen and re.fullmatch(r"[0-9]{1,15}",
+                                                      os.environ.get(ZWISCHEN_VARIABLE, "")):
+        zwischen = int(os.environ[ZWISCHEN_VARIABLE])
+    if zwischen > 0 and args.quelle:
+        anfrage["zwischen"] = zwischen
     if args.fest.strip():
         anfrage["fest"] = args.fest
     if projekt and not args.datei:
         anfrage["projekt"] = projekt
+    if herkunft and not args.datei:
+        anfrage["herkunft"] = herkunft
     if args.liefern:
-        kennung = fremden_auftrag_merken(text, args.stimme, args.quelle, args.ansage, projekt)
+        kennung = fremden_auftrag_merken(text, args.stimme, args.quelle, args.ansage, herkunft)
         gezaehlt: list = []
         try:
             rc = empfangen(anfrage, sys.stdout.buffer, gezaehlt)
         except (OSError, ValueError) as e:
             log.error("Dienst antwortet nicht: %s", e)
             return 1
-        # Ohne Ton, und das Projekt ist jetzt stumm: Der Dienst hat den wartenden Auftrag bei
-        # der Übernahme verworfen (_projekt_still). Der Aufrufer vermerkt es wie oben
+        # Ohne Ton, und das Projekt ist jetzt stumm oder nicht im Solo: Der Dienst hat den
+        # wartenden Auftrag bei der Übernahme verworfen (_projekt_still). Der Aufrufer vermerkt
+        # es wie oben
         if rc == 0 and projekt and not sum(gezaehlt) and _projekt_stumm(projekt):
             log.info("Projekt %s ist stumm, Auftrag in der Warteschlange verworfen", projekt)
             _fremd_still_vermerken(kennung)
             return STUMM_PROJEKT_RC
+        if rc == 0 and herkunft and not sum(gezaehlt) and _solo_schweigt(herkunft):
+            log.info("Projekt %s ist nicht im Solo, Auftrag in der Warteschlange verworfen",
+                     herkunft)
+            _fremd_still_vermerken(kennung, STILL_SOLO)
+            return solo_rc
         return rc
     if args.datei:
         try:

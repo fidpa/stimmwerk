@@ -122,6 +122,28 @@ class Nachbearbeitung(unittest.TestCase):
         self.assertLessEqual(np.max(np.abs(laut)), 10 ** (self.s.LIMIT_DB / 20) + 1e-6)
         self.assertAlmostEqual(float(laut[rate]), 0.1 * 10 ** (6 / 20), places=4)
 
+    def test_negativ_macht_leiser(self):
+        import numpy as np
+        ton = np.full(1000, 0.5, np.float32)
+        self.assertTrue(np.allclose(self.s.anheben(ton, -6.0), 0.5 * 10 ** (-6 / 20)))
+
+    def test_lautheit_nach_ebu_r128(self):
+        # Ein Sinus mit 997 Hz und Vollausschlag hat in Mono -3,01 LUFS (ITU-R BS.1770)
+        import numpy as np
+        for rate in (24000, 48000):
+            sinus = np.sin(2 * np.pi * 997 * np.arange(2 * rate) / rate)
+            for db in (0, -20):
+                wert = self.s.lautheit((sinus * 10 ** (db / 20)).astype(np.float32), rate)
+                self.assertAlmostEqual(wert, db - 3.01, delta=0.1)
+            # Stille zählt nicht mit, tiefes Brummen kaum
+            mit_stille = np.concatenate([sinus * 0.1, np.zeros(3 * rate)])
+            self.assertAlmostEqual(self.s.lautheit(mit_stille, rate), -23.0, delta=0.6)
+            brummen = np.sin(2 * np.pi * 20 * np.arange(2 * rate) / rate)
+            self.assertLess(self.s.lautheit(brummen, rate), -12)
+        self.assertIsNone(self.s.lautheit(np.zeros(24000, np.float32)))
+        self.assertIsNone(self.s.lautheit(np.zeros(0, np.float32)))
+        self.assertIsNotNone(self.s.lautheit(np.full(2400, 0.5, np.float32)))
+
     def test_tempo_ohne_ffmpeg_ueber_wsola_und_meldet_es(self):
         import numpy as np
         ton = np.zeros(2400, dtype=np.float32)
@@ -1683,6 +1705,104 @@ class Abloesen(unittest.TestCase):
             self.dienst._ende(frage, "fertig")
         self.assertEqual(self._endzeilen(protokoll)[0]["grund"], "fertig")
 
+    def _zwischensatz(self, quelle: str = "a", zeit: int = 0, **weitere):
+        return self.s.Auftrag(text="Ich sehe nach.", stimme="erzaehler", tempo=1.0, mit_atem=True,
+                              runde=self.dienst.runde, quelle=quelle, eingang_ms=self.T + 60_000,
+                              zwischen_ms=self.T + zeit, **weitere)
+
+    def test_zwischensatz_entfaellt_wenn_die_sitzung_weiter_ist(self):
+        wartend, fremd = self._zwischensatz(), self._zwischensatz("b")
+        for x in (wartend, fremd):
+            self.dienst.auftraege.put(x)
+        # Übernommen, aber noch ohne Ton: Auch er entfällt
+        rechnet = self.dienst.aktuell = self._zwischensatz(zeit=1)
+        self.dienst._abloesen(self._auftrag(zeit=10))
+        for x in (wartend, rechnet):
+            self.assertTrue(x.abgeloest and x.vorbei(self.dienst.runde))
+        self.assertFalse(fremd.vorbei(self.dienst.runde))
+        # Einer, der den Stop überholt hat, endet bei der Übernahme
+        spaet = self._zwischensatz(zeit=5)
+        with self.assertLogs("sprechdienst", "INFO") as protokoll:
+            self.assertFalse(self.dienst._uebernehmen(spaet))
+        self.assertEqual(self._endzeilen(protokoll)[0]["grund"], "abgeloest")
+
+    def test_klingender_zwischensatz_spielt_zu_ende(self):
+        klingt = self.dienst.aktuell = self._zwischensatz()
+        klingt.zeiten["eingereiht"] = time.monotonic()
+        player = self.dienst.player = PufferPlayer()
+        player.queue_audio(self.np.ones(10, self.np.float32))
+        self.dienst._abloesen(self._auftrag(zeit=10))
+        self.assertFalse(klingt.vorbei(self.dienst.runde))
+        self.assertEqual(player.buffered_samples(), 10)
+
+    def test_juengerer_zwischensatz_ersetzt_nur_zwischensaetze(self):
+        alt, frage, antwort = (self._zwischensatz(), self._auftrag(vorrang=True),
+                               self._auftrag(zeit=1))
+        for x in (alt, frage, antwort):
+            self.dienst.auftraege.put(x)
+        self.dienst._abloesen(self._zwischensatz(zeit=10))
+        self.assertTrue(alt.vorbei(self.dienst.runde))
+        for x in (frage, antwort):
+            self.assertFalse(x.vorbei(self.dienst.runde))
+        self.assertTrue(self.dienst._uebernehmen(frage))  # keine Grenze für spätere Rückfragen
+
+    def test_zwischensatz_verfaellt(self):
+        for alter, uebernommen in ((1, True), (self.s.ZWISCHEN_HOECHSTENS + 1, False)):
+            with self.subTest(alter=alter), \
+                    unittest.mock.patch.object(self.s, "_ms_epoch",
+                                               return_value=self.T + alter * 1000), \
+                    self.assertLogs("sprechdienst", "INFO") as protokoll:
+                self.s.log.info("damit assertLogs auch ohne Endzeile etwas hat")
+                self.assertEqual(self.dienst._uebernehmen(self._zwischensatz()), uebernommen)
+                self.assertEqual([z["grund"] for z in self._endzeilen(protokoll)],
+                                 [] if uebernommen else ["verfallen"])
+        # Beim Warten auf den Player eines anderen Rechners ebenso
+        self.dienst.geraetesperre = unittest.mock.Mock()
+        self.dienst.geraetesperre.nehmen.return_value = (False, "")
+        satz = self._zwischensatz()  # T liegt lange zurück
+        self.assertFalse(self.dienst._sperre_nehmen(satz))
+        self.assertTrue(satz.abbruch.is_set())
+
+    def test_zwischensatz_im_protokoll(self):
+        anfrage = {"cmd": "sprich", "text": "Ich sehe nach.", "quelle": "a",
+                   "stimme": self.s.qwen.DEFAULT_VOICE}
+        for wert in ("1", True, -1):
+            self.assertFalse(self.dienst._bearbeiten({**anfrage, "zwischen": wert})["ok"], wert)
+        with self.assertLogs("sprechdienst", "INFO") as protokoll:
+            self.assertTrue(self.dienst._bearbeiten({**anfrage, "zwischen": self.T})["ok"])
+        self.assertIn('"zwischen": true', "\n".join(protokoll.output))
+        self.dienst._bearbeiten({**anfrage, "quelle": "", "zwischen": self.T})
+        self.assertEqual([(a.zwischen_ms, a.angleichen) for a in self._reihe()],
+                         [(self.T, True), (0, False)])
+
+    def test_gelieferter_zwischensatz_wird_nur_angeglichen(self):
+        # Ob er noch gilt, entscheidet das Hook-Skript; der Dienst löst ihn nicht ab
+        auftraege = []
+        with unittest.mock.patch.object(self.dienst, "_liefern",
+                                        side_effect=lambda a, conn: auftraege.append(a)):
+            self.dienst._bearbeiten({"cmd": "sprich", "text": "Ich sehe nach.", "quelle": "a",
+                                     "stimme": self.s.qwen.DEFAULT_VOICE, "liefern": True,
+                                     "zwischen": self.T}, unittest.mock.Mock())
+        self.assertEqual([(a.zwischen_ms, a.angleichen) for a in auftraege], [(0, True)])
+
+    def test_zeitpunkt_aus_der_umgebung_nur_mit_liefern(self):
+        def anfrage(*args, wert="1797000000000"):
+            with unittest.mock.patch.object(self.s, "dienst_starten", return_value=True), \
+                    unittest.mock.patch.object(self.s, "fremden_auftrag_merken",
+                                               return_value=""), \
+                    unittest.mock.patch.object(self.s, "empfangen", return_value=0) as liefern, \
+                    unittest.mock.patch.object(self.s, "senden",
+                                               return_value={"ok": True}) as spielen, \
+                    unittest.mock.patch.dict(os.environ, {self.s.ZWISCHEN_VARIABLE: wert}), \
+                    unittest.mock.patch.object(sys, "argv", ["sprechdienst.py", *args,
+                                                             "Ich sehe nach."]):
+                self.s.main()
+            return (liefern if liefern.called else spielen).call_args.args[0]
+
+        self.assertEqual(anfrage("--quelle", "a", "--liefern")["zwischen"], 1797000000000)
+        self.assertNotIn("zwischen", anfrage("--quelle", "a"))
+        self.assertNotIn("zwischen", anfrage("--quelle", "a", "--liefern", wert="morgen"))
+
 
 class Abfrage:
     """Ersatz für mikrofon.py in der Wache: Gerät und Prozesse stellt der Test. Mit einmal
@@ -2511,6 +2631,163 @@ class ProjektStumm(FremderVerlauf):
         self.assertFalse(self.datei.exists())
 
 
+class Solo(FremderVerlauf):
+    """Solo: Ein Aufruf mit Projekt (SPRECHEN_HERKUNFT, von einem Hook ohne Solo
+    SPRECHEN_PROJEKT), das nicht in der Liste steht, schweigt vor dem Start des Dienstes; der
+    Dienst verwirft einen wartenden Auftrag bei der Übernahme, und ein stiller Vorrang hält
+    nichts an. Erbt Umgebung und Verlauf von FremderVerlauf, nicht dessen Tests."""
+
+    def setUp(self):
+        super().setUp()
+        self.datei = self.tmp / ".cache" / "stimmwerk" / self.s.SOLO_PROJEKTE
+        self.datei.parent.mkdir(parents=True, exist_ok=True)
+        self.datei.write_text(f"{int(time.time()) + 600}\tDta agent\n", encoding="utf-8")
+        patch = unittest.mock.patch.object(self.s, "LETZTE_PCM", self.datei.with_name("letzte.pcm"))
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    # Die geerbten Tests liefen sonst doppelt
+    test_auftrag_eines_anderen_geraets = None
+    test_nur_ueber_ssh_mit_quelle_und_nicht_vom_eigenen_hook = None
+    test_wiederholung_aus_dem_verlauf_kein_neuer_eintrag = None
+    test_fehlendes_hook_skript_kostet_nur_den_eintrag = None
+    test_liefern_schreibt_vor_dem_ton = None
+
+    def _main(self, *argv: str, **umgebung: str):
+        with unittest.mock.patch.object(sys, "argv", ["sprechdienst.py", *argv]), \
+                unittest.mock.patch.dict(os.environ, umgebung), \
+                unittest.mock.patch.object(self.s, "dienst_starten", return_value=True) as start, \
+                unittest.mock.patch.object(self.s, "empfangen", return_value=0) as empfangen:
+            return self.s.main(), start, empfangen
+
+    def _auftrag(self, dienst, **felder):
+        return self.s.Auftrag(text="Hallo.", stimme="erzaehler", tempo=1.0, mit_atem=True,
+                              runde=dienst.runde, quelle="abc", **felder)
+
+    def test_konstanten_wie_im_hook_skript(self):
+        hook = self.s._hook_modul()
+        self.assertEqual((hook.SOLO_PROJEKTE, hook.HERKUNFT_VARIABLE, hook.SOLO_RC,
+                          hook.STILL_SOLO),
+                         (self.s.SOLO_PROJEKTE, self.s.HERKUNFT_VARIABLE, self.s.SOLO_RC,
+                          self.s.STILL_SOLO))
+        # Dieselbe Regel: späteste Frist, Schlüssel wie beim Projekt
+        jetzt = int(time.time())
+        self.datei.write_text(f"{jetzt - 5}\ta\n{jetzt + 600}\tDta agent\n", encoding="utf-8")
+        for name in ("a", "dta-agent", "b", ""):
+            self.assertEqual(self.s._solo_schweigt(name), hook.solo_schweigt(name), name)
+
+    def test_herkunft_ausserhalb_ueber_ssh(self):
+        rc, start, empfangen = self._main("--liefern", "--quelle", "abc", "--ansage", "Aus B.",
+                                          "Welche Farbe?", SPRECHEN_HERKUNFT="b")
+        self.assertEqual(rc, self.s.SOLO_RC)
+        start.assert_not_called()
+        empfangen.assert_not_called()
+        [eintrag] = self._eintraege()
+        self.assertEqual((eintrag["projekt"], eintrag["still"], eintrag["text"]),
+                         ("b", "solo", "Welche Farbe?"))
+
+    def test_hook_ohne_solo_bekommt_den_bekannten_code(self):
+        # Nur das Merkmal einer fertigen Antwort: still, aber mit STUMM_PROJEKT_RC
+        rc, start, _ = self._main("--liefern", "--quelle", "abc", "Hallo.", SPRECHEN_PROJEKT="b")
+        self.assertEqual(rc, self.s.STUMM_PROJEKT_RC)
+        start.assert_not_called()
+        self.assertEqual(self._eintraege()[0]["still"], "solo")
+
+    def test_im_solo_ohne_projekt_oder_abgelaufen_normal(self):
+        for umgebung in ({"SPRECHEN_HERKUNFT": "dta-agent"}, {}, {"SPRECHEN_HERKUNFT": ""}):
+            rc, start, empfangen = self._main("--liefern", "--quelle", "abc", "Hallo.",
+                                              **umgebung)
+            self.assertEqual(rc, 0, umgebung)
+            start.assert_called_once()
+            self.assertEqual(empfangen.call_args.args[0].get("herkunft"),
+                             umgebung.get("SPRECHEN_HERKUNFT") or None, umgebung)
+        self.datei.write_text(f"{int(time.time()) - 1}\tDta agent\n", encoding="utf-8")
+        rc, start, _ = self._main("--liefern", "--quelle", "abc", "Hallo.", SPRECHEN_HERKUNFT="b")
+        self.assertEqual(rc, 0)
+
+    def test_in_der_warteschlange_verworfen(self):
+        def verworfen(anfrage, ausgabe, gezaehlt):
+            self.datei.write_text(f"{int(time.time()) + 600}\tDta agent\n", encoding="utf-8")
+            return 0
+
+        self.datei.write_text("", encoding="utf-8")
+        argv = ["sprechdienst.py", "--liefern", "--quelle", "abc", "Hallo."]
+        with unittest.mock.patch.object(sys, "argv", argv), \
+                unittest.mock.patch.dict(os.environ, {self.s.HERKUNFT_VARIABLE: "b"}), \
+                unittest.mock.patch.object(self.s, "dienst_starten", return_value=True), \
+                unittest.mock.patch.object(self.s, "empfangen", side_effect=verworfen):
+            self.assertEqual(self.s.main(), self.s.SOLO_RC)
+        [eintrag] = self._eintraege()
+        self.assertEqual(eintrag["still"], "solo")
+
+    def test_dienst_verwirft_auch_eine_fortsetzung(self):
+        dienst = self.s.Dienst(Path(tempfile.gettempdir()) / "unbenutzt.sock", 60)
+        auftrag = self._auftrag(dienst, herkunft="b")
+        self.assertTrue(dienst._projekt_still(auftrag))
+        self.assertTrue(auftrag.ergebnis["abgebrochen"])
+        self.assertFalse(dienst._projekt_still(self._auftrag(dienst, herkunft="dta-agent")))
+        self.assertFalse(dienst._projekt_still(self._auftrag(dienst)))
+        # Ein älterer Hook: nur das Merkmal einer fertigen Antwort
+        self.assertTrue(dienst._projekt_still(self._auftrag(dienst, projekt="b")))
+        # Die Fortsetzung einer angehaltenen Antwort behält die Herkunft
+        original = self._auftrag(dienst, herkunft="b")
+        with unittest.mock.patch.object(dienst, "auftraege") as auftraege, \
+                unittest.mock.patch.object(dienst, "_vorrang_wartet", return_value=True):
+            auftraege.mutex = threading.Lock()
+            auftraege.queue = []
+            self.assertTrue(dienst._anhalten(original, [("Zwei.", False)], []))
+        fortsetzung = auftraege.put.call_args.args[0]
+        self.assertEqual(fortsetzung.herkunft, "b")
+
+    def test_stiller_vorrang_haelt_nichts_an(self):
+        dienst = self.s.Dienst(Path(tempfile.gettempdir()) / "unbenutzt.sock", 60)
+        laufend = self._auftrag(dienst, herkunft="dta-agent")
+        wartend = self._auftrag(dienst, herkunft="b", vorrang=True)
+        wartend.quelle = "xyz"
+        dienst.auftraege.put(wartend)
+        self.assertFalse(dienst._vorrang_wartet(laufend))
+        self.datei.unlink()
+        self.assertTrue(dienst._vorrang_wartet(laufend))
+
+    def test_status_nennt_die_herkunft(self):
+        dienst = self.s.Dienst(Path(tempfile.gettempdir()) / "unbenutzt.sock", 60)
+        dienst.aktuell = self._auftrag(dienst, herkunft="dta-agent")
+        dienst.spricht = True
+        self.assertEqual(dienst._sprechendes_projekt(), "Dta agent")
+
+    def test_dienst_startet_ohne_herkunft(self):
+        with unittest.mock.patch.dict(os.environ, {self.s.HERKUNFT_VARIABLE: "b"}), \
+                unittest.mock.patch.object(self.s.subprocess, "Popen") as popen:
+            self.s._dienst_prozess(None)
+        self.assertNotIn(self.s.HERKUNFT_VARIABLE, popen.call_args.kwargs["env"])
+
+    def test_optionen_fuer_das_hook_skript(self):
+        def aufruf(*argv: str):
+            with unittest.mock.patch.object(sys, "argv", ["sprechdienst.py", *argv]), \
+                    unittest.mock.patch("builtins.print") as ausgabe:
+                rc = self.s.main()
+            return rc, ausgabe.call_args.args[0] if ausgabe.call_args else ""
+
+        frist = int(time.time()) + 900
+        rc, satz = aufruf("--projekt-solo", "notizen", str(frist))
+        self.assertEqual(rc, 0)
+        self.assertIn("Solo für Dta agent und Notizen", satz)
+        rc, _ = aufruf("--projekt-solo", "b")
+        self.assertEqual(rc, 0)
+        self.assertEqual({z.split("\t")[0] for z in
+                          self.datei.read_text(encoding="utf-8").splitlines()}, {str(frist)})
+        self.assertEqual(aufruf("--projekt-solo", "b", "bald")[0], 1)
+        self.assertEqual(aufruf("--projekt-solo", "b", "1", "2")[0], 1)
+        self.assertEqual(aufruf("--projekt-solo-aus", "b")[0], 0)
+        self.assertNotIn("\tb\n", self.datei.read_text(encoding="utf-8"))
+        rc, liste = aufruf("--projekte")
+        self.assertEqual(json.loads(liste)["solo_bis"], frist)
+        rc, satz = aufruf("--solo-aus")
+        self.assertEqual((rc, satz), (0, "Gesprächsmodus: Solo beendet, alle Projekte sprechen "
+                                         "wieder."))
+        self.assertFalse(self.datei.exists())
+
+
 @unittest.skipUnless(ABHAENGIG, "numpy und soundfile fehlen")
 class Datei(unittest.TestCase):
     """--datei: Der gelieferte Ton landet als MP3 (über soundfile, ohne MP3 dort als WAV) im
@@ -2621,6 +2898,52 @@ class Liefern(unittest.TestCase):
         self.assertEqual(int(werte[-1]), 0)  # Pause am Ende
         self.assertTrue(auftrag.ergebnis["geliefert"])
         self.assertFalse(auftrag.ergebnis["abgebrochen"])
+
+    def _referenzen(self, auftrag) -> list[str]:
+        """Auftrag mit Zusatzreferenzen ausgeben; die ref_audio je gerechnetem Stück."""
+        def lesen():
+            while self.aufrufer.recv(65536):
+                pass
+
+        leser = threading.Thread(target=lesen, daemon=True)
+        leser.start()
+        haltungen = {"fragend": ("F", "f"), "erzaehlend": ("E", "e"),
+                     "nachdenklich": ("N", "n")}
+        stueck = self.np.zeros(self.rate // 10, self.np.float32)
+        with unittest.mock.patch.object(self.s.qwen, "synthesize_chunk",
+                                        return_value=stueck) as chunk:
+            self.dienst._sprechen(None, auftrag, "G", "g", None, haltungen)
+        self.dienst_seite.shutdown(2)  # SHUT_RDWR: der Leser sieht dann das Ende
+        leser.join(timeout=5)
+        for aufruf in chunk.call_args_list:
+            self.assertEqual(aufruf.args[3], aufruf.args[2].lower())
+        return [aufruf.args[2] for aufruf in chunk.call_args_list]
+
+    HALTUNGEN_TEXT = ("Das ist der erste Satz, lang genug für ein Stück. Und hier kommt ein "
+                      "zweiter, ebenso langer Satz. Passt dir das morgen, oder lieber übermorgen "
+                      "früh? Dann schreibe ich es mir gleich in den Kalender.")
+
+    def test_referenz_je_stueck(self):
+        auftrag = self._auftrag(self.HALTUNGEN_TEXT)
+        self.assertEqual(self._referenzen(auftrag), ["G", "E", "F", "N"])
+        self.assertEqual(auftrag.messung["haltungen"],
+                         {"aufnahme": 1, "erzaehlend": 1, "fragend": 1, "nachdenklich": 1})
+
+    def test_zwischensatz_bei_der_grundaufnahme(self):
+        auftrag = self._auftrag(self.HALTUNGEN_TEXT)
+        auftrag.angleichen = True
+        self.assertEqual(self._referenzen(auftrag), ["G"] * 4)
+        self.assertNotIn("haltungen", auftrag.messung)
+
+    def test_festes_stueck_bei_der_grundaufnahme(self):
+        # Sein Ton geht in den Vorrat, dessen Schlüssel die Aufnahme der Stimme hasht; die
+        # übrigen Stücke behalten ihre Wahl
+        auftrag = self._auftrag(self.HALTUNGEN_TEXT)
+        auftrag.fest = {"Und hier kommt ein zweiter, ebenso langer Satz.": "kennung"}
+        with self.assertLogs("sprechdienst", "INFO"):
+            self.assertEqual(self._referenzen(auftrag), ["G", "G", "F", "N"])
+        self.assertEqual(auftrag.messung["haltungen"],
+                         {"aufnahme": 2, "fragend": 1, "nachdenklich": 1})
 
     def test_geschlossener_aufrufer_bricht_den_auftrag_ab(self):
         self.aufrufer.close()
@@ -3333,6 +3656,39 @@ class Streamen(unittest.TestCase):
         laut = np.flatnonzero(np.abs(eingereiht[0]) > self.s.TON_SCHWELLE)[0]
         self.assertGreaterEqual(len(eingereiht[0]) - laut, self.s.STROM_VORLAUF * 24000)
         self.assertAlmostEqual(zeile["stille_ms"], 150, delta=20)
+
+    def test_zwischensatz_am_stueck_und_so_laut_wie_die_stimme(self):
+        np, s = self.np, self.s
+        sinus = np.sin(2 * np.pi * 440 * np.arange(48000) / 24000).astype(np.float32)
+        ziel = -23.0 + s.ANGLEICHEN_ABSTAND
+        self.dienst._stimme_lufs["erzaehler"] = -23.0
+        for daneben, rest in ((0, 0), (-4, 0), (4, 0), (-10, -10 + s.ANGLEICHEN_HOECHSTENS),
+                              (10, 10 - s.ANGLEICHEN_HOECHSTENS)):
+            for lauter in (0.0, 8.0):
+                with self.subTest(daneben=daneben, lauter=lauter):
+                    ton = sinus * 10 ** ((ziel + daneben - s.lautheit(sinus)) / 20)
+                    eingereiht, zeile = self._sprechen(
+                        self._auftrag(angleichen=True, zwischen_ms=1, lauter=lauter),
+                        lambda satz: self.fail("gestreamt"), ton)
+                    # lauter kommt wie bei jeder Antwort dazu
+                    self.assertAlmostEqual(s.lautheit(eingereiht[0][:48000]), ziel + rest + lauter,
+                                           delta=0.2)
+                    self.assertAlmostEqual(zeile["angleichen_db"][0], rest - daneben, delta=0.1)
+        # Eine Antwort bleibt, wie sie ist
+        eingereiht, zeile = self._sprechen(self._auftrag(), lambda satz: self._gen(sinus * 0.05))
+        self.assertAlmostEqual(float(np.abs(np.concatenate(eingereiht)).max()), 0.05, places=3)
+        self.assertNotIn("angleichen_db", zeile)
+
+    def test_angleichen_ohne_messbaren_pegel(self):
+        np, s = self.np, self.s
+        with self.assertLogs("sprechdienst", "WARNING"):
+            self.assertEqual(self.dienst._angleichen(self._ton(), "gibt-es-nicht"), 0.0)
+        self.dienst._stimme_lufs["erzaehler"] = -23.0
+        self.assertEqual(self.dienst._angleichen(np.zeros(24000, np.float32), "erzaehler"), 0.0)
+        # Die Aufnahme jeder Stimme im Repo ist messbar
+        for stimme in sorted(p.stem for p in s.qwen.VOICES_DIR.glob("*.wav")):
+            self.dienst._angleichen(self._ton(), stimme)
+            self.assertTrue(-30 < self.dienst._stimme_lufs[stimme] < -14, stimme)
 
     def test_letzte_ausgabe_und_audio_wie_eingereiht(self):
         ton = self._ton()

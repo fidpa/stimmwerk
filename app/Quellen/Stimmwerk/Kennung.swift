@@ -38,6 +38,9 @@ enum Kennung {
     /// Vermerk im Verlauf, wenn eine Antwort still blieb, weil ihr Projekt stumm ist
     /// (STILL_PROJEKT im Hook-Skript)
     static let stillProjekt = "projekt"
+    /// Vermerk im Verlauf und Feld still in projekte --json, wenn ein Projekt wegen Solo
+    /// schweigt (STILL_SOLO im Hook-Skript)
+    static let stillSolo = "solo"
 
     /// SF Symbols der Menüeinträge, alle ab macOS 13 vorhanden (Mindest-macOS ist 15)
     static let symbolStatus = "waveform"
@@ -78,6 +81,8 @@ enum Kennung {
     /// Ordner des Stummschalters (player_sperre in claude_sprechen.py)
     static let stummOrdner = home.appendingPathComponent(".cache/stimmwerk")
     static let stummDatei = "stumm"
+    /// Solo-Liste im selben Ordner (SOLO_PROJEKTE in claude_sprechen.py)
+    static let soloDatei = "solo-projekte"
     /// Lautstärke dieses Geräts in Prozent, im selben Ordner (LAUTSTAERKE in claude_sprechen.py)
     static let lautstaerkeDatei = "lautstaerke"
     /// Schalter der Pause bei belegtem Mikrofon, im selben Ordner (MIKROFON in

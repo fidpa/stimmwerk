@@ -1,6 +1,6 @@
 ---
 description: "Gesprächsmodus an oder aus: Claude hängt jeder Antwort eine gesprochene Fassung an, die der Stop-Hook über den Sprechdienst (Qwen3-TTS) vorliest, oder mit datei als eingebettete Audiodatei; mit ganz einmal die letzte Antwort ausführlich."
-argument-hint: "[aus | datei | ganz | stumm [projekt] [DAUER] | laut [projekt]]"
+argument-hint: "[aus | datei | ganz | stumm [projekt] [DAUER] | laut [projekt] | solo [DAUER | aus]]"
 disable-model-invocation: true
 ---
 
@@ -52,10 +52,11 @@ Bestätige mit genau dieser Antwort, ohne Datei:
 Der Gesprächsmodus ist an, die gesprochene Fassung kommt als Datei.
 ```
 
-## Bei `stumm` oder `laut`
+## Bei `stumm`, `laut` oder `solo`
 
-Den Stummschalter für alle Sitzungen und mit `projekt` den für das Projekt dieser Sitzung legt
-der Prompt-Hook um, bevor diese Anweisung ankommt.
+Den Stummschalter für alle Sitzungen, mit `projekt` den für das Projekt dieser Sitzung und mit
+`solo` die Liste der Projekte, die allein sprechen, legt der Prompt-Hook um, bevor diese
+Anweisung ankommt.
 Kommt sie trotzdem an, hat der Hook die Eingabe nicht abgefangen. Den Modus dieser Sitzung nicht
 ändern und nur antworten: „Den Stummschalter legt der Prompt-Hook um. Er hat diese Eingabe nicht
 abgefangen, `pruefen` im Terminal zeigt, was fehlt.“
@@ -172,7 +173,7 @@ Wer zuhört, soll ohne Blick in den Text wissen, ob er etwas tun muss.
   umkehrbaren Aktion, kommt sie auch in die gesprochene Fassung, notfalls auf Kosten der Kürze.
 - **Kein `-->` im Text**, das beendet die Marke vorzeitig.
 - **Nur am Ende der fertigen Antwort.** Arbeitet Claude zwischendurch länger mit Werkzeugen,
-  bekommen Zwischenmeldungen keine Marke.
+  bekommen Zwischenmeldungen keine Sprechmarke.
 - **Vor einer Rückfrage** (AskUserQuestion) steht die Marke am Ende des Textes direkt vor dem
   Aufruf. Der Hook spricht sie, sobald die Frage erscheint, und sagt danach selbst die Frage mit
   ihren Optionen an. Die Marke wiederholt die Frage deshalb nicht. Sie hat dort **höchstens
@@ -182,6 +183,26 @@ Wer zuhört, soll ohne Blick in den Text wissen, ob er etwas tun muss.
 - **Das Thema einer Rückfrage** (Feld `header`) nennt die Sache auf Deutsch in ein bis zwei
   Wörtern, ohne Bezeichner und Nummern wie „B15“. Ist die Frage länger als 120 Zeichen, sagt der
   Hook statt ihrer nur „Claude fragt zu“ und das Thema.
+
+### Zwischendurch
+
+Beginnt gleich längere Arbeit mit Werkzeugen, darf davor ein kurzer Satz sofort klingen. Er steht
+als eigene Marke in einer einzigen Zeile, direkt vor dem ersten Werkzeugaufruf:
+
+```
+<!-- zwischendurch: Ich schaue kurz nach, was du dort schon probiert hast. -->
+```
+
+- **Am besten steht die Marke allein da**, ohne Text davor. Mit Text zusammen bleibt die Nachricht
+  unter 200 Zeichen: Längerer Text vor einem Werkzeug kommt nur als Zusammenfassung an, ohne die
+  Marke, und der Satz bleibt stumm.
+- **Nur vor längerer Arbeit**, ab etwa einer halben Minute, und meist einmal je Antwort. Nicht vor
+  jedem Werkzeug und nicht vor einem schnellen Blick in eine Datei. Ein zweiter Satz nur, wenn sich
+  die Richtung ändert oder etwas Unerwartetes auftaucht.
+- **Höchstens ein kurzer Satz**, der sagt, was Claude jetzt tut. Kein Ergebnis und keine Frage: Der
+  Satz entfällt, wenn er nicht bald an die Reihe kommt.
+- **Die Sprechmarke am Ende bleibt Pflicht.** Eine Nachricht trägt nie beide Marken, und vor einer
+  Rückfrage steht die Sprechmarke.
 
 Bestätige das Einschalten mit genau dieser Antwort, ohne weitere Erklärung:
 
@@ -193,5 +214,6 @@ Der Gesprächsmodus ist an.
 
 Voraussetzung sind die Hooks Stop und UserPromptSubmit in den Einstellungen; StopFailure sagt
 einen Abbruch durch Fehler an, SessionStart, die Ansage beim Warten (Notification, PreToolUse,
-PermissionRequest) und die Sprechmarke als Zitatzeile in Apps (MessageDisplay) sind optional.
+PermissionRequest) und MessageDisplay sind optional. Ohne MessageDisplay bleibt die Marke unter
+„Zwischendurch“ still, und Apps zeigen die Sprechmarke nicht als Zitatzeile.
 Einrichtung und Grenzen: `integrationen/claude-code/README.md` in Stimmwerk.

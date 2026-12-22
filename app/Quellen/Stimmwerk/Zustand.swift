@@ -8,6 +8,9 @@
 // pünktlich, deshalb liest die App sie zur Frist einmal neu, mit einem Timer auf die Wanduhr,
 // der auch den Ruhezustand übersteht, und nach dem Aufwachen. Das ist kein Takt. Die Regeln
 // sind die von stumm_lesen im Hook-Skript; die App wertet nur die Zahl gegen die Uhr aus.
+// Ebenso solo-projekte im selben Ordner, für das Symbol: Solo gilt bis zur spätesten Frist
+// der Zeilen (solo_lesen im Hook-Skript). Ausnahme von „keine Logik in Swift“ wie die Frist
+// von stumm: Ein Aufruf des Kerns bei jeder Änderung im Ordner kostete einen Python-Start.
 import AppKit
 import Darwin
 import Foundation
@@ -23,6 +26,8 @@ final class Zustand {
     private(set) var stumm = false
     /// Ende der Frist des Stummschalters; nil ohne Frist oder wenn nicht stumm
     private(set) var stummBis: Date?
+    /// Ende von Solo; nil, wenn kein Solo gilt
+    private(set) var soloBis: Date?
     var geaendert: (() -> Void)?
     private var quellen: [DispatchSourceFileSystemObject] = []
     private var fristTimer: DispatchSourceTimer?
@@ -63,14 +68,35 @@ final class Zustand {
             neuGestoert = objekt["ausgabe_gestoert"] is [String: Any]
         }
         let (neuStumm, neuBis) = Zustand.stummLesen()
-        fristStellen(neuBis)
-        if neu != lage || neuGestoert != gestoert || neuStumm != stumm || neuBis != stummBis {
+        let neuSolo = Zustand.soloLesen()
+        fristStellen([neuBis, neuSolo].compactMap { $0 }.min())
+        if neu != lage || neuGestoert != gestoert || neuStumm != stumm || neuBis != stummBis
+            || neuSolo != soloBis {
             lage = neu
             gestoert = neuGestoert
             stumm = neuStumm
             stummBis = neuBis
+            soloBis = neuSolo
             geaendert?()
         }
+    }
+
+    /// Ende von Solo wie solo_lesen im Hook-Skript: die späteste Frist der Zeilen FRIST<TAB>NAME;
+    /// ohne Datei, unlesbar, ohne gültige Zeile oder vorbei nil
+    static func soloLesen(jetzt: Date = Date()) -> Date? {
+        let pfad = Kennung.stummOrdner.appendingPathComponent(Kennung.soloDatei).path
+        guard let daten = FileManager.default.contents(atPath: pfad),
+              let text = String(data: daten, encoding: .utf8) else { return nil }
+        let fristen = text.split(separator: "\n").compactMap { zeile -> Double? in
+            let teile = zeile.split(separator: "\t", maxSplits: 1)
+            guard teile.count == 2, !teile[0].isEmpty,
+                  teile[0].allSatisfy({ $0 >= "0" && $0 <= "9" }),
+                  !teile[1].trimmingCharacters(in: .whitespaces).isEmpty else { return nil }
+            return Double(teile[0])
+        }
+        guard let spaeteste = fristen.max() else { return nil }
+        let bis = Date(timeIntervalSince1970: spaeteste)
+        return bis > jetzt ? bis : nil
     }
 
     /// Stummschalter wie stumm_lesen im Hook-Skript: ohne Datei laut; die zweite Zeile ist die

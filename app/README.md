@@ -57,7 +57,8 @@ Schritt der Einrichtung ruft einen Befehl des Kerns auf und liest dessen JSON:
 | Menü „Tempo“ | `claude_sprechen.py einstellen SPRECHEN_TEMPO=… --json` |
 | Menü „Stumm“, „Stopp“, „Nochmal“ | `claude_sprechen.py taste-stumm`, `taste-stopp`, `nochmal` |
 | Menü „Stumm für“ | `claude_sprechen.py taste-stumm 5m` bis `taste-stumm 360m` |
-| Menü „Projekte“ | `claude_sprechen.py projekte --json`; ein Klick auf ein Projekt `projekt-stumm NAME 60m` (Dauer aus dem Kopf des Menüs, 5m bis 360m) oder `projekt-laut NAME`, „Alle wieder laut“ `projekt-laut --alle`; das Projekt in der Statuszeile aus dem Status des Dienstes (Feld `projekt`) |
+| Menü „Projekte“ | `claude_sprechen.py projekte --json`; ein Klick auf ein Projekt `projekt-stumm NAME 60m` (Dauer aus dem Kopf des Menüs, 5m bis 360m) oder `projekt-laut NAME`, „Alle wieder laut“ `projekt-laut --alle`; mit ⌥ `projekt-solo NAME 60m`, ohne Dauer, wenn schon ein Solo gilt (Feld `solo_bis`), oder `projekt-solo-aus NAME`, „Solo beenden“ `projekt-solo-aus --alle`; rechte Spalte aus den Feldern `solo` und `still`; das Projekt in der Statuszeile aus dem Status des Dienstes (Feld `projekt`) |
+| Symbol bei Solo | die Datei `solo-projekte` unter `~/.cache/stimmwerk`, beobachtet wie `stumm`; nur die höchste Pfeife bleibt kräftig, solange die späteste Frist darin nicht vorbei ist |
 | Regler „Lautstärke“ | `claude_sprechen.py lautstaerke 0` bis `lautstaerke 100`, je mit `--json` |
 | Menü „Pause bei Mikrofon“ | `claude_sprechen.py mikrofon an --json`, `mikrofon aus --json` |
 | Menü „Andere Töne dämpfen“ | `claude_sprechen.py daempfen an --json`, `daempfen aus --json`; solange an, läuft `daempfen wache` aus dem Bundle |

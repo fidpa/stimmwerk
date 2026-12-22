@@ -6,6 +6,57 @@ dokumentiert.
 Das Format orientiert sich an [Keep a Changelog](https://keepachangelog.com/de/1.1.0/),
 und dieses Projekt folgt [Semantic Versioning](https://semver.org/lang/de/).
 
+## [0.51.0] - 2026-12-22: Solo, Zwischensätze und mehrere Stimmen je Projekt
+
+### Hinzugefügt
+
+- **Solo: nur ausgewählte Projekte hören.** `/sprechen solo 2h` nimmt das Projekt der Sitzung
+  ins Solo, `/sprechen solo` in einer weiteren Sitzung nimmt deren Projekt mit der laufenden Frist
+  dazu, `/sprechen solo aus` beendet es. Bis zur Frist schweigt aus allen anderen Projekten alles,
+  auch Rückfragen, Freigaben, Abbrüche und ein Projekt, das zum ersten Mal antwortet. Bisher
+  musste jedes andere Projekt einzeln stumm geschaltet werden. Still gebliebene Ansagen, auch
+  feste Sätze wie „Claude wartet auf deine Freigabe.“, stehen mit dem Vermerk „Solo“ im Verlauf.
+  Die Stummliste gilt weiter und gewinnt; wer ein Projekt ins Solo nimmt, nimmt es aus der
+  Stummliste. Im Terminal `projekt-solo NAME [DAUER]` und `projekt-solo-aus NAME | --alle`,
+  `projekte --json` mit den Feldern `solo_bis`, `solo` und `still`, `pruefen` meldet ein
+  laufendes Solo. In der Mac-App wird ein Eintrag im Menü „Projekte“ mit ⌥ zu „Solo: Name“, oben
+  steht dann „Solo beenden“, und im Symbol der Menüleiste bleibt nur die höchste Pfeife kräftig.
+  Jede Ansage gibt ihr Projekt als `SPRECHEN_HERKUNFT` mit, über ssh als `env` vor `sprechen.sh`;
+  das rechnende Gerät antwortet auf eine still gebliebene mit Exit 77. Ein Hook mit älterem
+  Stand reicht `/sprechen solo` an Claude weiter, ohne Solo zu schalten; seine fertigen
+  Antworten schweigen trotzdem (ab v0.38.0), seine Rückfragen klingen.
+- **Zwischensatz vor längerer Arbeit.** Eine eigene Marke `<!-- zwischendurch: … -->` vor dem
+  ersten Werkzeugaufruf spricht der Hook MessageDisplay sofort. Er entfällt, wenn die Antwort,
+  eine Rückfrage oder ein neuerer Zwischensatz derselben Sitzung vor ihm dran ist oder er länger
+  als 20 s wartet. Der Dienst bringt ihn auf den Pegel der Antworten derselben Stimme (EBU R 128,
+  höchstens 6 dB), weil ein einzelner kurzer Satz dem Modell mal lauter, mal leiser gerät; dafür
+  rechnet er ihn am Stück, und der erste Ton kam im Median nach 2,1 s statt nach 1,3 s (sieben
+  Sätze, Mac mini M4 Pro, 22.12.2026). `SPRECHEN_ZWISCHENDURCH=0` schaltet ihn ab,
+  `sprechen.sh --zwischen MS` ist der Weg dafür. Ohne MessageDisplay lässt der SessionStart-Hook
+  die Regel weg.
+- **Mehrere Stimmen je Projekt, Wahl je Antwort.** `SPRECHEN_STIMMEN='notizen=erzaehler,dozent'`
+  gibt einem Projekt mehrere Stimmen; die erste spricht, eine Marke `<!-- sprechen dozent: … -->`
+  wählt eine der übrigen für diese Antwort, auch für die Ansage vor einer Rückfrage und für
+  `nochmal`. Eine Stimme, die nicht in der Liste des Projekts steht, zählt nicht.
+- **Private Stimmen im Gesprächsmodus.** `SPRECHEN_STIMME` und `SPRECHEN_STIMMEN` kennen jetzt
+  auch Stimmen aus dem privaten Ordner (`~/.config/stimmwerk/stimmen/` oder `$STIMMWERK_STIMMEN`),
+  `pruefen` ebenso. Die Mac-App reicht `STIMMWERK_STIMMEN` an den Dienst weiter.
+- **Zusatzreferenzen einer Stimme.** Im Ordner `<name>/` neben `<name>.wav` dürfen bis zu drei
+  weitere Aufnahmen derselben Stimme liegen, `fragend`, `nachdenklich` und `erzaehlend`. Der
+  Sprechdienst nimmt für ein Stück mit Frage die fragende, für die übrigen reihum die Aufnahme
+  selbst, die erzählende und die nachdenkliche; mit nur einer Aufnahme beginnt jeder Satz mit
+  derselben Melodie. In zwei Hörproben vom 22.12.2026 stieg bei einer Stimme mit wenig Tonumfang
+  der Umfang um rund 1,5 Halbtöne, bei einer mit 7 bis 8 Halbtönen brachte es nichts. Die
+  Endzeile `Auftrag:` im Protokoll zählt unter `haltungen`, welche Aufnahme wie oft sprach.
+  `vorlesen.sh` nutzt weiter nur `<name>.wav`.
+
+### Gemessen
+
+- **Ganze Absätze und eine Wiederholungsstrafe von 1,2 statt 1,5** gegen den mechanischen Klang
+  (README, „Verworfene Wege“): In einer blinden Hörprobe mit zwei Stimmen gewann die Strafe von
+  1,2 nie, Absätze und der heutige Stand je einmal, der Tonumfang blieb gleich. Es bleibt bei Satz
+  für Satz, weil Vorrang und Anhalten sonst erst am Absatzende greifen.
+
 ## [0.50.0] - 2026-12-20: Private Stimmen und weichere Satzenden
 
 ### Hinzugefügt
@@ -1718,6 +1769,7 @@ es die Referenz bei jedem Satz neu kodiert.
 - **Test der Hörfassung** mit einem selbst erzeugten Test-PDF und erwarteter Ausgabe von
   `hoerfassung.py` und `pruefen.py`, als eigener Job in der CI
 
+[0.51.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.51.0
 [0.50.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.50.0
 [0.49.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.49.0
 [0.48.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.48.0

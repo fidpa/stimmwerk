@@ -48,7 +48,7 @@ struct Kern: Equatable {
         let eigene = ProcessInfo.processInfo.environment
         var env = ["PATH": Kennung.pfad, "LANG": eigene["LANG"] ?? "de_DE.UTF-8"]
         for name in ["HOME", "USER", "LOGNAME", "TMPDIR", "SSH_AUTH_SOCK", "CLAUDE_CONFIG_DIR",
-                     "XDG_CONFIG_HOME", "HF_HOME"] {
+                     "XDG_CONFIG_HOME", "HF_HOME", "STIMMWERK_STIMMEN"] {
             if let wert = eigene[name] { env[name] = wert }
         }
         return env

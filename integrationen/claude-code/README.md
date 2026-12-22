@@ -10,7 +10,7 @@ zu Ende sprechen; „Psst“ als einzige Eingabe bricht sie ab.
 | Teil | Datei | Aufgabe |
 |---|---|---|
 | Sprechdienst | `sprechen.sh`, `werkzeuge/sprechdienst.py` | hält das Modell geladen, spricht Satz für Satz, Stopp je Sitzung |
-| Hook-Skript | `claude_sprechen.py` | Stop: Sprechmarke aus der Antwort an `sprechen.sh`, auf Wunsch über ssh und an das zuletzt benutzte Gerät; UserPromptSubmit: `--stopp` bei einem Stoppwort; StopFailure: Ansage, wenn ein Fehler der API den Zug abbricht; SessionStart (optional): Modus von Anfang an; PreToolUse, PermissionRequest und Notification (optional): Ansage, wenn Claude fragt oder auf eine Freigabe wartet; MessageDisplay (optional): Sprechmarke in Apps wie T3 Code als Zitatzeile zeigen; Stop und die Ansagen schreiben jede Sprechmarke in den Verlauf, Stop dazu die ganze Antwort; `nochmal --ganz`: die ganze Antwort zum Hören aufbereitet; `pruefen`: Einrichtung prüfen |
+| Hook-Skript | `claude_sprechen.py` | Stop: Sprechmarke aus der Antwort an `sprechen.sh`, auf Wunsch über ssh und an das zuletzt benutzte Gerät; UserPromptSubmit: `--stopp` bei einem Stoppwort; StopFailure: Ansage, wenn ein Fehler der API den Zug abbricht; SessionStart (optional): Modus von Anfang an; PreToolUse, PermissionRequest und Notification (optional): Ansage, wenn Claude fragt oder auf eine Freigabe wartet; MessageDisplay (optional): Sprechmarke in Apps wie T3 Code als Zitatzeile zeigen und einen Zwischensatz vor längerer Arbeit sprechen; Stop und die Ansagen schreiben jede Sprechmarke in den Verlauf, Stop dazu die ganze Antwort; `nochmal --ganz`: die ganze Antwort zum Hören aufbereitet; `pruefen`: Einrichtung prüfen |
 | Command | `sprechen.md` | `/sprechen` schaltet den Modus ein, `/sprechen datei` auf Audiodateien in der Antwort um, `/sprechen aus` wieder aus; `/sprechen ganz` lässt Claude die letzte Antwort einmal ausführlich sprechen |
 
 Im Gesprächsmodus schreibt Claude ans Ende jeder Antwort einen HTML-Kommentar
@@ -58,7 +58,7 @@ Ziel, und der Link bleibt. Laufende Sitzungen übernehmen geänderte Hooks meist
 |---|---|
 | `--immer-an` | zusätzlich der SessionStart-Hook (siehe „Optional: immer an“ unten) |
 | `--ansage-warten` | zusätzlich die Hooks PreToolUse, PermissionRequest und Notification (siehe „Optional: Ansage, wenn Claude wartet“) |
-| `--anzeige` | zusätzlich der Hook MessageDisplay (siehe „Sprechmarke in Apps zeigen“) |
+| `--anzeige` | zusätzlich der Hook MessageDisplay (siehe „Sprechmarke in Apps zeigen“ und „Zwischensatz“) |
 | `--umstellen` | Einträge einer anderen Installation (ein zweiter Klon, die Mac-App) auf diese umstellen; ohne die Option meldet der Befehl sie als Konflikt und ändert nichts |
 | `--anwenden [PRÜFWERT]` | schreiben; ohne Prüfwert mit dem Stand beim Aufruf |
 | `--json` | Ergebnis als JSON, für die Mac-App |
@@ -279,6 +279,7 @@ ihn beendet; den nächsten Start übernimmt der Hook.
 | Ausgabe abbrechen | nur ein Stoppwort eingeben: „Psst“, „Pst“, „Still“ oder „Ruhe“, Satzzeichen egal; Claude bekommt es nicht. Oder `./sprechen.sh --stopp` |
 | Alle Sitzungen auf allen Geräten still, etwa für ein Meeting | `/sprechen stumm`, mit Frist `/sprechen stumm 1h` oder `/sprechen stumm bis 17:30`; zurück mit `/sprechen laut`. Claude bekommt beides nicht, siehe unten |
 | Ein Projekt eine Weile nicht hören, die anderen schon | `/sprechen stumm projekt 30m` für das Projekt dieser Sitzung, zurück mit `/sprechen laut projekt`; in der Mac-App das Menü „Projekte“. Rückfragen, Freigaben und Abbrüche kommen durch, siehe unten |
+| Eine Weile nur ein Projekt hören, auch neue schweigen | `/sprechen solo 2h` in einer Sitzung dieses Projekts, `/sprechen solo` in einer weiteren nimmt deren Projekt dazu; zurück mit `/sprechen solo aus`. In der Mac-App ⌥ im Menü „Projekte“. Aus allen anderen Projekten schweigt alles, auch Rückfragen, siehe unten |
 | Die letzte Antwort ganz hören, etwa wenn du nicht vor dem Bildschirm sitzt | `/sprechen ganz`: Claude spricht sie einmal ausführlich, bis rund 600 Wörter, Tabellen als Sätze; der Modus bleibt. Im Modus aus, im Datei-Modus, bei stummem Gerät oder Projekt antwortet nur der Hook. Ohne Zug an Claude: `nochmal --ganz` (siehe Verlauf) oder in der Mac-App ⌥ im Menü „Verlauf“ |
 | Weiterfragen | einfach eingeben: Die laufende Antwort spricht zu Ende, die nächste folgt danach |
 | Dienst beenden | `./sprechen.sh --beenden`; sonst endet er 20 Minuten nach dem letzten Auftrag (Eingaben ohne gesprochene Antwort zählen nicht; einstellbar mit `SPRECHDIENST_LEERLAUF`) |
@@ -420,6 +421,43 @@ spricht. Im Terminal: `projekte`, `projekt-stumm NAME DAUER` und `projekt-laut N
   Antwort nicht mit; seine Antworten klingen trotz stummem Projekt. Dort liest der Hook
   `/sprechen stumm projekt 30m` als `stumm` für alle Geräte, ohne Frist.
 
+**Nur ausgewählte Projekte: Solo.** `/sprechen solo 2h` nimmt das Projekt dieser Sitzung ins
+Solo. Bis zur Frist sprechen nur Projekte im Solo, alle anderen schweigen, auch ein Projekt, das
+in dieser Zeit zum ersten Mal antwortet. `/sprechen solo` in einer Sitzung eines anderen
+Projekts nimmt es dazu. Ohne Dauer gilt dann die laufende Frist, mit Dauer eine neue für alle.
+Läuft noch kein Solo, gilt ohne Dauer `SPRECHEN_STUMM_DAUER`, sonst eine Stunde. Die Dauer
+versteht dieselben Formen wie oben, und Solo gilt nie ohne Frist. `/sprechen solo aus` beendet
+Solo, aus jeder Sitzung, auch aus einer stillen. In der Mac-App wird im Menü „Projekte“ jeder
+Eintrag mit gedrückter Wahltaste ⌥ zu „Solo: Name“. Gilt Solo schon, nimmt ein Klick das Projekt
+mit der laufenden Frist dazu, sonst für die Dauer oben im Menü. „Solo beenden“ steht dann ganz
+oben, der Titel nennt die Frist („Projekte (Solo bis 17:30)“), und rechts steht „solo“ oder bei
+einem Projekt, das deshalb schweigt, „still“ mit der Zeit seiner letzten Antwort. Im Symbol der
+Menüleiste bleibt nur die höchste Pfeife kräftig. Im Terminal: `projekt-solo NAME [DAUER]` und
+`projekt-solo-aus NAME` (oder `--alle`).
+
+- **Was schweigt:** aus jedem anderen Projekt alles: fertige Antworten, Zwischensätze,
+  Rückfragen, Freigaben und Abbrüche. Ein Projekt, das auf dich wartet, hörst du also nicht.
+  Jede still gebliebene Ansage steht deshalb im Verlauf mit dem Vermerk „Solo“, auch ein fester
+  Satz wie „Claude wartet auf deine Freigabe.“. `nochmal` und der Verlauf spielen sie, `nochmal
+  --ganz` ohne Nummer übergeht sie. Was kein Projekt hat (`nochmal`, der Verlauf, `vorlesen.sh`,
+  `sprechen.sh` von Hand), klingt immer.
+- **Mit stumm:** Die Stummliste gilt weiter, und stumm gewinnt: Ein Projekt im Solo, das stumm
+  ist, schweigt bei fertigen Antworten. Wer ein Projekt ins Solo nimmt, nimmt es aus der
+  Stummliste. `/sprechen laut` und `/sprechen laut projekt` heben Solo nicht auf; in einer
+  stillen Sitzung sagen sie und `/sprechen ganz` dazu, dass Solo gilt.
+- **Ab wann und wo es gilt:** wie oben beim stummen Projekt. Die Liste liegt als
+  `~/.cache/stimmwerk/solo-projekte` auf dem Gerät, das rechnet; jede Ansage gibt ihr Projekt
+  dafür als Merkmal `SPRECHEN_HERKUNFT` mit, über ssh als `env` vor `sprechen.sh`. Verwirft der
+  Dienst eine Ansage, die bei ihm wartete und die er selbst abspielen sollte, steht sie im
+  Verlauf ohne den Vermerk „Solo“; still bleibt sie trotzdem.
+- **Welches Projekt:** der Ordnername, wie oben. Ein Worktree mit eigenem Ordnernamen ist ein
+  eigenes Projekt und schweigt, bis du es dazunimmst. Das Menü zeigt höchstens 20 Projekte; ein
+  weiteres nimmst du mit `/sprechen solo` in seiner Sitzung dazu.
+- **Ältere Stände:** Ein Hook ohne Solo schickt das Merkmal nicht mit. Seine fertigen Antworten
+  schweigen trotzdem, wenn er das Merkmal der stummen Projekte schickt (ab v0.38.0), seine
+  Rückfragen, Freigaben und Abbrüche klingen. Dort geht `/sprechen solo` an Claude, ohne Solo
+  zu schalten.
+
 **Warum „Stopp“ kein Stoppwort ist:** Mit „Stopp“ hält man oft Claude selbst an, etwa in einer
 Oberfläche, die Eingaben während einer laufenden Antwort weiterreicht. Das Wort soll dann bei
 Claude ankommen und nicht vom Hook abgefangen werden. Bis v0.6.1 brach jede neue Eingabe die
@@ -435,7 +473,7 @@ gilt Folgendes anders:
 
 - **`$sprechen` statt `/sprechen`.** Codex nimmt jede Eingabe mit `/` am Anfang als eigenen
   Befehl und lehnt `/sprechen` ab, bevor ein Hook sie sieht. `$sprechen` mit denselben Argumenten
-  (`aus`, `datei`, `stumm`, `laut`, auch `stumm projekt`) reicht Codex unverändert weiter. Das Hook-Skript erkennt beide
+  (`aus`, `datei`, `stumm`, `laut`, auch `stumm projekt` und `solo`) reicht Codex unverändert weiter. Das Hook-Skript erkennt beide
   Formen, wenn sie die ganze Eingabe sind. `$sprechen ganz` gibt es in Codex nicht, der Hook
   antwortet darauf mit einem Satz.
 - **Der SessionStart-Hook ist Pflicht.** Den Command `sprechen.md` kennt Codex nicht, die Regeln
@@ -446,8 +484,8 @@ gilt Folgendes anders:
   sie erst aus, wenn du sie in `/hooks` geprüft und freigegeben hast.
 - **Keine Ansage beim Warten.** Notification gibt es in Codex nicht. `frage` und `freigabe` sind
   dort nicht geprüft.
-- **Keine Sprechmarke als Zitatzeile.** MessageDisplay gibt es in Codex nicht, `marke an` wirkt
-  dort nicht.
+- **Keine Sprechmarke als Zitatzeile und kein Zwischensatz.** MessageDisplay gibt es in Codex
+  nicht: `marke an` wirkt dort nicht, und eine Marke `zwischendurch` bleibt still.
 - **Hooks in `~/.codex` gelten auch für `codex exec`.** Ein Skript, das Codex ohne Oberfläche
   aufruft, bekäme dann die Regeln und spräche seine Antworten. Solche Aufrufe setzen
   `SPRECHEN_AUS=1`; Codex reicht seine Umgebung an die Hooks weiter.
@@ -498,12 +536,13 @@ Player in `SPRECHEN_PLAYER` mit vollem Pfad angeben, `~/bin/player` fände der H
 
 | Variable | Standard | Bedeutung |
 |---|---|---|
-| `SPRECHEN_STIMME` | `kollege` | Stimme aus `stimmen/`, sachlicher Gesprächston; `kollegin` klingt ebenso mit einer Frauenstimme |
-| `SPRECHEN_STIMMEN` | leer | eigene Stimme je Projekt, Paare `Projekt=Stimme`, siehe unten |
+| `SPRECHEN_STIMME` | `kollege` | Stimme aus `stimmen/` oder dem privaten Ordner, sachlicher Gesprächston; `kollegin` klingt ebenso mit einer Frauenstimme |
+| `SPRECHEN_STIMMEN` | leer | eigene Stimme je Projekt, Paare `Projekt=Stimme` oder `Projekt=Stimme,Stimme` zur Wahl je Antwort, siehe unten |
 | `SPRECHEN_ANSAGE` | leer | `0`: kein „Aus <Projekt>.“, wenn eine andere Sitzung spricht als zuletzt |
 | `SPRECHEN_TEMPO` | `1.0` | Sprechtempo, 0.5 bis 2.0; nur mit 1.0 streamt der Dienst; in der Mac-App im Menü „Tempo“ wählbar |
 | `SPRECHEN_LAUTER` | `8` | Anhebung in dB, 0 bis 15, mit Limiter |
 | `SPRECHEN_UNTERBRECHEN` | leer | `1`: jede neue Eingabe bricht die laufende Ausgabe ab, wie bis v0.6.1 |
+| `SPRECHEN_ZWISCHENDURCH` | leer | `0`: kein Zwischensatz vor längerer Arbeit, auch ohne die Regel dazu beim Sitzungsbeginn, siehe „Zwischensatz“ unten |
 | `SPRECHEN_AUS` | leer | `1`: alle Hooks tun nichts, für Dienste ohne Nutzer: kein Modus von Anfang an, kein Ton, kein Stoppwort |
 | `SPRECHEN_ENTFERNT`, `SPRECHEN_ENTFERNT_REPO`, `SPRECHEN_PLAYER` | leer | Fernbetrieb, siehe unten |
 | `SPRECHEN_GERAETE`, `SPRECHEN_LEERLAUF` | leer, `1800` | Gerätewahl, siehe unten |
@@ -515,13 +554,31 @@ Player in `SPRECHEN_PLAYER` mit vollem Pfad angeben, `~/bin/player` fände der H
 jedes genannte Projekt mit seiner Stimme sprechen, alle anderen mit `SPRECHEN_STIMME`. Projekt ist
 der Ordnername, den auch die Ansage nennt (letzter Teil von `CLAUDE_PROJECT_DIR`), groß oder klein
 geschrieben. Mitgeliefert sind sechs Stimmen, `andacht`, `dozent`, `erzaehler`, `kollege`, `kollegin` und `marketing`;
-eigene kommen nach `stimmen/` dazu. Stimmen aus dem privaten Ordner (`~/.config/stimmwerk/stimmen/`,
-README, „Eigene Stimme“) kennt der Gesprächsmodus nicht. Die Ansage „Aus <Projekt>.“ bleibt, solange
-`SPRECHEN_ANSAGE=0` sie nicht abschaltet. Ein Teil ohne `=` oder eine Stimme, die es in `stimmen/`
-nicht gibt, meldet `pruefen` als Fehler; der Hook spricht dann mit `SPRECHEN_STIMME`, statt zu
-schweigen. Im Fernbetrieb prüft keiner der beiden die Stimme, denn sie liegt in `stimmen/` auf dem
-Mac aus `SPRECHEN_ENTFERNT`. Die Zeile gehört auf jedes Gerät, auf dem die Sitzungen laufen, denn der Stop-Hook dort
+eigene kommen nach `stimmen/` dazu. Eine Stimme, die nicht ins Repo gehört, liegt im privaten Ordner
+(`~/.config/stimmwerk/stimmen/` oder `$STIMMWERK_STIMMEN`, README, „Eigene Stimme“); dann steht ihr
+Name nur dort und in dieser Zeile. Ein Ordner aus `$STIMMWERK_STIMMEN` muss auch in der Umgebung des
+Sprechdienstes stehen (die App gibt die Variable weiter, ein Dienst, den ein anderes Gerät über ssh
+startet, liest `.zshrc` nicht); sonst kennt der Dienst die Stimme nicht, und die Antwort bleibt
+stumm. Der Ordner unter `~/.config` braucht keine Variable. Die Ansage „Aus <Projekt>.“ bleibt, solange
+`SPRECHEN_ANSAGE=0` sie nicht abschaltet. Ein Teil ohne `=` oder eine Stimme, die es weder in
+`stimmen/` noch im privaten Ordner gibt, meldet `pruefen` als Fehler; der Hook spricht dann mit
+`SPRECHEN_STIMME`, statt zu schweigen. Im Fernbetrieb prüft keiner der beiden die Stimme, denn sie
+liegt auf dem Mac aus `SPRECHEN_ENTFERNT`. Die Zeile gehört auf jedes Gerät, auf dem die Sitzungen laufen, denn der Stop-Hook dort
 wählt die Stimme. Der Datei-Modus nutzt weiter die Stimme und das Tempo, die `sprechen.md` nennt.
+
+**Stimme je Antwort:** Ein Projekt darf mehrere Stimmen haben, durch Komma getrennt:
+`SPRECHEN_STIMMEN='notizen=erzaehler,dozent'`. Die erste spricht. Nennt die Sprechmarke eine der
+übrigen vor dem Doppelpunkt, spricht diese Antwort mit ihr:
+
+```
+<!-- sprechen dozent: Die Gliederung steht, das erste Kapitel fehlt noch. -->
+```
+
+Eine Stimme, die nicht in der Liste des Projekts steht, zählt nicht; dann spricht die erste. So
+zieht eine Marke in einem anderen Projekt keine private Stimme. Wann welche Stimme passt, sagt
+die `CLAUDE.md` des Projekts; `sprechen.md` erwähnt die Wahl nicht, weil sie nur in Projekten mit
+mehreren Stimmen gilt. Auch die Ansage vor einer Rückfrage und `nochmal` nutzen die gewählte
+Stimme.
 
 **Dienst länger warm halten:** Nach dem Ende des Dienstes lädt der nächste Auftrag das Modell
 neu. Der erste Ton kam dann im Protokoll eines Macs nach rund 6 Sekunden statt nach rund 2
@@ -847,6 +904,42 @@ sind.
 - **Nur diesen Hook entfernen:** den Eintrag `MessageDisplay` in `~/.claude/settings.json` von
   Hand löschen; `austragen` nimmt alle Hooks heraus.
 
+## Zwischensatz: ein kurzer Satz vor längerer Arbeit
+
+Beginnt Claude längere Arbeit mit Werkzeugen, kann davor ein kurzer Satz sofort klingen, etwa „Ich
+schaue kurz nach, was du dort schon probiert hast.“ Claude schreibt ihn als eigene Marke vor dem
+ersten Werkzeugaufruf:
+
+```
+<!-- zwischendurch: Ich schaue kurz nach, was du dort schon probiert hast. -->
+<!-- zwischendurch dozent: Ich schaue kurz nach, was du dort schon probiert hast. -->
+```
+
+Die zweite Form nennt eine Stimme; sie gilt nur, wenn `SPRECHEN_STIMMEN` sie dem Projekt zuordnet.
+Den Satz spricht der Hook MessageDisplay, den `eintragen --anzeige` einträgt (Abschnitt oben),
+unabhängig von `marke an`. Mit `marke an` steht er in Apps ebenso als Zeile mit 🔊. Fehlt der Hook,
+lässt der SessionStart-Hook die Regel dazu weg. `SPRECHEN_ZWISCHENDURCH=0` schaltet die Sätze ab.
+
+- **Er entfällt, wenn er zu spät käme.** Solange er noch nicht klingt, verwerfen ihn die fertige
+  Antwort, eine Rückfrage, eine Freigabe und ein neuerer Zwischensatz derselben Sitzung, ebenso
+  eine Wartezeit von mehr als 20 s. Klingt er schon, spielt er zu Ende. Spielt ein anderes Gerät
+  (Fernbetrieb, Gerätewahl), prüft der Hook das zuletzt, bevor die Übertragung beginnt.
+- **Er klingt so laut wie eine Antwort.** Ein einzelner kurzer Satz gerät dem Modell mal lauter, mal
+  leiser. Der Dienst misst deshalb seine Lautheit (EBU R 128) und bringt ihn auf den Pegel, den
+  Antworten mit dieser Stimme haben, um höchstens 6 dB nach oben oder unten. `SPRECHEN_LAUTER` und
+  der Lautstärkeregler gelten wie sonst. Dafür rechnet der Dienst den Satz am Stück statt zu
+  streamen: Der erste Ton kam im Median nach 2,1 s statt nach 1,3 s (gemessen am 22.12.2026 mit
+  sieben Sätzen auf einem Mac mini M4 Pro).
+- **Er ersetzt keine Antwort.** Die Sprechmarke am Ende bleibt Pflicht; fehlt sie, spricht der
+  Stop-Hook den Ersatzsatz. Trägt eine Nachricht beide Marken, klingt nur die Sprechmarke.
+- **Stumm und `/sprechen aus` gelten auch hier**, ebenso `/sprechen datei`. Im Verlauf steht der
+  Satz mit; `nochmal --ganz` ohne Nummer übergeht ihn.
+- **Die Nachricht muss kurz sein**, Text und Marke zusammen unter 200 Zeichen. Längerer Text vor
+  einem Werkzeugaufruf kommt bei Claude Code nur als Zusammenfassung an, und die Marke fehlt darin
+  (gemessen am 22.12.2026 an Transkripten aus acht Tagen und in T3 Code mit Claude Code 2.1.353).
+- **Subagenten sprechen keine Zwischensätze:** Ihr Text löst MessageDisplay nicht aus.
+- **Im Terminal** muss die Marke in einer Zeile stehen, weil der Hook dort Zeile für Zeile läuft.
+
 ## Andere Töne dämpfen
 
 Nur mit der Mac-App, standardmäßig aus. Eingeschaltet im Menü der App („Andere Töne dämpfen“)
@@ -947,7 +1040,8 @@ dem Projekt aus der Ansage „Aus …“. Das andere Gerät braucht dafür kein 
 Verlaufs neu (`nochmal N`), legt der Mac dafür keinen neuen an. Antworten, die dort still
 blieben, rechnet der Mac nicht und kennt sie deshalb nicht. Feste Sätze wie „Claude wartet auf deine Freigabe.“
 kommen nicht hinein. Der Ersatzsatz einer Antwort ohne Marke kommt hinein, damit sich gerade
-diese Antwort ganz vorlesen lässt.
+diese Antwort ganz vorlesen lässt. Ebenso ein fester Satz, der wegen Solo still bleibt: Er ist
+dann der einzige Hinweis, dass ein Projekt auf dich wartet.
 
 **Ganze Antwort.** Der Stop-Hook schreibt zur Marke die ganze Antwort in den Eintrag, auch bei
 einem stummen Projekt und nach einer Rückfrage, deren Marke schon klang. Nicht für den Zug von
@@ -1048,7 +1142,7 @@ unter `env`, darüber die vor dem Befehl des Stop-Hooks. Je Zeile meldet er:
 | `Rechnen` | mit `SPRECHEN_ENTFERNT`: ob ssh antwortet, Stand des Klons dort und Zustand des Dienstes; sonst der Dienst hier. `aus` ist kein Fehler, der erste Auftrag startet ihn |
 | `Player` | im Fernbetrieb der Player hier |
 | `Gerät` | je Gerät aus `SPRECHEN_GERAETE`: Leerlaufzeit und Player, oder dass ssh nicht antwortet. Ein schlafendes Gerät ist nur ein Hinweis, solange ein anderes antwortet |
-| `Stumm` | als Hinweis jedes stumme Gerät, seit wann und bis wann, und eine abgelaufene Frist, deren Datei noch liegt; als Hinweis jedes stumme Projekt mit Frist (nur auf dem Gerät, das rechnet), als Fehler eine unlesbare `stumm-projekte`; als Fehler ein `SPRECHEN_STUMM_DAUER` in der Datei, das keine Dauer ist, als Hinweis eines in `settings.json`, wo es nicht gilt |
+| `Stumm` | als Hinweis jedes stumme Gerät, seit wann und bis wann, und eine abgelaufene Frist, deren Datei noch liegt; als Hinweis jedes stumme Projekt mit Frist (nur auf dem Gerät, das rechnet), als Fehler eine unlesbare `stumm-projekte`; als Hinweis ein laufendes Solo mit Frist und Projekten, als Fehler eine unlesbare `solo-projekte`; als Fehler ein `SPRECHEN_STUMM_DAUER` in der Datei, das keine Dauer ist, als Hinweis eines in `settings.json`, wo es nicht gilt |
 | `Lautstärke` | als Hinweis eine Lautstärke dieses Geräts unter 100 %, bei 0 % mit „also still“ |
 | `Mikrofon` | nur mit `mikrofon an`: ob der Dienst hier gerade angehalten hat und von wem, sonst was `mikrofon.py` meldet; als Hinweis, wo die Pause nicht wirkt (kein eigener Dienst, kein macOS ab 14.2) oder ein laufender Dienst sie noch nicht kennt; als Fehler ein Kern ohne `mikrofon.py` |
 | `Dämpfen` | nur mit `daempfen an`, als Hinweis: wie laut andere Töne beim Sprechen bleiben und ob die Mac-App gerade dämpft; ohne laufende Wache, dass es nur mit der App wirkt; bei laufendem SoundSource, dass es ruht und warum; außerhalb von macOS, dass es dort nicht geht |
@@ -1141,6 +1235,7 @@ Dienst auf einem anderen Gerät schreibt sein eigenes Protokoll ohne die Kennung
 | Die Stimme hängt dem Text hinterher | Mehrere Eingaben kurz hintereinander, die Antworten stehen in der Reihe | „Psst“ leert die Reihe der Sitzung |
 | Die Sprechmarke steht sichtbar im Fenster | Das Terminal blendet HTML-Kommentare nicht aus | nur Darstellung; in Apps wie T3 Code ist sie unsichtbar, außer mit `marke an` |
 | `marke an`, aber in T3 Code keine Zeile mit 🔊 | Hook MessageDisplay fehlt, Claude Code älter als 2.1.152, oder die Marke steht in einem Zitat oder nach einem offenen Kommentar | `pruefen` (Zeile `Marke`), `eintragen --anzeige` |
+| Eine Marke `zwischendurch` bleibt still | Text und Marke zusammen über 200 Zeichen, Hook MessageDisplay fehlt, die Sitzung war schon weiter, oder die Marke steht nicht in einer Zeile | Abschnitt „Zwischensatz“; im Protokoll des Dienstes steht `"zwischen": true` und als `grund` `abgeloest` oder `verfallen` |
 | Fernbetrieb: kein Ton | Mac nicht erreichbar, ssh fragt nach einem Passwort, oder kein Player gefunden | `wiedergabe.log` lesen; `echo "Das ist ein Satz vom Mac." \| ssh <MAC> '<REPO>/sprechen.sh --liefern -' \| <Player>` von Hand |
 | Gerätewahl: Ton auf dem falschen Gerät oder keiner | Leerlaufzeiten anders als gedacht, Gerät antwortet nicht, alle über `SPRECHEN_LEERLAUF`, oder zwei Geräte zugleich benutzt (dann gilt das, das zuerst antwortet) | Zeilen `Gerätewahl:` in `wiedergabe.log` lesen, mit Leerlauf und Antwortzeit je Gerät; `Gerätewahl sofort verfehlt` nennt ein Gerät, das kürzer unbenutzt war als das sofort gewählte |
 | `wiedergabe.log`: `Wiedergabe auf … abgebrochen (Obergrenze)`, `Player ssh endete mit 255` oder `sprechen.sh auf … nach dem Player nicht, beendet` | Das Gerät schlief während der Wiedergabe ein, oder die Verbindung brach ab. ssh gibt nach etwa 15 s auf, sonst endet die Wiedergabe spätestens an der Obergrenze (zwei Minuten plus eine Viertelsekunde je Zeichen) | nichts zu tun, die nächste Antwort spielt wieder; tritt es oft auf, Schlafeinstellungen des Geräts prüfen |

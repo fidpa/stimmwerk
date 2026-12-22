@@ -86,6 +86,14 @@ EIGENE_STIMMEN = Path(
     os.environ.get("STIMMWERK_STIMMEN")
     or Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "stimmwerk" / "stimmen")
 DEFAULT_VOICE = "erzaehler"
+# Zusatzreferenzen einer Stimme für den Sprechdienst, freiwillig: <stimme>/<haltung>.wav und .txt
+# neben <stimme>.wav. Jeder Satz setzt die Referenz fort, aus der er entsteht; mit nur einer
+# Aufnahme beginnt jeder Satz mit derselben Melodie. Ein Stück mit Frage nimmt „fragend“, die
+# übrigen gehen reihum durch HALTUNGEN_REIHUM (haltungen_waehlen). Hörproben vom 22.12.2026: Bei
+# einer Stimme mit wenig Tonumfang stieg er um rund 1,5 Halbtöne, und der Wechsel klang blind
+# natürlicher; bei einer mit viel Umfang brachte er nichts. Deshalb nur, wo die Dateien liegen
+HALTUNGEN = ("fragend", "nachdenklich", "erzaehlend")
+HALTUNGEN_REIHUM = ("aufnahme", "erzaehlend", "nachdenklich")
 MAX_CHARS = 450
 PAUSE_CHUNK = 0.35
 PAUSE_PARAGRAPH = 0.8
@@ -206,11 +214,50 @@ def referenz_laden(model, stimme: str):
     Unter Windows ist ref_audio der Stimmanker von qwen_gguf (Codes und Sprechervektor)."""
     wav = stimme_pfad(stimme)
     ref_text = wav.with_suffix(".txt").read_text(encoding="utf-8").strip()
+    return _referenz(model, wav, ref_text), ref_text
+
+
+def _referenz(model, wav: Path, ref_text: str):
     if WINDOWS:
         import qwen_gguf
-        return qwen_gguf.referenz_laden(model, wav, ref_text), ref_text
+        return qwen_gguf.referenz_laden(model, wav, ref_text)
     from mlx_audio.utils import load_audio
-    return load_audio(str(wav), sample_rate=SAMPLE_RATE), ref_text
+    return load_audio(str(wav), sample_rate=SAMPLE_RATE)
+
+
+def haltungen_laden(model, stimme: str) -> dict[str, tuple]:
+    """Zusatzreferenzen der Stimme (HALTUNGEN) wie referenz_laden: {haltung: (ref_audio,
+    ref_text)}, nur die vorhandenen. Sie liegen im Ordner <stimme> neben stimme_pfad; fehlt er,
+    ist das Ergebnis leer, und die Stimme spricht mit einer Aufnahme. Eine WAV ohne TXT fehlt
+    mit Warnung im Log."""
+    ordner = stimme_pfad(stimme).with_suffix("")
+    gefunden: dict[str, tuple] = {}
+    for haltung in HALTUNGEN:
+        wav = ordner / f"{haltung}.wav"
+        if not wav.is_file():
+            continue
+        try:
+            ref_text = wav.with_suffix(".txt").read_text(encoding="utf-8").strip()
+        except OSError as e:
+            log.warning("Haltung %s der Stimme %s ohne Text, bleibt weg: %s", haltung, stimme, e)
+            continue
+        gefunden[haltung] = (_referenz(model, wav, ref_text), ref_text)
+    return gefunden
+
+
+def haltungen_waehlen(stuecke: list[str], vorhanden) -> list[str]:
+    """Haltung je Stück: "fragend" für ein Stück mit Frage, die übrigen reihum durch
+    HALTUNGEN_REIHUM, gezählt nur über diese. "aufnahme" ist die Aufnahme der Stimme selbst;
+    was in vorhanden fehlt, wird übersprungen. Ohne Zusatzreferenzen überall "aufnahme"."""
+    reihum = [h for h in HALTUNGEN_REIHUM if h == "aufnahme" or h in vorhanden]
+    wahl, n = [], 0
+    for stueck in stuecke:
+        if "?" in stueck and "fragend" in vorhanden:
+            wahl.append("fragend")
+        else:
+            wahl.append(reihum[n % len(reihum)])
+            n += 1
+    return wahl
 
 
 def modell_kennung() -> str:

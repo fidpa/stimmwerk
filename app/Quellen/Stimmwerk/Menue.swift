@@ -85,6 +85,8 @@ final class Menue: NSObject, NSMenuDelegate {
     private var projekteWeitere = 0
     private var projekteFehler: String?
     private var projekteLiest = false
+    /// Ende von Solo laut projekte --json; nil ohne Solo oder bei einem Kern ohne Solo
+    private var projekteSoloBis: Date?
     /// Projekt der Antwort, die gerade klingt, aus dem Status des Dienstes; leer, wenn keines
     private var sprechendesProjekt = ""
     private lazy var anmeldeEintrag = eintrag(Texte.beiAnmeldung, #selector(anmeldungSchalten),
@@ -298,7 +300,8 @@ final class Menue: NSObject, NSMenuDelegate {
 
     private func symbolSetzen() {
         item.button?.image = Symbol.orgelpfeifen(zustand.lage, stumm: zustand.stumm,
-                                                 gestoert: zustand.gestoert)
+                                                 gestoert: zustand.gestoert,
+                                                 solo: zustand.soloBis != nil)
     }
 
     // MARK: Menü geht auf
@@ -410,7 +413,8 @@ final class Menue: NSObject, NSMenuDelegate {
                 let anfang = e["anfang"] as? String ?? ""
                 let still = e["still"] as? String ?? ""
                 let vermerk = still.isEmpty ? ""
-                    : (still == Kennung.stillProjekt ? Texte.projektStumm : Texte.nichtGespielt)
+                    : still == Kennung.stillProjekt ? Texte.projektStumm
+                    : still == Kennung.stillSolo ? Texte.projektNichtImSolo : Texte.nichtGespielt
                 let item = eintrag(Texte.verlaufEintrag(wann: wann, projekt: projekt,
                                                         anfang: anfang, vermerk: vermerk),
                                    #selector(verlaufSpielen(_:)))
@@ -463,20 +467,31 @@ final class Menue: NSObject, NSMenuDelegate {
                 ? (json.isEmpty && lauf.rc == 0 ? Texte.projekteKernZuAlt
                    : (json["fehler"] as? String ?? lauf.meldung)) : nil
             let weitere = json["weitere"] as? Int ?? 0
+            let soloBis = (json["solo_bis"] as? NSNumber).map {
+                Date(timeIntervalSince1970: $0.doubleValue) }
             let geaendert = fehler != self.projekteFehler || weitere != self.projekteWeitere
+                || soloBis != self.projekteSoloBis
                 || Menue.projekteSchluessel(neu) != Menue.projekteSchluessel(self.projekte)
             guard geaendert else { return }
             self.projekte = neu ?? self.projekte
             self.projekteFehler = fehler
             self.projekteWeitere = weitere
+            self.projekteSoloBis = soloBis
             self.projekteFuellen()
         }
     }
 
+    /// Alles, was die Einträge zeigen; ändert sich etwas davon, füllt projekteLesen neu
     private static func projekteSchluessel(_ liste: [[String: Any]]?) -> [String]? {
         liste?.map { e in
-            [e["name"], e["stumm_bis"], e["zuletzt"]].map { "\($0 ?? "")" }.joined(separator: "|")
+            [e["name"], e["stumm_bis"], e["zuletzt"], e["solo"], e["still"]]
+                .map { "\($0 ?? "")" }.joined(separator: "|")
         }
+    }
+
+    /// Ob das Projekt im Solo steht (Feld solo von projekte --json)
+    private static func imSolo(_ e: [String: Any]) -> Bool {
+        e["solo"] as? Bool == true
     }
 
     /// Frist eines Projekts aus dem JSON; nil, wenn es klingt
@@ -511,8 +526,10 @@ final class Menue: NSObject, NSMenuDelegate {
     }
 
     /// Kopf mit der Dauer, darunter je Projekt ein Eintrag: Ein Klick schaltet es für diese
-    /// Dauer stumm oder wieder laut. Häkchen heißt stumm. Nie leer: Ein leeres Untermenü
-    /// schließt sich sofort
+    /// Dauer stumm oder wieder laut. Häkchen heißt stumm. Mit ⌥ wird jeder Eintrag zu Solo
+    /// (Alternative direkt dahinter); welches Projekt im Solo steht oder wegen Solo schweigt,
+    /// sagt die rechte Spalte, in beiden Einträgen gleich. Gilt Solo, steht „Solo beenden“
+    /// ganz oben. Nie leer: Ein leeres Untermenü schließt sich sofort
     private func projekteFuellen() {
         projekteMenue.removeAllItems()
         func grau(_ titel: String, _ tipp: String? = nil) {
@@ -522,9 +539,14 @@ final class Menue: NSObject, NSMenuDelegate {
         }
         let liste = projekte ?? []
         let stumme = liste.filter { Menue.stummBis($0) != nil }.count
-        projekteEintrag.title = Texte.projekteTitel(stumm: stumme)
+        let soloBis = projekteSoloBis.flatMap { $0 > Date() ? $0 : nil }
+        projekteEintrag.title = Texte.projekteTitel(stumm: stumme, soloBis: soloBis)
         let dauer = projektDauer
-        grau(Texte.projekteHinweis)
+        if soloBis != nil {
+            projekteMenue.addItem(eintrag(Texte.soloBeenden, #selector(soloBeenden)))
+            projekteMenue.addItem(.separator())
+        }
+        grau(Texte.projekteHinweis, Texte.projekteHinweisTipp)
         let dauerMenue = NSMenu()
         for minuten in Kennung.stummMinuten {
             let e = eintrag(Texte.stummDauer(minuten), #selector(projektDauerGewaehlt(_:)))
@@ -544,15 +566,22 @@ final class Menue: NSObject, NSMenuDelegate {
         for e in liste {
             guard let name = e["name"] as? String, !name.isEmpty else { continue }
             let bis = Menue.stummBis(e)
+            let solo = Menue.imSolo(e)
+            let zuletzt = Menue.zuletzt(e).map {
+                Texte.projektZuletzt(vor: jetzt.timeIntervalSince($0)) } ?? ""
             let spalte: String
             if let bis {
                 spalte = Texte.projektBis(bis)
+            } else if e["still"] as? String == Kennung.stillSolo {
+                // Schweigt wegen Solo; wann es zuletzt sprach, zeigt, wer vielleicht wartet
+                spalte = Texte.projektStill(zuletzt)
             } else if !sprechendesProjekt.isEmpty
                         && name.caseInsensitiveCompare(sprechendesProjekt) == .orderedSame {
                 spalte = Texte.projektSpricht
+            } else if solo {
+                spalte = Texte.projektSolo
             } else {
-                spalte = Menue.zuletzt(e).map {
-                    Texte.projektZuletzt(vor: jetzt.timeIntervalSince($0)) } ?? ""
+                spalte = zuletzt
             }
             let item = eintrag(name, #selector(projektUmschalten(_:)))
             item.attributedTitle = Menue.projektTitel(name, spalte)
@@ -560,6 +589,18 @@ final class Menue: NSObject, NSMenuDelegate {
             item.representedObject = ["name": name, "stumm": bis != nil] as [String: Any]
             item.toolTip = bis == nil ? Texte.projektTippStumm(dauer) : Texte.projektTippLaut
             projekteMenue.addItem(item)
+            // Alternative direkt dahinter, sichtbar, solange ⌥ gedrückt ist; dieselbe Spalte
+            // und dasselbe Häkchen, damit ⌥ nichts anderes über den Zustand sagt
+            let titel = Texte.soloEintrag(name, aus: solo)
+            let alternative = eintrag(titel, #selector(projektSoloUmschalten(_:)))
+            alternative.attributedTitle = Menue.projektTitel(titel, spalte)
+            alternative.state = item.state
+            alternative.isAlternate = true
+            alternative.keyEquivalentModifierMask = .option
+            alternative.representedObject = ["name": name, "solo": solo] as [String: Any]
+            alternative.toolTip = solo ? Texte.soloTippAus
+                : Texte.soloTippDazu(dauer, laeuft: soloBis != nil)
+            projekteMenue.addItem(alternative)
         }
         if projekteWeitere > 0 { grau(Texte.projekteWeitere(projekteWeitere)) }
         if stumme > 0 {
@@ -585,6 +626,22 @@ final class Menue: NSObject, NSMenuDelegate {
 
     @objc private func alleProjekteLaut() {
         hook(["projekt-laut", "--alle"]) { lauf in self.projektGeschaltet(lauf) }
+    }
+
+    /// Mit ⌥: ins Solo oder heraus. Gilt Solo schon, ohne Dauer, damit die gemeinsame Frist
+    /// bleibt; sonst mit der Dauer oben im Menü
+    @objc private func projektSoloUmschalten(_ sender: NSMenuItem) {
+        guard let wahl = sender.representedObject as? [String: Any],
+              let name = wahl["name"] as? String else { return }
+        let laeuft = projekteSoloBis.map { $0 > Date() } ?? false
+        let argumente = wahl["solo"] as? Bool == true ? ["projekt-solo-aus", name]
+            : laeuft ? ["projekt-solo", name]
+            : ["projekt-solo", name, "\(projektDauer)\(Kennung.stummEinheit)"]
+        hook(argumente) { lauf in self.projektGeschaltet(lauf) }
+    }
+
+    @objc private func soloBeenden() {
+        hook(["projekt-solo-aus", "--alle"]) { lauf in self.projektGeschaltet(lauf) }
     }
 
     /// Ein neuer Kern sagt immer einen Satz; ein Kern ohne die Befehle endet still mit 0

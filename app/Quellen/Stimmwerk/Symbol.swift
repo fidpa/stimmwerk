@@ -5,7 +5,9 @@
 // Transparenz), damit macOS es in hellem und dunklem Modus selbst einfärbt. 18 × 18 Punkte,
 // Koordinaten von oben nach unten. Zustände ohne Farbe: Umriss (Dienst aus oder Fehler),
 // gefüllt (bereit), Punkt links oben (lädt oder spricht), Schrägstrich (stumm), Ausrufezeichen
-// rechts oben über der kürzesten Pfeife (Tonausgabe gestört).
+// rechts oben über der kürzesten Pfeife (Tonausgabe gestört). Solange Solo gilt, bleibt nur die
+// höchste Pfeife kräftig, die anderen sind blass: Eine Stimme spricht allein. Wie die Solo-Lampe
+// am Mischpult soll ein vergessenes Solo nicht wie ein Defekt aussehen.
 import AppKit
 
 enum Symbol {
@@ -18,8 +20,12 @@ enum Symbol {
     private static let fussUnten: CGFloat = 16.5  // Spitze des Fußes
     private static let labium = (oben: CGFloat(10.3), hoehe: CGFloat(1.1))  // ausgesparter Mund
 
+    /// Pfeife, die bei Solo kräftig bleibt (die höchste), und Deckkraft der übrigen
+    private static let soloPfeife = 1
+    private static let soloBlass: CGFloat = 0.3
+
     static func orgelpfeifen(_ lage: Lage = .bereit, stumm: Bool = false,
-                             gestoert: Bool = false) -> NSImage {
+                             gestoert: Bool = false, solo: Bool = false) -> NSImage {
         let gefuellt = lage == .bereit || lage == .spricht
         let punkt = lage == .laedt || lage == .spricht
         let bild = NSImage(size: NSSize(width: 18, height: 18), flipped: true) { rahmen in
@@ -37,7 +43,10 @@ enum Symbol {
                 maske.windingRule = .evenOdd
                 maske.addClip()
             }
-            for pfeife in pfeifen {
+            for (nummer, pfeife) in pfeifen.enumerated() {
+                let farbe = solo && nummer != soloPfeife
+                    ? NSColor.black.withAlphaComponent(soloBlass) : NSColor.black
+                farbe.set()
                 if gefuellt {
                     umriss(pfeife.x, pfeife.oben, innen: 0).fill()
                     // Das Labium ist schmaler als die Pfeife; über die ganze Breite läse es
@@ -45,7 +54,7 @@ enum Symbol {
                     NSColor.clear.setFill()
                     NSRect(x: pfeife.x + 0.6, y: labium.oben, width: breite - 1.2,
                            height: labium.hoehe).fill(using: .copy)
-                    NSColor.black.set()
+                    farbe.set()
                 } else {
                     // Um die halbe Strichbreite nach innen, sonst berühren sich die Pfeifen;
                     // das Labium als Strich, sonst sähen sie aus wie Buntstifte
@@ -56,6 +65,7 @@ enum Symbol {
                            height: 0.9).fill()
                 }
             }
+            NSColor.black.set()
             if punkt {
                 NSBezierPath(ovalIn: NSRect(x: 1.2, y: 1.2, width: 3.2, height: 3.2)).fill()
             }
@@ -78,7 +88,8 @@ enum Symbol {
             return true
         }
         bild.isTemplate = true
-        bild.accessibilityDescription = gestoert ? Texte.symbolGestoert : Texte.symbolBeschreibung
+        bild.accessibilityDescription = gestoert ? Texte.symbolGestoert
+            : solo ? Texte.symbolSolo : Texte.symbolBeschreibung
         return bild
     }
 

@@ -85,6 +85,63 @@ class StimmePfad(unittest.TestCase):
             self.assertEqual(aus.stdout.strip(), erwartet)
 
 
+def _haltungen(ordner: Path, stimme: str, *haltungen: str) -> None:
+    """Zusatzreferenzen ordner/stimme/HALTUNG.wav und .txt, leer wie in _ordner."""
+    (ordner / stimme).mkdir()
+    for haltung in haltungen:
+        (ordner / stimme / f"{haltung}.wav").write_bytes(b"")
+        (ordner / stimme / f"{haltung}.txt").write_text(f"{stimme} {haltung}", encoding="utf-8")
+
+
+@unittest.skipUnless(ABHAENGIG, "numpy und soundfile fehlen")
+class Haltungen(unittest.TestCase):
+    """Zusatzreferenzen im Ordner neben der Stimme (qwen.haltungen_laden, haltungen_waehlen)."""
+
+    def setUp(self):
+        import qwen
+        self.q = qwen
+        self.repo = _ordner(self, "erzaehler")
+        self.eigen = _ordner(self, "privat")
+        for name, wert in (("VOICES_DIR", self.repo), ("EIGENE_STIMMEN", self.eigen),
+                           ("_referenz", lambda model, wav, text: wav)):
+            p = unittest.mock.patch.object(qwen, name, wert)
+            p.start()
+            self.addCleanup(p.stop)
+
+    def test_ohne_ordner_leer(self):
+        self.assertEqual(self.q.haltungen_laden(None, "privat"), {})
+        self.assertEqual(self.q.haltungen_laden(None, "gibtsnicht"), {})
+
+    def test_vorhandene_aus_dem_ordner_der_stimme(self):
+        _haltungen(self.eigen, "privat", "fragend", "erzaehlend")
+        (self.eigen / "privat" / "unbekannt.wav").write_bytes(b"")
+        gefunden = self.q.haltungen_laden(None, "privat")
+        self.assertEqual(sorted(gefunden), ["erzaehlend", "fragend"])
+        self.assertEqual(gefunden["fragend"],
+                         (self.eigen / "privat" / "fragend.wav", "privat fragend"))
+
+    def test_ohne_text_bleibt_weg_mit_warnung(self):
+        _haltungen(self.repo, "erzaehler", "fragend", "nachdenklich")
+        (self.repo / "erzaehler" / "fragend.txt").unlink()
+        with self.assertLogs("qwen", "WARNING"):
+            self.assertEqual(list(self.q.haltungen_laden(None, "erzaehler")), ["nachdenklich"])
+
+    def test_unterordner_ist_keine_stimme(self):
+        _haltungen(self.eigen, "privat", *self.q.HALTUNGEN)
+        self.assertEqual(self.q.stimmen(), ["erzaehler", "privat"])
+
+    def test_wahl_frage_und_reihum(self):
+        stuecke = ["Eins.", "Zwei.", "Geht das? Gut.", "Drei.", "Vier."]
+        self.assertEqual(self.q.haltungen_waehlen(stuecke, self.q.HALTUNGEN),
+                         ["aufnahme", "erzaehlend", "fragend", "nachdenklich", "aufnahme"])
+
+    def test_wahl_ueberspringt_fehlende(self):
+        stuecke = ["Eins.", "Zwei?", "Drei.", "Vier."]
+        self.assertEqual(self.q.haltungen_waehlen(stuecke, {"nachdenklich": 1}),
+                         ["aufnahme", "nachdenklich", "aufnahme", "nachdenklich"])
+        self.assertEqual(self.q.haltungen_waehlen(stuecke, {}), ["aufnahme"] * 4)
+
+
 class VorlesenListe(unittest.TestCase):
     """vorlesen.sh -l liest beide Ordner, bevor es nach .venv oder ffmpeg fragt."""
 
@@ -96,9 +153,11 @@ class VorlesenListe(unittest.TestCase):
 
     def test_mit_privatem_ordner(self):
         eigen = _ordner(self, "zzprivat")
+        _haltungen(eigen, "zzprivat", "fragend")
         namen = self._liste(str(eigen))
         self.assertIn("zzprivat", namen)
         self.assertIn("erzaehler", namen)
+        self.assertNotIn("fragend", namen)
         self.assertEqual(namen, sorted(set(namen)))
 
     def test_leerer_und_fehlender_ordner_ohne_stern(self):

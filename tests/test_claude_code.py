@@ -98,6 +98,7 @@ MARKEN_FAELLE = (
     ("fenced-dann-echt", f"{ZAUN3}\n<!-- sprechen: Beispiel. -->\n{ZAUN3}\n\n"
      "<!-- sprechen: Echt. -->", "Echt.", True),
     ("last-of-many", "<!-- sprechen: alt -->\nText\n<!-- Sprechen : neu -->", "neu", True),
+    ("mit-stimme", "Text\n\n<!-- sprechen dozent: Fertig. -->", "Fertig.", True),
 )
 # Was der Hook anzeige aus einer erkannten Marke macht, ganzer Text; None: keine Ausgabe, die App
 # zeigt das Original. Fälle aus MARKEN_FAELLE, die hier fehlen, sind nicht erkannt
@@ -120,6 +121,8 @@ ZITAT_FAELLE = {
     "keine-zaunzeile": f"{ZAUN3}x` ist kein Zaun\n> 🔊 Echt.",
     "fenced-dann-echt": f"{ZAUN3}\n<!-- sprechen: Beispiel. -->\n{ZAUN3}\n\n> 🔊 Echt.",
     "last-of-many": "<!-- sprechen: alt -->\nText\n> 🔊 neu",
+    # Die Stimme erscheint nicht in der Anzeige
+    "mit-stimme": "Text\n\n> 🔊 Fertig.",
 }
 # Fälle nur für die Anzeige: Name, Antwort, angezeigter Text oder None
 ZITAT_EXTRA = (
@@ -137,6 +140,20 @@ class Marke(unittest.TestCase):
             with self.subTest(fall=name):
                 self.assertEqual(gesprochener_text(antwort), gesprochen)
                 self.assertEqual(marke_finden(antwort) is not None, erkannt)
+
+    def test_stimme_vor_dem_doppelpunkt(self):
+        from claude_sprechen import marke_stimme
+        for antwort, stimme in (("Text\n<!-- sprechen dozent: Fertig. -->", "dozent"),
+                                ("Text\n<!--sprechen  privat-2.b :Fertig.-->", "privat-2.b"),
+                                ("Text\n<!-- speak dozent: Done. -->", "dozent"),
+                                ("Text\n<!-- sprechen: Fertig. -->", ""),
+                                # Die Stimme gehört zur Marke, die zählt
+                                ("<!-- sprechen dozent: alt -->\nText\n<!-- sprechen: neu -->",
+                                 ""),
+                                (f"{ZAUN3}\n<!-- sprechen dozent: Beispiel. -->\n{ZAUN3}", ""),
+                                ("Text ohne Marke", "")):
+            with self.subTest(antwort=antwort):
+                self.assertEqual(marke_stimme(antwort), stimme)
 
     def test_zitatzeile(self):
         from claude_sprechen import marke_als_zitat, marke_stelle
@@ -343,8 +360,11 @@ class Ansage(unittest.TestCase):
     def test_stimmen_paare(self):
         from claude_sprechen import stimmen_paare
         self.assertEqual(stimmen_paare(" A=dozent  b=erzaehler =x y= z "),
-                         ({"a": "dozent", "b": "erzaehler"}, ["=x", "y=", "z"]))
+                         ({"a": ("dozent",), "b": ("erzaehler",)}, ["=x", "y=", "z"]))
         self.assertEqual(stimmen_paare(""), ({}, []))
+        # Mehrere Stimmen durch Komma, leere Teile fallen weg; nur Kommas sind kein Paar
+        self.assertEqual(stimmen_paare("a=dozent,erzaehler, b=,kollege c=,"),
+                         ({"a": ("dozent", "erzaehler"), "b": ("kollege",)}, ["c=,"]))
 
 
 class Vorgaben(unittest.TestCase):
@@ -572,6 +592,24 @@ class Hook(unittest.TestCase):
         self.assertTrue(self._projekt("notizen", {"SPRECHEN_STIMMEN": "notizen=dozent"})
                         .startswith("-v dozent "))
 
+    def test_private_stimme_je_projekt(self):
+        # Der Sprechdienst kennt den privaten Ordner (qwen.stimmen), der Hook ebenso
+        (self.tmp / "stimmen").mkdir()
+        (self.tmp / "stimmen" / "kollege.wav").write_bytes(b"")
+        privat = self.tmp / ".config" / "stimmwerk" / "stimmen"  # Vorgabe unter HOME
+        privat.mkdir(parents=True)
+        (privat / "erfunden.wav").write_bytes(b"")
+        self.assertTrue(self._projekt("notizen", {"SPRECHEN_STIMMEN": "notizen=erfunden"})
+                        .startswith("-v erfunden "))
+        # $STIMMWERK_STIMMEN ersetzt den Ordner unter HOME
+        anders = self.tmp / "anders"
+        anders.mkdir()
+        (anders / "zweite.wav").write_bytes(b"")
+        env = {"SPRECHEN_STIMMEN": "notizen=zweite", "STIMMWERK_STIMMEN": str(anders)}
+        self.assertTrue(self._projekt("notizen", env).startswith("-v zweite "))
+        env["SPRECHEN_STIMMEN"] = "notizen=erfunden"
+        self.assertTrue(self._projekt("notizen", env).startswith("-v kollege "))
+
     def test_fernbetrieb_prueft_die_stimme_nicht_hier(self):
         # Eine eigene Stimme liegt womöglich nur auf dem Mac, der rechnet
         from claude_sprechen import projekt_stimme
@@ -582,6 +620,41 @@ class Hook(unittest.TestCase):
             self.assertEqual(projekt_stimme({}), "kollege")
             os.environ["SPRECHEN_ENTFERNT"] = "mac"
             self.assertEqual(projekt_stimme({}), "eigene")
+
+    def test_marke_waehlt_eine_stimme_des_projekts(self):
+        # Mehrere Stimmen je Projekt: die erste spricht, die Marke wählt eine der übrigen
+        env = {"SPRECHEN_STIMMEN": "notizen=dozent,erzaehler", "SPRECHEN_ANSAGE": "0"}
+
+        def stop(ordner: str, marke: str) -> str:
+            self.protokoll.unlink(missing_ok=True)
+            rc, aufruf = self._lauf("stop", {"session_id": "abc", "cwd": f"/x/projekte/{ordner}",
+                                             "last_assistant_message": f"Text\n{marke}"}, env)
+            self.assertEqual(rc, 0)
+            return aufruf
+
+        self.assertEqual(stop("notizen", "<!-- sprechen: Hallo. -->"),
+                         "-v dozent -t 1.0 --lauter 8 --quelle abc -\nHallo.")
+        self.assertEqual(stop("notizen", "<!-- sprechen erzaehler: Hallo. -->"),
+                         "-v erzaehler -t 1.0 --lauter 8 --quelle abc -\nHallo.")
+        # Nicht in der Liste des Projekts: die erste
+        self.assertTrue(stop("notizen", "<!-- sprechen andacht: Hallo. -->")
+                        .startswith("-v dozent "))
+        # Ein anderes Projekt zieht keine Stimme aus der Marke
+        self.assertTrue(stop("drittes", "<!-- sprechen erzaehler: Hallo. -->")
+                        .startswith("-v kollege "))
+
+    def test_marke_vor_rueckfrage_waehlt_die_stimme(self):
+        # Vor einer Rückfrage spricht der Notification-Hook die Marke aus dem Transkript
+        self.protokoll.unlink(missing_ok=True)
+        rc, aufruf = self._lauf("notification", {
+            "session_id": "abc", "cwd": "/x/projekte/notizen",
+            "notification_type": "permission_prompt",
+            "message": "Claude needs your permission to use AskUserQuestion",
+            "transcript_path": self._transkript(
+                START, self._claude("Fertig.\n<!-- sprechen erzaehler: Darf ich? -->"))},
+            {"SPRECHEN_STIMMEN": "notizen=dozent,erzaehler"})
+        self.assertEqual(rc, 0)
+        self.assertTrue(aufruf.startswith("-v erzaehler "), aufruf)
 
     def test_falsches_ereignis_sperrt_keine_eingabe(self):
         # Exit 2 bei UserPromptSubmit verwirft die Eingabe; argparse endet bei einem
@@ -3714,6 +3787,14 @@ class Pruefen(unittest.TestCase):
         self.assertIn("FEHLER: SPRECHEN_STIMMEN: kaputt ist kein Paar Projekt=Stimme", aus)
         self.assertIn("FEHLER: SPRECHEN_STIMMEN: doznt für notizen gibt es nicht (dozent, "
                       "marketing)", aus)
+        # Stimmen aus dem privaten Ordner gelten ebenso
+        privat = self.tmp / "privat"
+        privat.mkdir()
+        (privat / "erfunden.wav").write_bytes(b"")
+        rc, aus = self._pruefen(SPRECHEN_STIMMEN="notizen=erfunden", STIMMWERK_STIMMEN=str(privat),
+                                **lokal)
+        self.assertEqual(rc, 0, aus)
+        self.assertNotIn("Stimme ", aus)
         # Im Fernbetrieb liegen die Stimmen auf dem Mac; nur die Form wird hier geprüft
         self._standard()
         rc, aus = self._pruefen(SPRECHEN_STIMMEN="notizen=eigene kaputt", **lokal)
@@ -4182,6 +4263,262 @@ class Anzeige(unittest.TestCase):
         self.assertEqual(lauf.returncode, 2)
 
 
+class Zwischensatz(unittest.TestCase):
+    """Marke <!-- zwischendurch: … -->: Der Hook anzeige sieht sie vor dem ersten Werkzeug und
+    startet den Unterbefehl zwischendurch, der sie mit --zwischen an sprechen.sh gibt."""
+
+    MARKE = "<!-- zwischendurch: Ich sehe nach. -->"
+    TEXT = f"Kurz nachsehen.\n{MARKE}"
+
+    def setUp(self):
+        import claude_sprechen
+        self.c = claude_sprechen
+        self.tmp = Path(tempfile.mkdtemp(prefix="zwischen"))
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.protokoll = self.tmp / "aufruf.txt"
+        # Erst unter anderem Namen: Der Aufruf kommt aus einem Hintergrundprozess, der Test wartet
+        # auf die fertige Datei
+        (self.tmp / "sprechen.sh").write_text(
+            f'{{ printf "%s|%s\\n" "${{SPRECHEN_PROJEKT-}}" "$*"; cat; }} > "{self.protokoll}.neu"\n'
+            f'mv "{self.protokoll}.neu" "{self.protokoll}"\n', encoding="utf-8")
+
+    def _env(self, env: dict | None = None) -> dict:
+        return {"STIMMWERK_DIR": str(self.tmp), "PATH": "/usr/bin:/bin", "HOME": str(self.tmp),
+                "XDG_RUNTIME_DIR": str(self.tmp / "run"),
+                "CLAUDE_CONFIG_DIR": str(self.tmp / "claude"), **(env or {})}
+
+    def _eingabe(self, **felder) -> dict:
+        return {"hook_event_name": "MessageDisplay", "session_id": "abc", "index": 0,
+                "final": True, "delta": self.TEXT, "cwd": "/x/notizen", **felder}
+
+    def _lauf(self, ereignis: str, eingabe: dict, env: dict | None = None):
+        return subprocess.run([sys.executable, str(SKRIPT), ereignis], input=json.dumps(eingabe),
+                              text=True, capture_output=True, timeout=30, env=self._env(env))
+
+    def _aufruf(self) -> str:
+        """Der Aufruf von sprechen.sh; er löscht das Protokoll."""
+        if not self.protokoll.exists():
+            return ""
+        text = self.protokoll.read_text(encoding="utf-8")
+        self.protokoll.unlink()
+        return text
+
+    def _verlauf(self) -> list[dict]:
+        ordner = self.tmp / ".cache" / "stimmwerk" / "verlauf"
+        return [json.loads(d.read_text(encoding="utf-8")) for d in sorted(ordner.glob("*.json"))]
+
+    def _transkript(self, *texte: str) -> str:
+        pfad = self.tmp / "transkript.jsonl"
+        zeilen = [{"type": "user", "message": {"role": "user", "content": "Los"}}]
+        zeilen += [{"type": "assistant", "message": {"content": [{"type": "text", "text": t}]}}
+                   for t in texte]
+        pfad.write_text("".join(json.dumps(z) + "\n" for z in zeilen), encoding="utf-8")
+        return str(pfad)
+
+    def test_die_marken_verwechseln_sich_nicht(self):
+        self.assertIsNone(self.c.marke_finden(self.TEXT))
+        self.assertIsNone(self.c.marke_finden("<!-- sprechen: Fertig. -->", self.c.ZWISCHENMARKE))
+        self.assertEqual(self.c.marke_finden(self.TEXT, self.c.ZWISCHENMARKE), "Ich sehe nach.")
+
+    def test_welche_marke_zaehlt(self):
+        for name, delta, erwartet in (
+                ("am Ende", self.TEXT, ("Ich sehe nach.", "")),
+                ("mit Stimme", "<!-- zwischendurch dozent: Ich sehe nach. -->",
+                 ("Ich sehe nach.", "dozent")),
+                ("im Codeblock", f"{ZAUN3}\n{self.MARKE}\n{ZAUN3}\nText", ("", "")),
+                ("in Backticks", f"Die Marke `{self.MARKE}` ist neu.", ("", "")),
+                ("leer", "Text\n<!-- zwischendurch: -->", ("", "")),
+                # Mit Sprechmarke ist es die fertige Antwort oder der Text vor einer Rückfrage
+                ("beide Marken", f"{self.TEXT}\n<!-- sprechen: Fertig. -->", ("", ""))):
+            with self.subTest(fall=name):
+                self.assertEqual(self.c.zwischensatz(self._eingabe(delta=delta)), erwartet)
+
+    def test_im_terminal_entscheidet_das_transkript(self):
+        # Dort kommt nur die Zeile mit der Marke; ob sie in einem Codeblock steht, zeigt erst der
+        # ganze Text
+        zeile = {"index": 1, "delta": self.MARKE}
+        pfad = self._transkript("Davor.", self.TEXT)
+        self.assertEqual(self.c.zwischensatz(self._eingabe(**zeile, transcript_path=pfad)),
+                         ("Ich sehe nach.", ""))
+        with mock.patch.object(self.c, "TRANSKRIPT_WARTEN", 0):
+            for text in (f"{ZAUN3}\n{self.MARKE}\n{ZAUN3}", "Ohne Marke",
+                         f"{self.TEXT}\n<!-- sprechen: Fertig. -->"):
+                pfad = self._transkript(text)
+                self.assertEqual(self.c.zwischensatz(self._eingabe(**zeile, transcript_path=pfad)),
+                                 ("", ""), text)
+            self.assertEqual(self.c.zwischensatz(self._eingabe(**zeile)), ("", ""))
+
+    def test_anzeige_startet_den_zwischensatz(self):
+        vorher = time.time_ns() // 1_000_000
+        lauf = self._lauf("anzeige", self._eingabe())
+        self.assertEqual((lauf.returncode, lauf.stdout, lauf.stderr), (0, "", ""))
+        frist = time.monotonic() + 20
+        while not self.protokoll.exists() and time.monotonic() < frist:
+            time.sleep(0.05)
+        kopf, text = self._aufruf().split("\n", 1)
+        self.assertEqual(text, "Ich sehe nach.")
+        self.assertTrue(kopf.startswith("notizen|-v kollege -t 1.0 --lauter 8 --quelle abc "
+                                        "--ansage Aus Notizen. --zwischen "), kopf)
+        # MS ist der Start des Hooks, nicht der des zweiten Prozesses
+        self.assertLessEqual(vorher, int(kopf.split("--zwischen ")[1].split()[0]))
+        [eintrag] = self._verlauf()
+        self.assertEqual((eintrag["text"], eintrag["zwischen"]), ("Ich sehe nach.", True))
+
+    def test_anzeige_startet_nichts_ohne_anlass(self):
+        with mock.patch.object(self.c.subprocess, "Popen") as popen, \
+                mock.patch.object(self.c, "wiedergabe_log", return_value=self.tmp / "log"):
+            for eingabe in (self._eingabe(delta="Nur Text."), self._eingabe(delta=None),
+                            self._eingabe(delta="Text\n<!-- sprechen: Fertig. -->"),
+                            self._eingabe(agent_id="a1")):  # Subagenten sprechen nicht
+                self.c.zwischensatz_anstossen(eingabe)
+            popen.assert_not_called()
+            self.c.zwischensatz_anstossen(self._eingabe())
+            popen.assert_called_once()
+
+    def test_anzeige_zeigt_ihn_als_zitatzeile(self):
+        with mock.patch.object(self.c, "marke_zeigen_an", return_value=True):
+            self.assertEqual(self.c.anzeige(self._eingabe()),
+                             "Kurz nachsehen.\n> 🔊 Ich sehe nach.")
+
+    def test_bleibt_still(self):
+        geheim = "<!-- zwischendurch: Das Passwort: Sommer2026! geht. -->"
+        for name, eingabe, env in (
+                ("abgeschaltet", self._eingabe(), {"SPRECHEN_ZWISCHENDURCH": "0"}),
+                ("SPRECHEN_AUS", self._eingabe(), {"SPRECHEN_AUS": "1"}),
+                ("Zugangsdaten", self._eingabe(delta=geheim), None),
+                ("ohne Marke", self._eingabe(delta="Text"), None),
+                ("keine Eingabe", [], None)):
+            with self.subTest(fall=name):
+                self.assertEqual(self._lauf("zwischendurch", eingabe, env).returncode, 0)
+                self.assertEqual(self._aufruf(), "")
+        for modus in ("aus", "datei"):
+            self._lauf("prompt", {"session_id": "abc", "prompt": f"/sprechen {modus}"},
+                       {"SPRECHEN_VORSTART": "0"})
+            self._lauf("zwischendurch", self._eingabe())
+            self.assertEqual(self._aufruf(), "", modus)
+        self.assertEqual(self._verlauf(), [])
+
+    def test_stumm_nur_in_den_verlauf(self):
+        ordner = self.tmp / ".cache" / "stimmwerk"
+        ordner.mkdir(parents=True)
+        (ordner / "stumm-projekte").write_text(f"{int(time.time()) + 600}\tnotizen\n",
+                                               encoding="utf-8")
+        self._lauf("zwischendurch", self._eingabe())
+        (ordner / "stumm-projekte").unlink()
+        (ordner / "stumm").write_text(f"{time.time():.0f}\n", encoding="utf-8")
+        self._lauf("zwischendurch", self._eingabe())
+        self.assertEqual(self._aufruf(), "")
+        self.assertEqual([e["still"] for e in self._verlauf()], ["projekt", "stumm"])
+
+    def test_stop_spricht_danach_wie_immer(self):
+        self._lauf("start", {"session_id": "abc", "source": "startup"},
+                   {"SPRECHEN_VORSTART": "0"})
+        self._lauf("zwischendurch", self._eingabe())
+        self.assertIn("Ich sehe nach.", self._aufruf())
+        # Derselbe Text als Antwort klingt trotzdem, und ohne Sprechmarke kommt der Ersatzsatz
+        self._lauf("stop", self._eingabe(
+            last_assistant_message="Text\n<!-- sprechen: Ich sehe nach. -->"))
+        self.assertIn("Ich sehe nach.", self._aufruf())
+        self._lauf("stop", self._eingabe(last_assistant_message=self.TEXT))
+        self.assertIn("Fertig, die Antwort steht im Text.", self._aufruf())
+
+    def test_variablen_vor_dem_stop_hook_gelten(self):
+        (self.tmp / "claude").mkdir()
+        (self.tmp / "claude" / "settings.json").write_text(json.dumps({"hooks": {"Stop": [
+            {"hooks": [{"type": "command", "command":
+                        "SPRECHEN_STIMME=dozent /usr/bin/python3 "
+                        "/x/integrationen/claude-code/claude_sprechen.py stop"}]}]}}),
+            encoding="utf-8")
+        self._lauf("zwischendurch", self._eingabe())
+        self.assertIn("-v dozent ", self._aufruf())
+
+    def test_veraltet(self):
+        jetzt = time.time_ns() // 1_000_000
+        with mock.patch.dict(os.environ, {"XDG_RUNTIME_DIR": str(self.tmp / "run")}):
+            def veraltet(alter_s: float) -> bool:
+                return self.c.zwischensatz_veraltet(
+                    {"quelle": "abc", "zwischen": jetzt - round(alter_s * 1000)})
+
+            self.assertFalse(veraltet(1))
+            self.assertTrue(veraltet(self.c.ZWISCHEN_HOECHSTENS + 1))
+            for auftrag in ({}, {"zwischen": 0}, {"zwischen": True}, {"zwischen": "1"}):
+                self.assertFalse(self.c.zwischensatz_veraltet(auftrag), auftrag)
+            # Eine Sprechmarke danach heißt: Claude ist weiter
+            self.c.gesprochen_merken("abc", "Fertig.", self.c.GESPROCHEN_STOP)
+            self.assertTrue(veraltet(1))
+            self.assertFalse(veraltet(-5))
+
+    def test_abspielen_laesst_einen_veralteten_weg(self):
+        auftrag = {"args": ["-v", "kollege"], "text": "Ich sehe nach.", "quelle": "abc"}
+        jetzt = time.time_ns() // 1_000_000
+        with mock.patch.object(self.c, "aufrufen", return_value=0) as aufrufen, \
+                mock.patch.object(self.c, "geraete", return_value=["hier"]), \
+                mock.patch.object(self.c, "geraet_waehlen", return_value="hier"), \
+                mock.patch.object(self.c, "zustand_ordner", return_value=self.tmp), \
+                mock.patch.object(self.c, "stumm_seit", return_value=None), \
+                mock.patch.object(self.c, "WINDOWS", False), \
+                mock.patch.dict(os.environ):
+            os.environ.pop("SPRECHEN_ENTFERNT", None)
+            self.assertEqual(self.c.abspielen({**auftrag, "zwischen": jetzt - 60_000}), 0)
+            aufrufen.assert_not_called()
+            self.assertEqual(self.c.abspielen({**auftrag, "zwischen": jetzt}), 0)
+        self.assertEqual(aufrufen.call_args.args[0],
+                         ["-v", "kollege", "--zwischen", str(jetzt), "-"])
+
+    def test_geliefert_kommt_der_zeitpunkt_als_umgebung(self):
+        # Als Option bräche ein älteres sprechen.sh auf dem Rechner dort ab
+        ssh = self.tmp / "bin" / "ssh"
+        ssh.parent.mkdir()
+        ssh.write_text(f'#!/bin/sh\nprintf "%s\\n" "$*" > "{self.tmp}/ssh.txt"\ncat >/dev/null\n'
+                       "printf PCM\n", encoding="utf-8")
+        ssh.chmod(0o755)
+        jetzt = time.time_ns() // 1_000_000
+        auftrag = {"args": ["-v", "kollege", "--quelle", "abc"], "text": "Ich sehe nach.",
+                   "quelle": "abc"}
+        env = {"SPRECHEN_ENTFERNT": "mac", "SPRECHEN_PLAYER": "/bin/sh -c 'cat >/dev/null'",
+               "PATH": f"{ssh.parent}:/usr/bin:/bin"}
+        self._lauf("abspielen", {**auftrag, "zwischen": jetzt}, env)
+        aufruf = (self.tmp / "ssh.txt").read_text(encoding="utf-8")
+        self.assertIn(f"env SPRECHEN_ZWISCHENSATZ={jetzt} ", aufruf)
+        self.assertNotIn("--zwischen", aufruf)
+        # Eine Antwort trägt ihn nie, auch nicht geerbt
+        self._lauf("abspielen", auftrag, {**env, "SPRECHEN_ZWISCHENSATZ": "1"})
+        self.assertNotIn("ZWISCHENSATZ", (self.tmp / "ssh.txt").read_text(encoding="utf-8"))
+
+    def test_regeln_nur_mit_hook(self):
+        def kontext(env: dict | None = None) -> str:
+            lauf = self._lauf("start", {"session_id": "abc", "source": "startup"},
+                              {"SPRECHEN_VORSTART": "0", **(env or {})})
+            return json.loads(lauf.stdout)["hookSpecificOutput"]["additionalContext"]
+
+        ohne = kontext()
+        self.assertNotIn("zwischendurch:", ohne)
+        self.assertIn("### Was sonst gilt", ohne)
+        (self.tmp / "claude").mkdir()
+        befehl = "/usr/bin/python3 /x/integrationen/claude-code/claude_sprechen.py anzeige"
+        (self.tmp / "claude" / "settings.json").write_text(json.dumps({"hooks": {
+            "MessageDisplay": [{"hooks": [{"type": "command", "command": befehl}]}]}}),
+            encoding="utf-8")
+        mit = kontext()
+        self.assertTrue(mit.startswith(ohne))
+        self.assertIn("<!-- zwischendurch: ", mit)
+        self.assertEqual(kontext({"SPRECHEN_ZWISCHENDURCH": "0"}), ohne)
+
+    def test_ganz_uebergeht_ihn(self):
+        self._lauf("stop", self._eingabe(
+            last_assistant_message="Die ganze Antwort.\n<!-- sprechen: Fertig. -->"))
+        self._lauf("zwischendurch", self._eingabe())
+        self._aufruf()
+        lauf = subprocess.run([sys.executable, str(SKRIPT), "nochmal", "--ganz"], text=True,
+                              capture_output=True, timeout=30, env=self._env())
+        self.assertEqual(lauf.returncode, 0, lauf.stderr)
+        self.assertIn("Die ganze Antwort.", self._aufruf())
+
+    def test_frist_wie_im_dienst(self):
+        dienst = (SKRIPT.parents[2] / "werkzeuge" / "sprechdienst.py").read_text(encoding="utf-8")
+        self.assertIn(f"\nZWISCHEN_HOECHSTENS = {self.c.ZWISCHEN_HOECHSTENS}\n", dienst)
+
+
 class Einrichtung(unittest.TestCase):
     """eintragen, austragen und einstellen gegen settings.json in einem eigenen
     CLAUDE_CONFIG_DIR; die echte Einrichtung bleibt unberührt."""
@@ -4193,8 +4530,10 @@ class Einrichtung(unittest.TestCase):
         self.config.mkdir()
         self.settings = self.config / "settings.json"
         # Ohne SPRECHEN_* aus der Umgebung des Entwicklers: Sie gälte vor der Einstellungsdatei,
-        # und eine Gerätewahl oder ein Fernbetrieb ließe pruefen echte Geräte fragen
-        eigene = {k: v for k, v in os.environ.items() if not k.startswith("SPRECHEN_")}
+        # und eine Gerätewahl oder ein Fernbetrieb ließe pruefen echte Geräte fragen. Ohne
+        # STIMMWERK_STIMMEN: Die privaten Stimmen des Entwicklers gälten sonst als vorhanden
+        eigene = {k: v for k, v in os.environ.items()
+                  if not k.startswith("SPRECHEN_") and k != "STIMMWERK_STIMMEN"}
         self.env = {**eigene, "CLAUDE_CONFIG_DIR": str(self.config), "HOME": str(self.tmp),
                     "XDG_CONFIG_HOME": str(self.tmp / "xdg")}
 
@@ -5473,6 +5812,303 @@ class ProjektStumm(unittest.TestCase):
         lauf = self._hook("pruefen", None, "--json")
         texte = [z["text"] for z in json.loads(lauf.stdout)["zeilen"] if z["stufe"] == "fehler"]
         self.assertTrue(any("stumm-projekte nicht lesbar" in t for t in texte), texte)
+
+
+class Solo(unittest.TestCase):
+    """Solo: Datei, gemeinsame Frist, Merkmal SPRECHEN_HERKUNFT für jede Ansage, Prüfung in
+    sprechen_lassen, Unterbefehle, Prompt-Hook und Verlauf. Helfer wie ProjektStumm, ohne dessen
+    Tests; das falsche sprechen.sh schreibt beide Merkmale mit."""
+
+    _ssh = ProjektStumm._ssh
+    _env = ProjektStumm._env
+    _hook = ProjektStumm._hook
+    _aufruf = ProjektStumm._aufruf
+    _stop = ProjektStumm._stop
+    _verlauf = ProjektStumm._verlauf
+    tearDown = ProjektStumm.tearDown
+
+    def setUp(self):
+        ProjektStumm.setUp(self)
+        (self.tmp / "sprechen.sh").write_text(
+            f'printf "%s,%s|%s\\n" "${{SPRECHEN_PROJEKT-}}" "${{SPRECHEN_HERKUNFT-}}" "$*" '
+            f'> "{self.protokoll}"\n'
+            f'cat >> "{self.protokoll}"\n', encoding="utf-8")
+        self.solo = self.tmp / ".cache" / "stimmwerk" / "solo-projekte"
+        with mock.patch.dict(os.environ, {"XDG_RUNTIME_DIR": str(self.tmp / "run")}):
+            for sitzung in ("abc", "xyz"):
+                self.c.modus_schreiben(sitzung, "an")
+        # Ohne Projekt aus der Sitzung, in der die Tests laufen, und ohne Gerätewahl, die ein
+        # früherer Test der Suite in der Umgebung liegen lässt
+        patcher = mock.patch.dict(os.environ, {"XDG_RUNTIME_DIR": str(self.tmp / "run")})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        for name in ("CLAUDE_PROJECT_DIR", "SPRECHEN_ENTFERNT", "SPRECHEN_HERKUNFT",
+                     "SPRECHEN_PROJEKT", "SPRECHEN_STUMM_DAUER", "SPRECHEN_GERAETE"):
+            os.environ.pop(name, None)
+
+    def _prompt(self, ordner: str, prompt: str, env: dict | None = None) -> str:
+        lauf = self._hook("prompt", {"session_id": "abc", "cwd": f"/x/{ordner}",
+                                     "prompt": prompt}, env=env)
+        antwort = json.loads(lauf.stdout)
+        self.assertEqual(antwort["decision"], "block")
+        return antwort["reason"]
+
+    def test_dazu_heraus_und_gemeinsame_frist(self):
+        jetzt = time.time()
+        self.assertEqual(self.c.solo_lesen(), (None, {}))
+        bis, namen = self.c.solo_dazu("a", int(jetzt) + 1800)
+        self.assertEqual((bis, namen), (int(jetzt) + 1800, ["a"]))
+        self.assertEqual(self.solo.stat().st_mode & 0o777, 0o600)
+        # Ohne Dauer gilt die laufende Frist, mit Dauer eine neue für alle
+        self.assertEqual(self.c.solo_dazu("Dta agent"), (int(jetzt) + 1800, ["a", "Dta agent"]))
+        self.assertEqual(self.c.solo_dazu("c", int(jetzt) + 600)[0], int(jetzt) + 600)
+        zeilen = self.solo.read_text(encoding="utf-8").splitlines()
+        self.assertEqual({z.split("\t")[0] for z in zeilen}, {str(int(jetzt) + 600)})
+        self.assertEqual(self.c.solo_lesen()[1],
+                         {"a": "a", "dta agent": "Dta agent", "c": "c"})
+        # Herausnehmen, mit dem letzten endet Solo
+        self.assertEqual(self.c.solo_heraus("dta-agent")[1], ["a", "c"])
+        self.c.solo_heraus("a")
+        self.assertEqual(self.c.solo_heraus("c"), (None, []))
+        self.assertFalse(self.solo.exists())
+        # Ohne Dauer und ohne laufendes Solo die Standardfrist
+        bis = self.c.solo_dazu("a")[0]
+        self.assertAlmostEqual(bis, jetzt + self.c.PROJEKT_STUMM_STANDARD, delta=60)
+        self.c.solo_beenden()
+        self.assertFalse(self.solo.exists())
+
+    def test_leser_nimmt_die_spaeteste_frist_und_abgelaufenes_gilt_nicht(self):
+        jetzt = int(time.time())
+        self.solo.parent.mkdir(parents=True)
+        self.solo.write_text(f"{jetzt + 60}\ta\n{jetzt + 900}\tb\nkaputt\n", encoding="utf-8")
+        self.assertEqual(self.c.solo_lesen(), (jetzt + 900, {"a": "a", "b": "b"}))
+        self.solo.write_text(f"{jetzt - 5}\ta\n", encoding="utf-8")
+        self.assertEqual(self.c.solo_lesen(), (None, {}))
+        self.assertFalse(self.c.solo_schweigt("b"))
+        # Ein abgelaufenes Solo beginnt beim Dazunehmen neu, ohne die alte Zeile
+        self.assertEqual(self.c.solo_dazu("b")[1], ["b"])
+
+    def test_unlesbar_heisst_kein_solo(self):
+        self.solo.mkdir(parents=True)
+        self.assertEqual(self.c.solo_lesen(), (None, {}))
+        self.assertFalse(self.c.solo_schweigt("a"))
+        with self.assertRaises(OSError):
+            self.c.solo_lesen(streng=True)
+        lauf = self._hook("pruefen", None, "--json")
+        texte = [z["text"] for z in json.loads(lauf.stdout)["zeilen"] if z["stufe"] == "fehler"]
+        self.assertTrue(any("solo-projekte nicht lesbar" in t for t in texte), texte)
+
+    def test_schweigt_nur_mit_projekt_ausserhalb_der_liste(self):
+        self.assertFalse(self.c.solo_schweigt("b"))
+        self.c.solo_dazu("Dta agent", int(time.time()) + 600)
+        self.assertFalse(self.c.solo_schweigt("dta-agent"))
+        self.assertTrue(self.c.solo_schweigt("b"))
+        self.assertFalse(self.c.solo_schweigt(""))
+
+    def test_dazu_nimmt_aus_der_stummliste_und_stumm_gewinnt(self):
+        frist = int(time.time()) + 600
+        self.c.projekt_stumm_schalten("a", frist)
+        self.c.solo_dazu("a", frist)
+        self.assertIsNone(self.c.projekt_stumm_bis("a"))
+        # Wird es danach stumm, schweigt seine Antwort trotzdem, mit dem Vermerk der Stummliste
+        self.c.projekt_stumm_schalten("a", frist)
+        self.assertEqual(self._stop("a"), "")
+        self.assertEqual(self._verlauf()[0]["still"], "projekt")
+
+    def test_jede_ansage_eines_anderen_projekts_schweigt(self):
+        self.c.solo_dazu("a", int(time.time()) + 600)
+        self.assertEqual(self._stop("b"), "")
+        eintrag = self._verlauf()[0]
+        self.assertEqual((eintrag["text"], eintrag["still"], eintrag["projekt"]),
+                         ("Hallo.", "solo", "b"))
+        self.assertEqual(eintrag["antwort"], "<!-- sprechen: Hallo. -->")
+        # Rückfrage ohne Marke: Der feste Satz steht im Verlauf, sonst bliebe keine Spur
+        lauf = self._hook("frage", {"session_id": "abc", "cwd": "/x/b",
+                                    "tool_name": "AskUserQuestion", "tool_input": FARBE})
+        self.assertEqual((lauf.returncode, self._aufruf()), (0, ""), lauf.stderr)
+        eintrag = self._verlauf()[0]
+        self.assertIn("Welche Farbe?", eintrag["text"])
+        self.assertEqual(eintrag["still"], "solo")
+        lauf = self._hook("abbruch", {"session_id": "xyz", "cwd": "/x/b",
+                                      "error": "server_error", "last_assistant_message": "x"})
+        self.assertEqual((lauf.returncode, self._aufruf()), (0, ""), lauf.stderr)
+        self.assertEqual(self._verlauf()[0]["still"], "solo")
+        # Das Projekt im Solo klingt und trägt beide Merkmale
+        aufruf = self._stop("a")
+        self.assertTrue(aufruf.startswith("a,a|"), aufruf)
+        # Rückfragen tragen nur die Herkunft
+        self.protokoll.unlink()
+        self._hook("frage", {"session_id": "abc", "cwd": "/x/a", "tool_name": "AskUserQuestion",
+                             "tool_input": FARBE})
+        self.assertTrue(self._aufruf().startswith(",a|"), self._aufruf())
+
+    def test_zwischensatz_schweigt_mit_eintrag(self):
+        self.c.solo_dazu("a", int(time.time()) + 600)
+        with mock.patch.object(self.c, "vertonen") as vertonen:
+            self.c.sprechen_lassen({"session_id": "abc", "cwd": "/x/b"}, "Ich schaue nach.",
+                                   "Ich schaue nach.", zwischen=123)
+        vertonen.assert_not_called()
+        eintrag = self._verlauf()[0]
+        self.assertEqual((eintrag["still"], eintrag.get("zwischen")), ("solo", True))
+        self.assertEqual(os.environ.get("SPRECHEN_HERKUNFT"), "b")
+
+    def test_ohne_projekt_klingt_es(self):
+        self.c.solo_dazu("a", int(time.time()) + 600)
+        with mock.patch.object(self.c, "vertonen") as vertonen:
+            self.c.sprechen_lassen({"session_id": "abc"}, "Hallo.", "Hallo.")
+        vertonen.assert_called_once()
+        self.assertNotIn("SPRECHEN_HERKUNFT", os.environ)
+
+    def test_fernbetrieb_schickt_die_herkunft_und_prueft_dort(self):
+        # Hier prüft nichts, die Datei liegt auf dem Rechner dort
+        self.c.solo_dazu("a", int(time.time()) + 600)
+        self._ssh('printf "%s\\n" "$*" >> "$SSH_PROTOKOLL"; cat >/dev/null; printf PCM')
+        ton = self.tmp / "ton.raw"
+        env = {"SPRECHEN_ENTFERNT": "mac", "SPRECHEN_PLAYER": f"/bin/sh -c 'cat > {ton}'"}
+        self._hook("frage", {"session_id": "abc", "cwd": "/x/b", "tool_name": "AskUserQuestion",
+                             "tool_input": FARBE}, env=env)
+        frist = time.monotonic() + 10
+        while time.monotonic() < frist and not (ton.exists() and ton.stat().st_size):
+            time.sleep(0.05)
+        aufruf = self.ssh.read_text(encoding="utf-8")
+        self.assertIn("env SPRECHEN_HERKUNFT=b ", aufruf)
+        self.assertNotIn("SPRECHEN_PROJEKT", aufruf)
+
+    def test_solo_rc_vermerkt_den_verlauf(self):
+        kennung = self.c.verlauf_merken({"session_id": "abc"}, "Hallo.", "kollege", "b")
+        with mock.patch.object(self.c, "aufrufen", return_value=self.c.SOLO_RC), \
+                mock.patch.object(self.c, "geraete", return_value=[]), \
+                mock.patch.object(self.c, "stumm_seit", return_value=None):
+            self.assertEqual(self.c.vertonen("Hallo.", "kollege", "abc", kennung=kennung), 0)
+        self.assertEqual(self._verlauf()[0]["still"], "solo")
+        kennung = self.c.verlauf_merken({"session_id": "abc"}, "Zwei.", "kollege", "b")
+        with mock.patch.object(self.c, "aufrufen", return_value=self.c.SOLO_RC), \
+                mock.patch.object(self.c, "geraete", return_value=["hier"]), \
+                mock.patch.object(self.c, "geraet_waehlen", return_value="hier"), \
+                mock.patch.object(self.c, "zustand_ordner", return_value=self.tmp), \
+                mock.patch.object(self.c, "stumm_seit", return_value=None):
+            self.assertEqual(self.c.abspielen({"args": ["-v", "kollege"], "text": "Zwei.",
+                                               "quelle": "abc", "kennung": kennung}), 0)
+        self.assertEqual(self._verlauf()[0]["still"], "solo")
+
+    def test_solo_rc_ueber_liefern_vermerkt_den_verlauf(self):
+        self._ssh('cat >/dev/null; echo "Projekt b ist nicht im Solo" >&2; exit 77')
+        for player in ("cat >/dev/null", "cat >/dev/null; exit 1"):
+            kennung = self.c.verlauf_merken({"session_id": "abc"}, "Hallo.", "kollege", "b")
+            env = {"SPRECHEN_ENTFERNT": "mac", "SPRECHEN_PLAYER": f"/bin/sh -c '{player}'",
+                   "PATH": f"{self.bin}:/usr/bin:/bin"}
+            with mock.patch.dict(os.environ, env), \
+                    mock.patch.object(self.c, "zustand_ordner", return_value=self.tmp):
+                self.assertEqual(self.c.abspielen({"args": ["-v", "kollege"], "text": "Hallo.",
+                                                   "quelle": "abc", "kennung": kennung}), 0)
+            self.assertEqual(self._verlauf()[0]["still"], "solo", player)
+
+    def test_prompt_schaltet_solo(self):
+        satz = self._prompt("a", "/sprechen solo 30m")
+        self.assertIn("Solo für A bis", satz)
+        bis = self.c.solo_lesen()[0]
+        self.assertAlmostEqual(bis, time.time() + 1800, delta=60)
+        # Ohne Dauer bleibt die Frist; eine unverständliche Dauer gilt als keine, mit Hinweis
+        self.assertIn("Solo für A und B", self._prompt("b", "/sprechen solo"))
+        self.assertIn("„bitte“ habe ich nicht verstanden",
+                      self._prompt("c", "$sprechen solo bitte"))
+        self.assertEqual(self.c.solo_lesen()[0], bis)
+        self.c.solo_heraus("c")
+        # Eine stille Sitzung sagt, warum sie still bleibt
+        for prompt in ("/sprechen laut", "/sprechen laut projekt", "/sprechen ganz"):
+            self.assertIn("Solo gilt bis", self._prompt("d", prompt), prompt)
+        self.assertNotIn("Solo gilt", self._prompt("a", "/sprechen laut"))
+        # solo aus beendet Solo ganz, auch aus einer stillen Sitzung
+        self.assertIn("Solo beendet", self._prompt("d", "/sprechen solo aus"))
+        self.assertFalse(self.solo.exists())
+        self.assertFalse(self.tmp.joinpath(".cache", "stimmwerk", "stumm").exists())
+
+    def test_prompt_im_fernbetrieb_schaltet_dort(self):
+        fern = {"SPRECHEN_ENTFERNT": "mac"}
+        self.assertEqual(self._prompt("notizen", "/sprechen solo", env=fern), "Satz von dort")
+        self.assertEqual(self._prompt("notizen", "/sprechen solo 30m", env=fern), "Satz von dort")
+        self._prompt("notizen", "/sprechen solo aus", env=fern)
+        aufrufe = self.ssh.read_text(encoding="utf-8").splitlines()
+        self.assertTrue(aufrufe[0].endswith("--projekt-solo notizen"), aufrufe[0])
+        self.assertRegex(aufrufe[1], r"--projekt-solo notizen \d+$")
+        self.assertTrue(aufrufe[2].endswith("--solo-aus"), aufrufe[2])
+        self.assertFalse(self.solo.exists())
+
+    def test_unterbefehle(self):
+        lauf = self._hook("projekt-solo", None, "Dta agent", "30m")
+        self.assertEqual(lauf.returncode, 0, lauf.stderr)
+        self.assertIn("Solo für Dta agent bis", lauf.stdout)
+        bis = self.c.solo_lesen()[0]
+        self.assertEqual(self._hook("projekt-solo", None, "b").returncode, 0)
+        self.assertEqual(self.c.solo_lesen()[0], bis)
+        for argumente in (["b", "bitte"], []):
+            self.assertEqual(self._hook("projekt-solo", None, *argumente).returncode, 2,
+                             argumente)
+        self.assertEqual(self._hook("projekt-solo-aus", None, "b").returncode, 0)
+        self.assertEqual(list(self.c.solo_lesen()[1]), ["dta agent"])
+        lauf = self._hook("projekte", None)
+        self.assertIn("Solo bis", lauf.stdout)
+        lauf = self._hook("projekt-solo-aus", None, "--alle")
+        self.assertIn("Solo beendet", lauf.stdout)
+        self.assertFalse(self.solo.exists())
+        for argumente in ([], ["a", "b"]):
+            self.assertEqual(self._hook("projekt-solo-aus", None, *argumente).returncode, 2)
+
+    def test_unterbefehle_im_fernbetrieb(self):
+        fern = {"SPRECHEN_ENTFERNT": "mac"}
+        self._hook("projekt-solo", None, "b", env=fern)
+        self._hook("projekt-solo", None, "b", "30m", env=fern)
+        self._hook("projekt-solo-aus", None, "b", env=fern)
+        self._hook("projekt-solo-aus", None, "--alle", env=fern)
+        aufrufe = self.ssh.read_text(encoding="utf-8").splitlines()
+        self.assertTrue(aufrufe[0].endswith("--projekt-solo b"), aufrufe[0])
+        self.assertRegex(aufrufe[1], r"--projekt-solo b \d+$")
+        self.assertTrue(aufrufe[2].endswith("--projekt-solo-aus b"), aufrufe[2])
+        self.assertTrue(aufrufe[3].endswith("--solo-aus"), aufrufe[3])
+        self._ssh("echo 'error: unrecognized arguments: --projekt-solo' >&2; exit 2")
+        lauf = self._hook("projekt-solo", None, "b", env=fern)
+        self.assertEqual(lauf.returncode, 1)
+        self.assertIn("kennt Solo noch nicht", lauf.stderr)
+
+    def test_gleichzeitige_schreiber_verlieren_keine_zeile(self):
+        laeufe = [subprocess.Popen([sys.executable, str(SKRIPT), "projekt-solo", f"p{i}", "30m"],
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                   env=self._env()) for i in range(6)]
+        self.assertEqual([p.wait(timeout=30) for p in laeufe], [0] * 6)
+        self.assertEqual(sorted(self.c.solo_lesen()[1]), [f"p{i}" for i in range(6)])
+
+    def test_projekte_liste(self):
+        jetzt = int(time.time())
+        for name in ("c", "b", "a"):
+            self.c.verlauf_merken({"session_id": "abc"}, "x", "kollege", name)
+        self.c.projekt_stumm_schalten("c", jetzt + 600)
+        self.c.solo_dazu("a", jetzt + 900)
+        self.c.solo_dazu("neu")
+        liste = self.c.projekte_liste()
+        self.assertEqual(liste["solo_bis"], jetzt + 900)
+        self.assertEqual([(p["name"], p["solo"], p["still"]) for p in liste["projekte"]],
+                         [("A", True, None), ("B", False, "solo"), ("C", False, "stumm"),
+                          ("Neu", True, None)])
+        self.c.solo_beenden()
+        liste = self.c.projekte_liste()
+        self.assertIsNone(liste["solo_bis"])
+        self.assertEqual([p["still"] for p in liste["projekte"]], [None, None, "stumm"])
+
+    def test_nochmal_ganz_uebergeht_stille_solo_eintraege(self):
+        self.c.verlauf_merken({"session_id": "abc", "cwd": "/x/a"}, "Kurz.", "kollege",
+                              antwort="Die ganze Antwort aus a.")
+        self.c.solo_dazu("a", int(time.time()) + 600)
+        self._stop("b")
+        self.protokoll.unlink(missing_ok=True)
+        lauf = self._hook("nochmal", None, "--ganz")
+        self.assertEqual(lauf.returncode, 0, lauf.stderr)
+        self.assertIn("Die ganze Antwort aus a.", self._aufruf())
+
+    def test_pruefen_nennt_solo(self):
+        self.c.solo_dazu("a", int(time.time()) + 600)
+        lauf = self._hook("pruefen", None, "--json")
+        texte = [z["text"] for z in json.loads(lauf.stdout)["zeilen"]]
+        self.assertTrue(any(t.startswith("Solo bis") and "a;" in t for t in texte), texte)
 
 
 if __name__ == "__main__":
