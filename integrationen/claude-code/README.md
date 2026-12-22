@@ -536,7 +536,7 @@ Player in `SPRECHEN_PLAYER` mit vollem Pfad angeben, `~/bin/player` fände der H
 
 | Variable | Standard | Bedeutung |
 |---|---|---|
-| `SPRECHEN_STIMME` | `kollege` | Stimme aus `stimmen/` oder dem privaten Ordner, sachlicher Gesprächston; `kollegin` klingt ebenso mit einer Frauenstimme |
+| `SPRECHEN_STIMME` | `kollege` | Stimme aus `stimmen/` oder dem privaten Ordner, sachlicher Gesprächston; `kollegin` klingt ebenso mit einer Frauenstimme, `kollegin-jung` jünger und herzlicher |
 | `SPRECHEN_STIMMEN` | leer | eigene Stimme je Projekt, Paare `Projekt=Stimme` oder `Projekt=Stimme,Stimme` zur Wahl je Antwort, siehe unten |
 | `SPRECHEN_ANSAGE` | leer | `0`: kein „Aus <Projekt>.“, wenn eine andere Sitzung spricht als zuletzt |
 | `SPRECHEN_TEMPO` | `1.0` | Sprechtempo, 0.5 bis 2.0; nur mit 1.0 streamt der Dienst; in der Mac-App im Menü „Tempo“ wählbar |
@@ -553,7 +553,7 @@ Player in `SPRECHEN_PLAYER` mit vollem Pfad angeben, `~/bin/player` fände der H
 **Eigene Stimme je Projekt:** `SPRECHEN_STIMMEN='stimmwerk=dozent notizen=erzaehler'` lässt
 jedes genannte Projekt mit seiner Stimme sprechen, alle anderen mit `SPRECHEN_STIMME`. Projekt ist
 der Ordnername, den auch die Ansage nennt (letzter Teil von `CLAUDE_PROJECT_DIR`), groß oder klein
-geschrieben. Mitgeliefert sind sechs Stimmen, `andacht`, `dozent`, `erzaehler`, `kollege`, `kollegin` und `marketing`;
+geschrieben. Mitgeliefert sind sieben Stimmen, `andacht`, `dozent`, `erzaehler`, `kollege`, `kollegin`, `kollegin-jung` und `marketing`;
 eigene kommen nach `stimmen/` dazu. Eine Stimme, die nicht ins Repo gehört, liegt im privaten Ordner
 (`~/.config/stimmwerk/stimmen/` oder `$STIMMWERK_STIMMEN`, README, „Eigene Stimme“); dann steht ihr
 Name nur dort und in dieser Zeile. Ein Ordner aus `$STIMMWERK_STIMMEN` muss auch in der Umgebung des
@@ -849,7 +849,7 @@ Mitschnitt für „Nochmal“, gelieferter Ton und Audiodateien bleiben unverän
 auf dem Gerät und unter Windows wirkt sie nicht. Die Mac-App hat dafür einen Regler im Menü.
 
 Für „Nochmal“ schreibt der Player unter der Sperre den Ton mit
-(`~/.cache/stimmwerk/letzte.pcm`, rund 50 KB je Sekunde), ebenso der Dienst, was er
+(`~/.cache/stimmwerk/letzte.pcm`, Rechte 600, rund 50 KB je Sekunde), ebenso der Dienst, was er
 selbst abspielt. Eine abgebrochene Antwort liegt dort nur bis zur Stelle des Abbruchs; ein
 abgebrochenes „Nochmal“ kürzt sie nicht. Ohne `python3` auf dem Gerät gibt es weder Sperre noch
 Mitschnitt. Anders als ein Stoppwort muss das Kürzel nicht erst als Eingabe in einem Fenster
@@ -1078,7 +1078,8 @@ das nächste Schreiben. Gemessen am 05.12.2026 waren es 877 Einträge in sieben 
 der Platte, weil jede Datei mindestens einen Block belegt; mit der ganzen Antwort (im Median rund
 1,6 KB) wird es etwas mehr. Die Texte sind Antworten von Claude aus deinen Projekten, die ganze
 Antwort so, wie sie auch im Transkript steht. Sie verlassen den Rechner nicht, eine Sicherung wie Time Machine
-nimmt sie aber mit, solange `~/.cache` darin eingeschlossen ist.
+nimmt sie aber mit, solange `~/.cache` darin eingeschlossen ist. Was sonst auf der Platte liegt und
+wer es lesen kann, steht in [SECURITY.md](../../SECURITY.md).
 
 ## Am Handy: Datei statt Ton (`/sprechen datei`)
 

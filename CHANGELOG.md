@@ -6,6 +6,40 @@ dokumentiert.
 Das Format orientiert sich an [Keep a Changelog](https://keepachangelog.com/de/1.1.0/),
 und dieses Projekt folgt [Semantic Versioning](https://semver.org/lang/de/).
 
+## [0.52.0] - 2026-12-23: Texte im Browser vertonen
+
+### Hinzugefügt
+
+- **Webseite zum Vertonen.** `./webseite.sh` öffnet eine Seite, die nur auf diesem Rechner
+  erreichbar ist: Text bis 20.000 Zeichen einfügen, Stimme wählen (auch eine private), anhören,
+  das Tempo nachträglich verstellen, als MP3 speichern. Bisher ging das nur im Terminal. Wer
+  danach ein Wort ändert, bekommt nur das betroffene Stück neu; scheitert eine Stelle, nennt die
+  Seite sie und setzt mit den fertigen Stücken fort. Ein Signalton meldet das Ende, ein Haken
+  schaltet ihn ab. Jede Vertonung bleibt 30 Tage in `~/.cache/stimmwerk/vertonungen/`, unter macOS
+  ausgenommen von Time Machine. Mit `--einrichten` startet die Seite unter macOS beim Anmelden
+  (LaunchAgent, Port 8095), `--entfernen` nimmt das zurück. Der Server bindet nur an 127.0.0.1 und
+  weist Anfragen fremder Webseiten ab. Er braucht keine neuen Pakete. Solange er rechnet, beginnen
+  Antworten des Sprechdienstes später. Unter Windows gibt es die Seite nicht, unter Linux ist sie
+  nur mit den Tests geprüft.
+- **SECURITY.md** mit dem Weg, eine Schwachstelle nicht öffentlich zu melden, und dem
+  Sicherheitsmodell: was Verbindungen annimmt, was mit welchen Rechten auf der Platte liegt, was
+  ins Netz geht und wovor Stimmwerk nicht schützt.
+- **Stimme `kollegin-jung`.** Eine jüngere Frauenstimme mit herzlicherem Ton als `kollegin`. Im
+  Gesprächsmodus wählbar mit `SPRECHEN_STIMME=kollegin-jung`, je Projekt über `SPRECHEN_STIMMEN`
+  oder im Menü der Mac-App; Standard bleibt `kollege`. Beschreibung und Messwerte stehen im README
+  unter „Eigene Stimme“.
+
+### Behoben
+
+- **Zugangsdaten im Verlauf bei Solo.** Sah eine Sprechmarke nach einem Schlüssel oder Passwort
+  aus und schwieg das Projekt gerade wegen Solo, stand die ganze Antwort trotzdem im Verlauf.
+  Jetzt steht dort nur der Ersatzsatz. Ältere Einträge entfernt `claude_sprechen.py verlauf
+  --loeschen`, sonst verschwinden sie nach 7 Tagen.
+- **Gesprochener Ton war für andere Konten lesbar.** Der zuletzt gesprochene Ton
+  (`~/.cache/stimmwerk/letzte.pcm`) hat jetzt die Rechte 600, der Ordner der Audiodateien aus
+  `--datei` und `/sprechen datei` 700. Beides greift ab der nächsten Antwort oder Datei, beim
+  Sprechdienst nach dessen Neustart (`./sprechen.sh --beenden`).
+
 ## [0.51.0] - 2026-12-22: Solo, Zwischensätze und mehrere Stimmen je Projekt
 
 ### Hinzugefügt
@@ -1769,6 +1803,7 @@ es die Referenz bei jedem Satz neu kodiert.
 - **Test der Hörfassung** mit einem selbst erzeugten Test-PDF und erwarteter Ausgabe von
   `hoerfassung.py` und `pruefen.py`, als eigener Job in der CI
 
+[0.52.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.52.0
 [0.51.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.51.0
 [0.50.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.50.0
 [0.49.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.49.0

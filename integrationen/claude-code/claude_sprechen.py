@@ -798,7 +798,7 @@ SPERRE_PY = (
     "try:\n"
     "    if not stat.S_ISREG(os.fstat(0).st_mode):\n"
     "        try:\n"
-    "            aus = open(neu, 'wb')\n"
+    "            aus = open(neu, 'wb', opener=lambda p, f: os.open(p, f, 0o600))\n"
     "        except OSError:\n"
     "            pass\n"
     "    kind = subprocess.Popen(sys.argv[2:], stdin=subprocess.PIPE)\n"
@@ -2407,6 +2407,10 @@ def _datei_ablegen(pcm: bytes) -> Path:
     verschwinden dabei, wie im Dienst."""
     ordner = datei_ordner()
     ordner.mkdir(parents=True, exist_ok=True)
+    try:
+        ordner.chmod(0o700)  # die Dateien enthalten Claudes Antworten
+    except OSError as e:
+        log.warning("Rechte von %s nicht gesetzt: %s", ordner, e)
     grenze = time.time() - DATEI_ALTER
     for alt in ordner.glob("sprechen-*"):
         try:
@@ -6543,9 +6547,10 @@ def main() -> int:
             gesprochen_merken(sitzung, text, GESPROCHEN_STOP)
             marke = text
         if text and geheimnis_verdacht(text):
-            # Weder gesprochen noch in den Verlauf; der Ersatzsatz sagt, dass es fertig ist
+            # Weder gesprochen noch in den Verlauf, auch nicht als ganze Antwort (Solo schreibt den
+            # Ersatzsatz hinein); er sagt, dass es fertig ist
             protokollieren(f"{VERDACHT_MARKE} ({_kennung(sitzung)})")
-            text, marke = ERSATZ, ""
+            text, marke, fuer_verlauf = ERSATZ, "", ""
         projekt_name = projekt(eingabe)
         if (projekt_name and not os.environ.get("SPRECHEN_ENTFERNT")
                 and projekt_stumm_bis(projekt_name) is not None):

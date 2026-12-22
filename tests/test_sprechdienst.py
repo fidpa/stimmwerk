@@ -340,6 +340,8 @@ class LetzteAusgabe(unittest.TestCase):
                 sprechdienst.letzte_schreiben(b"\x01\x00")
                 sprechdienst.letzte_schreiben(b"\x02\x00\x03\x00")
             self.assertEqual(ziel.read_bytes(), b"\x02\x00\x03\x00")
+            if os.name == "posix":
+                self.assertEqual(ziel.stat().st_mode & 0o777, 0o600)
             self.assertEqual([p.name for p in ziel.parent.iterdir()], ["letzte.pcm"])
 
     def test_ohne_schreibrecht_nur_eine_warnung(self):
@@ -2844,9 +2846,12 @@ class Datei(unittest.TestCase):
         alt = self.ordner / "sprechen-alt.mp3"
         alt.write_bytes(b"x")
         os.utime(alt, (0, 0))
+        self.ordner.chmod(0o755)
         with unittest.mock.patch.object(self.s.subprocess, "run", side_effect=OSError("fehlt")):
             self.s.datei_schreiben({"cmd": "sprich", "text": "Hallo."})
         self.assertFalse(alt.exists())
+        if os.name == "posix":
+            self.assertEqual(self.ordner.stat().st_mode & 0o777, 0o700)
 
 
 @unittest.skipUnless(ABHAENGIG, "numpy und soundfile fehlen")

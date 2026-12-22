@@ -1,0 +1,757 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Stimmwerk</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath fill='%231f7a6c' d='M2 6h2v4H2zM5 3h2v10H5zM8 5h2v6H8zM11 2h2v12h-2z'/%3E%3C/svg%3E">
+<!-- webseite.html - die Seite zu webseite.py, eine Datei ohne fremde Quellen. {{NONCE}} setzt der
+     Server bei jedem Aufruf ein. Texte kommen nur über textContent in die Seite. -->
+<style nonce="{{NONCE}}">
+:root {
+  --grund: #f4f5f3; --flaeche: #ffffff; --text: #1c2321; --leise: #5a6662; --linie: #d5dbd8; --rand: #7a8682;
+  --akzent: #1f7a6c; --auf-akzent: #ffffff; --auswahl: #e3f0ed;
+  --warnung: #7a4b00; --warnflaeche: #fdf1d8; --fehler: #a32020; --fehlerflaeche: #fbe7e5;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --grund: #151a18; --flaeche: #1e2522; --text: #e6ebe9; --leise: #9caaa5; --linie: #36403c; --rand: #74837d;
+    --akzent: #5cc2b0; --auf-akzent: #0d2621; --auswahl: #24403a;
+    --warnung: #f0c778; --warnflaeche: #3a2f17; --fehler: #ff9d94; --fehlerflaeche: #43211f;
+  }
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; background: var(--grund); color: var(--text);
+  font: 16px/1.5 system-ui, sans-serif; }
+main { max-width: 1180px; margin: 0 auto; padding: 24px 20px 48px; }
+h1 { font-size: 1.4rem; margin: 0 0 16px; }
+h2 { font-size: 1.05rem; margin: 0; }
+.spalten { display: grid; gap: 20px; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+  align-items: start; }
+.rechts { display: grid; gap: 20px; grid-template-columns: minmax(0, 1fr); }
+/* Der Kasten füllt das Fenster, das Textfeld bekommt, was übrig bleibt: Erscheint der Fortschritt,
+   gibt es Platz ab, statt ihn hinauszuschieben. Bei langer Liste bleibt der Kasten stehen */
+@media (min-width: 861px) {
+  #eingabe { display: flex; flex-direction: column; min-height: calc(100vh - 96px); }
+  #text { flex: 1 0 auto; }
+}
+@media (min-width: 861px) and (min-height: 760px) { #eingabe { position: sticky; top: 20px; } }
+@media (max-width: 860px) { .spalten { grid-template-columns: minmax(0, 1fr); } }
+.karte { background: var(--flaeche); border: 1px solid var(--linie); border-radius: 12px;
+  padding: 18px; }
+.karte.ziel { outline: 3px dashed var(--akzent); outline-offset: -6px; }
+label, .beschriftung { font-weight: 600; }
+textarea { width: 100%; min-height: 300px; margin-top: 6px; padding: 12px; resize: vertical;
+  background: var(--grund); color: inherit; border: 1px solid var(--rand); border-radius: 8px;
+  font: inherit; }
+textarea::placeholder { color: var(--leise); opacity: 1; }
+select { font: inherit; color: inherit; background: var(--flaeche); max-width: 100%;
+  border: 1px solid var(--rand); border-radius: 8px; padding: 8px 10px; }
+button { font: inherit; color: inherit; background: transparent; cursor: pointer;
+  border: 1px solid var(--rand); border-radius: 8px; padding: 8px 14px; }
+button:hover:enabled { border-color: var(--akzent); }
+button:disabled { opacity: .5; cursor: default; }
+button.haupt { background: var(--akzent); color: var(--auf-akzent); border-color: var(--akzent);
+  font-weight: 600; }
+button.klein { padding: 3px 10px; font-size: .875rem; }
+:focus-visible { outline: 3px solid var(--akzent); outline-offset: 2px; }
+.reihe { display: flex; flex-wrap: wrap; gap: 10px 14px; align-items: center; }
+.reihe.ende { justify-content: space-between; }
+.abstand { margin-top: 14px; }
+.leise { color: var(--leise); font-size: .9rem; margin: 6px 0 0; }
+.leise.zuviel { color: var(--fehler); font-weight: 600; }
+#verbindung { margin: 0 0 16px; }
+.nur-ansage { position: absolute; width: 1px; height: 1px; overflow: hidden;
+  clip-path: inset(50%); white-space: nowrap; }
+.hinweis { border-radius: 8px; padding: 10px 12px; margin-top: 12px;
+  background: var(--warnflaeche); color: var(--warnung); }
+.hinweis.fehler { background: var(--fehlerflaeche); color: var(--fehler); }
+.hinweis button { margin-top: 8px; border-color: currentColor; }
+.haken { font-weight: 400; display: flex; gap: 8px; align-items: baseline; }
+progress { width: 100%; height: 10px; accent-color: var(--akzent); margin-top: 8px; }
+audio { width: 100%; margin-top: 12px; }
+input[type=range] { width: 100%; accent-color: var(--akzent); margin: 8px 0 0; }
+.titel { overflow-wrap: anywhere; margin: 8px 0 0; }
+output { font-variant-numeric: tabular-nums; font-weight: 600; }
+ul { list-style: none; margin: 12px 0 0; padding: 0; }
+li { border-top: 1px solid var(--linie); padding: 12px 8px; }
+li.geladen { background: var(--auswahl); border-radius: 8px; }
+.eintrag { display: block; width: 100%; border: 0; padding: 0; text-align: left;
+  overflow-wrap: anywhere; }
+.eintrag:hover:enabled { text-decoration: underline; }
+.eintrag:disabled { opacity: 1; }
+</style>
+</head>
+<body>
+<main>
+<h1>Stimmwerk: Text vertonen</h1>
+<div id="verbindung" class="hinweis fehler" role="alert" hidden></div>
+<p id="ansage" class="nur-ansage" role="status"></p>
+
+<div class="spalten">
+<section class="karte" id="eingabe" aria-label="Text und Stimme">
+  <div class="reihe ende">
+    <label for="text">Text</label>
+    <button type="button" class="klein" id="datei-knopf">Textdatei öffnen</button>
+    <input type="file" id="datei" accept=".txt,text/plain" hidden>
+  </div>
+  <textarea id="text" autofocus aria-describedby="umfang" placeholder="Text einfügen oder eine Textdatei hierher ziehen"></textarea>
+  <p class="leise" id="umfang"></p>
+  <div id="umbrueche" class="hinweis" hidden>
+    Jede Zeile gilt hier als eigener Absatz, danach kommt eine Pause. Gehören die Zeilen zusammen,
+    etwa bei einem Text aus einer Mail, verbinde sie.<br><button type="button" class="klein" id="verbinden">Zeilen verbinden</button>
+  </div>
+  <div id="datei-hinweis" class="hinweis" role="status" hidden></div>
+
+  <div class="reihe abstand">
+    <label for="stimme">Stimme</label>
+    <select id="stimme"></select>
+  </div>
+  <label class="haken abstand" id="uebernehmen-zeile" hidden>
+    <input type="checkbox" id="uebernehmen" checked>
+    <span>Unveränderte Stellen aus der geladenen Vertonung übernehmen</span>
+  </label>
+  <label class="haken abstand">
+    <input type="checkbox" id="signal" checked>
+    <span>Signalton, wenn die Vertonung fertig ist</span>
+  </label>
+  <div class="reihe abstand">
+    <button type="button" class="haupt" id="vertonen">Vertonen</button>
+    <button type="button" id="abbrechen" hidden>Abbrechen</button>
+  </div>
+  <div id="fortschritt" role="group" aria-label="Fortschritt der Vertonung" tabindex="-1" hidden>
+    <progress id="balken" max="1" value="0" aria-label="Fortschritt"></progress>
+    <p class="leise" id="fortschritt-text"></p>
+  </div>
+  <div id="meldung" class="hinweis fehler" role="alert" hidden></div>
+</section>
+
+<div class="rechts">
+<section class="karte" aria-label="Anhören und speichern">
+  <h2>Anhören</h2>
+  <p class="titel" id="titel"></p>
+  <p class="leise" id="einzelheiten"></p>
+  <audio id="player" aria-label="Vertonung anhören" controls preload="auto" hidden></audio>
+  <div class="abstand">
+    <div class="reihe ende"><label for="tempo">Tempo</label><output id="tempo-wert" for="tempo" aria-hidden="true"></output></div>
+    <input type="range" id="tempo" min="0.5" max="2" step="0.05" value="1">
+  </div>
+  <div class="reihe abstand">
+    <button type="button" class="haupt" id="speichern" disabled>MP3 speichern</button>
+    <span class="leise" id="tempo-stand" role="status"></span>
+  </div>
+  <div id="ton-meldung" class="hinweis fehler" role="alert" hidden></div>
+</section>
+
+<section class="karte" aria-label="Letzte Vertonungen">
+  <div class="reihe ende">
+    <h2 id="liste-titel" tabindex="-1">Letzte Vertonungen</h2>
+    <button type="button" class="klein" id="alle-loeschen" hidden>Alle löschen</button>
+  </div>
+  <p class="leise" id="frist"></p>
+  <ul id="liste"></ul>
+  <button type="button" class="klein abstand" id="alle-zeigen" aria-controls="liste" hidden></button>
+</section>
+</div>
+</div>
+</main>
+
+<script nonce="{{NONCE}}">
+"use strict";
+const $ = (id) => document.getElementById(id);
+const player = $("player");
+let stand = null;          // letzte Antwort von /stand
+let geladen = null;        // Kennung der Vertonung im Player, zugleich Vorlage für den nächsten Text
+let mp3 = null;            // {kennung, tempo, adresse}: die Datei, die der Player gerade hat
+let eigener = null;        // Kennung des Auftrags, den dieser Tab gestartet hat
+let sicher = "";           // Text, der so schon in einer Vertonung steht
+let startet = false;       // zwischen Klick auf „Vertonen“ und Antwort des Servers
+let position = null;       // {original, spielt}: Stelle, die nach dem Laden der MP3 gilt
+let anfrage = null;        // AbortController der laufenden Umrechnung
+let entprellen = 0;
+let listenbild = "";
+let alleZeigen = false;    // die ganze Liste statt der neuesten KURZ Einträge
+let naechster = 0;
+let getrennt = false;      // die letzte Frage nach /stand blieb ohne brauchbare Antwort
+let abfrage = 0;           // Nummer der letzten Frage nach /stand; ältere Antworten zählen nicht
+
+const KURZ = 5;
+const LEER = "Noch nichts geladen. Vertone einen Text oder wähle unten eine Vertonung.";
+const OHNE_SERVER = "Der Server antwortet nicht. Die Seite versucht es alle drei Sekunden wieder, "
+  + "dein Text bleibt so lange hier stehen. Im Terminal startet ihn ./webseite.sh; soll er beim "
+  + "Anmelden starten, hilft ./webseite.sh --einrichten.";
+
+const zahl = (n) => n.toLocaleString("de-DE");
+const tempoText = (t) => t.toLocaleString("de-DE", {minimumFractionDigits: 2}) + "-fach";
+const uhr = (s) => {
+  s = Math.round(s);
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")} Min.`;
+};
+const ungefaehr = (s) => s < 55 ? `${Math.max(5, Math.round(s / 5) * 5)} s`
+  : `${zahl(s < 600 ? Math.round(s / 30) / 2 : Math.round(s / 60))} Min.`;
+const merken = (name, wert) => { try { localStorage.setItem(name, wert); } catch { /* gesperrt */ } };
+const gemerkt = (name) => { try { return localStorage.getItem(name); } catch { return null; } };
+
+function zeigen(element, text) {
+  element.textContent = text;
+  element.hidden = !text;
+}
+
+async function rufen(weg, inhalt, optionen = {}) {
+  const antwort = await fetch(weg, inhalt === undefined ? optionen : {
+    method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(inhalt)});
+  if (!antwort.ok) {
+    let text = `Der Server meldet Fehler ${antwort.status}.`;
+    try { text = (await antwort.json()).fehler || text; } catch { /* kein JSON */ }
+    throw Object.assign(new Error(text), {vomServer: true});
+  }
+  return antwort;
+}
+// Antwortet der Server gar nicht, steht das schon oben auf der Seite (holen)
+const satz = (e) => e.vomServer ? e.message : "";
+
+// Text
+
+const absaetze = (text) => (/\n\s*\n/.test(text) ? text.split(/\n\s*\n/) : text.split("\n"))
+  .filter((a) => a.trim());
+
+// Hart umbrochen: keine Leerzeile, und die meisten Zeilen enden mitten im Satz und sind so lang wie
+// in einer Mail. Kurze Zeilen ohne Punkt (Gedicht, Liste) sind gewollt.
+function hartUmbrochen(text) {
+  if (/\n\s*\n/.test(text)) return false;
+  const zeilen = text.split("\n").map((z) => z.trim()).filter(Boolean);
+  if (zeilen.length < 3) return false;
+  const vorn = zeilen.slice(0, -1);
+  const offen = vorn.filter((z) => z.length >= 40 && !/[.!?:;…]["“”»«’')\]]*$/.test(z));
+  return offen.length >= vorn.length / 2;
+}
+
+function textPruefen() {
+  const text = $("text").value;
+  const laenge = [...text].length;
+  const leer = !text.trim();
+  const grenze = stand ? stand.max_zeichen : 20000;
+  let umfang = "Eine Leerzeile ergibt eine längere Pause.";
+  if (!leer && stand) {
+    const ton = laenge / stand.zeichen_je_tonsekunde / Number($("tempo").value);
+    const rechnen = stand.ladezeit + laenge / stand.zeichen_je_rechensekunde;
+    const n = absaetze(text).length;
+    umfang = laenge > grenze
+      ? `${zahl(laenge)} Zeichen, das sind ${zahl(laenge - grenze)} zu viel. Für lange Texte ist `
+        + "./vorlesen.sh im Terminal da."
+      : `${zahl(laenge)} Zeichen, ${zahl(n)} ${n === 1 ? "Absatz" : "Absätze"}. Geschätzt `
+        + `${ungefaehr(ton)} Ton und ${ungefaehr(rechnen)} Rechenzeit. ` + umfang;
+  }
+  $("umfang").textContent = umfang;
+  $("umfang").classList.toggle("zuviel", laenge > grenze);
+  $("umbrueche").hidden = !hartUmbrochen(text);
+  const laeuft = Boolean(stand && stand.laeuft);
+  $("vertonen").disabled = !stand || getrennt || startet || laeuft || leer || laenge > grenze
+    || !$("stimme").value;
+  // Der Haken zählt nur, wenn die geladene Vertonung dieselbe Stimme und einen anderen Text hat
+  const vorlage = stand && stand.vertonungen.find((v) => v.kennung === geladen);
+  $("uebernehmen-zeile").hidden = !(vorlage && vorlage.stimme === $("stimme").value
+    && !leer && text !== sicher);
+}
+
+// Zu einem Absatz verbinden. Endet eine deutlich kürzere Zeile mit einem Satz, war dort einer zu Ende
+function zeilenVerbinden(text) {
+  const zeilen = text.split("\n").map((z) => z.trim()).filter(Boolean);
+  const breite = Math.max(...zeilen.map((z) => z.length));
+  return zeilen.map((z, i) => i === zeilen.length - 1 ? z
+    : z + (z.length < breite * 0.7 && /[.!?:…]["“”»«’')\]]*$/.test(z) ? "\n\n" : " ")).join("");
+}
+
+function textErsetzen(text) {
+  const alt = $("text").value;
+  if (alt.trim() && alt !== sicher && alt !== text
+      && !confirm("Den Text im Feld ersetzen? Er ist noch nicht vertont.")) return false;
+  $("text").value = text;
+  zeigen($("datei-hinweis"), "");
+  textPruefen();
+  return true;
+}
+
+async function dateiLesen(datei) {
+  const hinweis = $("datei-hinweis");
+  if (!/\.txt$/i.test(datei.name)) return zeigen(hinweis, "Hier gehen nur Textdateien mit der Endung .txt.");
+  if (datei.size > 1000000) return zeigen(hinweis, "Diese Datei ist zu groß.");
+  const roh = new Uint8Array(await datei.arrayBuffer());
+  let text, meldung = "";
+  if (roh[0] === 0xff && roh[1] === 0xfe) text = new TextDecoder("utf-16le").decode(roh);
+  else {
+    try {
+      text = new TextDecoder("utf-8", {fatal: true}).decode(roh);
+    } catch {
+      text = new TextDecoder("windows-1252").decode(roh);
+      meldung = "Die Datei ist nicht in UTF-8 gespeichert und wurde als Windows-Text gelesen. "
+        + "Bitte die Umlaute kurz prüfen.";
+    }
+  }
+  if (textErsetzen(text.replace(/\r\n?/g, "\n"))) zeigen(hinweis, meldung);
+}
+
+// Stimmen
+
+function stimmenZeigen() {
+  const auswahl = $("stimme");
+  const bild = JSON.stringify(stand.stimmen);
+  if (auswahl.dataset.bild === bild) return;
+  const bisher = auswahl.value || gemerkt("stimmwerk-stimme") || stand.standard;
+  auswahl.dataset.bild = bild;
+  auswahl.replaceChildren();
+  for (const [name, eigen] of [["Stimmen", false], ["Eigene Stimmen", true]]) {
+    const gruppe = document.createElement("optgroup");
+    gruppe.label = name;
+    for (const s of stand.stimmen.filter((s) => s.eigen === eigen)) {
+      const o = new Option(s.bereit ? s.name : `${s.name} (Textdatei fehlt)`, s.name);
+      o.disabled = !s.bereit;
+      gruppe.append(o);
+    }
+    if (gruppe.children.length) auswahl.append(gruppe);
+  }
+  stimmeWaehlen(bisher) || stimmeWaehlen(stand.standard);
+}
+
+function stimmeWaehlen(name) {
+  const o = [...$("stimme").options].find((o) => o.value === name && !o.disabled);
+  if (o) o.selected = true;
+  return Boolean(o);
+}
+
+// Stand des Servers
+
+async function holen() {
+  clearTimeout(naechster);
+  const nummer = ++abfrage;
+  let antwort, problem = "";
+  try {
+    antwort = await (await rufen("/stand")).json();
+  } catch (e) {
+    problem = satz(e) || OHNE_SERVER;
+  }
+  if (nummer !== abfrage) return;
+  const wiederDa = getrennt && !problem;
+  getrennt = Boolean(problem);
+  if ($("verbindung").textContent !== problem) zeigen($("verbindung"), problem);
+  if (problem) {
+    fortschrittZeigen();
+    textPruefen();
+    naechster = setTimeout(holen, 3000);
+    return;
+  }
+  stand = antwort;
+  stimmenZeigen();
+  if (geladen && !stand.vertonungen.some((v) => v.kennung === geladen)) entladen();
+  if (eigener && !(stand.laeuft && stand.laeuft.kennung === eigener)) {
+    const v = stand.vertonungen.find((v) => v.kennung === eigener);
+    eigener = null;
+    if (v) signal(v.zustand === "fertig" ? "fertig" : "gescheitert");
+    if (v && v.zustand === "fertig") {
+      laden(v);
+      $("ansage").textContent = "Die Vertonung ist fertig.";
+      if (document.hidden) document.title = "Fertig · Stimmwerk";
+    } else if (v) {
+      zeigen($("meldung"), (v.zustand === "fehler" ? fehlerText(v) : "Die Vertonung wurde abgebrochen.")
+        + " Mit „Erneut versuchen“ in der Liste geht es ab den fertigen Stücken weiter.");
+      if (document.hidden) document.title = "Gescheitert · Stimmwerk";
+    }
+  } else if (wiederDa) umrechnen();
+  fortschrittZeigen();
+  listeZeigen();
+  textPruefen();
+  if (!stand.laeuft) return;
+  if (document.hidden) endeAbwarten(stand.laeuft.kennung);
+  else naechster = setTimeout(holen, 1000);
+}
+
+// Im Hintergrund auf die Antwort des Servers warten statt auf die gebremste Uhr des Browsers
+async function endeAbwarten(kennung) {
+  const nummer = abfrage, beginn = Date.now();
+  try { await rufen(`/vertonungen/${kennung}/ende`); } catch { /* holen zeigt es */ }
+  if (nummer !== abfrage) return;
+  // Kam die Antwort sofort, läuft der Auftrag erst an oder ist zu Ende: nicht ungebremst fragen
+  naechster = setTimeout(holen, Date.now() - beginn < 500 ? 1000 : 0);
+}
+
+const fehlerText = (v) => v.grund + (v.stelle ? ` Stelle: „${v.stelle}“` : "");
+
+function fortschrittZeigen() {
+  const l = getrennt || !stand ? null : stand.laeuft;
+  const amFortschritt = [$("abbrechen"), $("fortschritt")].includes(document.activeElement);
+  $("fortschritt").hidden = !(l || startet);
+  $("abbrechen").hidden = !l;
+  if (l || startet) document.title = "Rechnet … · Stimmwerk";
+  else if (!document.hidden || document.title.startsWith("Rechnet")) document.title = "Stimmwerk";
+  if (amFortschritt && $("fortschritt").hidden) $("text").focus();   // sonst ginge der Fokus verloren
+  if (!l) {
+    $("balken").removeAttribute("value");
+    $("fortschritt-text").textContent = "Wird vorbereitet …";
+    return;
+  }
+  // Nach Zeit, aber nie voll, bevor der Ton da ist
+  $("balken").value = Math.min(0.97, l.seit / l.geschaetzt);
+  $("fortschritt-text").textContent = `Rechnet seit ${ungefaehrGenau(l.seit)}, `
+    + (l.seit > l.geschaetzt * 1.2 ? "länger als geschätzt." : `geschätzt ${ungefaehr(l.geschaetzt)}.`)
+    + (l.gesamt > 1 ? ` ${l.fertig} von ${l.gesamt} Stücken fertig` : "")
+    + (l.gesamt > 1 && l.uebernommen ? `, davon ${l.uebernommen} übernommen.` : l.gesamt > 1 ? "." : "");
+}
+const ungefaehrGenau = (s) => s < 60 ? `${Math.floor(s)} s` : uhr(s);
+
+// Signalton: zwei kurze Töne, aufwärts für fertig, abwärts für gescheitert. Der Browser erlaubt Ton
+// erst nach einem Klick, Safari sogar nur auf einem Element, das beim Klick schon spielte. Deshalb
+// spielt dieses Element beim Klick auf „Vertonen“ Stille. Kein AudioContext: Ihn anzulegen hielt
+// die Seite in Chrome beim ersten Mal bis zu fünf Sekunden an (gemessen 22.12.2026).
+const signalspieler = new Audio();
+const signaltoene = {};
+
+function signalton(hoehen) {
+  const rate = 22050, werte = new Int16Array(rate * 0.85);
+  hoehen.forEach((hoehe, n) => {
+    const beginn = n * 0.16 * rate;
+    for (let i = Math.ceil(beginn); i < werte.length; i++) {
+      const s = (i - beginn) / rate;
+      const huelle = Math.min(1, s / 0.015) * Math.exp(-s * 9);
+      werte[i] += Math.sin(2 * Math.PI * hoehe * s) * huelle * 6500;
+    }
+  });
+  const kopf = new DataView(new ArrayBuffer(44));
+  const text = (stelle, w) => [...w].forEach((z, i) => kopf.setUint8(stelle + i, z.charCodeAt(0)));
+  text(0, "RIFF"); kopf.setUint32(4, 36 + werte.byteLength, true); text(8, "WAVEfmt ");
+  kopf.setUint32(16, 16, true); kopf.setUint16(20, 1, true); kopf.setUint16(22, 1, true);
+  kopf.setUint32(24, rate, true); kopf.setUint32(28, rate * 2, true);
+  kopf.setUint16(32, 2, true); kopf.setUint16(34, 16, true);
+  text(36, "data"); kopf.setUint32(40, werte.byteLength, true);
+  return URL.createObjectURL(new Blob([kopf, werte], {type: "audio/wav"}));
+}
+
+function signal(art) {
+  if (!$("signal").checked) return;
+  const hoehen = {stille: [], fertig: [659.3, 987.8], gescheitert: [440, 329.6]};
+  signalspieler.src = signaltoene[art] = signaltoene[art] || signalton(hoehen[art]);
+  signalspieler.play().catch(() => { /* der Browser verbietet es, die Seite zeigt das Ende auch */ });
+}
+
+async function vertonen() {
+  signal("stille");
+  const text = $("text").value;
+  const amKnopf = document.activeElement === $("vertonen");
+  startet = true;
+  zeigen($("meldung"), "");
+  $("ansage").textContent = "";
+  fortschrittZeigen();
+  textPruefen();
+  if (amKnopf) $("fortschritt").focus();   // nicht auf „Abbrechen“: Ein zweites Enter bräche ab
+  try {
+    const antwort = await rufen("/vertonungen", {
+      text, stimme: $("stimme").value, tempo: Number($("tempo").value), vorlage: geladen,
+      uebernehmen: $("uebernehmen").checked});
+    eigener = (await antwort.json()).kennung;
+    sicher = text;
+  } catch (e) {
+    zeigen($("meldung"), satz(e));
+  }
+  startet = false;
+  holen();
+}
+
+async function tun(weg, danach) {
+  zeigen($("meldung"), "");
+  try {
+    await rufen(weg, {});
+    if (danach) danach();
+  } catch (e) {
+    zeigen($("meldung"), satz(e));
+  }
+  holen();
+}
+
+// Liste
+
+function knopf(text, tat, beschreibung) {
+  const k = document.createElement("button");
+  k.type = "button";
+  k.className = "klein";
+  k.textContent = text;
+  k.dataset.tat = text;
+  k.setAttribute("aria-label", `${text}: ${beschreibung}`);
+  k.addEventListener("click", tat);
+  return k;
+}
+
+function listeZeigen() {
+  const bild = JSON.stringify([stand.vertonungen, geladen, Boolean(stand.laeuft), alleZeigen]);
+  if (bild === listenbild) return;   // sonst verlöre der Fokus jede Sekunde seinen Knopf
+  listenbild = bild;
+  $("frist").textContent = stand.vertonungen.length
+    ? `Jede Vertonung bleibt ${stand.tage} Tage auf diesem Rechner, danach wird sie gelöscht.`
+    : `Hier stehen später deine Vertonungen, jede ${stand.tage} Tage lang.`;
+  $("alle-loeschen").hidden = !stand.vertonungen.some((v) => v.zustand !== "rechnet");
+  const anzahl = stand.vertonungen.length;
+  $("alle-zeigen").hidden = anzahl <= KURZ;
+  $("alle-zeigen").textContent = alleZeigen ? "Weniger anzeigen" : `Alle ${zahl(anzahl)} anzeigen`;
+  $("alle-zeigen").setAttribute("aria-expanded", String(alleZeigen));
+  // Der Neuaufbau nähme dem Knopf den Fokus: zurück auf denselben, sonst auf den Eintrag, der
+  // jetzt an der Stelle steht
+  const aktiv = document.activeElement;
+  const zeile = aktiv && aktiv.closest("#liste li");
+  const stelle = zeile ? [...$("liste").children].indexOf(zeile) : -1;
+  $("liste").replaceChildren(
+    ...stand.vertonungen.slice(0, alleZeigen ? anzahl : KURZ).map(eintrag));
+  if (!zeile) return;
+  const zeilen = [...$("liste").children];
+  const selbe = zeilen.find((z) => z.dataset.kennung === zeile.dataset.kennung);
+  const ziel = selbe || zeilen[Math.min(stelle, zeilen.length - 1)];
+  const knoepfe = ziel ? [...ziel.querySelectorAll("button:enabled")] : [];
+  ((selbe && knoepfe.find((k) => k.dataset.tat === aktiv.dataset.tat)) || knoepfe[0]
+    || $("liste-titel")).focus();
+}
+
+function eintrag(v) {
+  const li = document.createElement("li");
+  li.dataset.kennung = v.kennung;
+  li.classList.toggle("geladen", v.kennung === geladen);
+  const wahl = document.createElement("button");
+  wahl.type = "button";
+  wahl.className = "eintrag";
+  wahl.dataset.tat = "Eintrag";
+  wahl.textContent = v.anfang;
+  wahl.disabled = v.zustand !== "fertig";
+  if (v.kennung === geladen) wahl.setAttribute("aria-current", "true");
+  wahl.addEventListener("click", () => laden(v));
+  const zeit = new Date(v.erstellt * 1000).toLocaleString("de-DE", {dateStyle: "short", timeStyle: "short"});
+  const angaben = [zeit, v.stimme];
+  if (v.fassung > 1) angaben.push(`Fassung ${v.fassung}`);
+  if (v.zustand === "fertig") angaben.push(uhr(v.dauer / v.tempo));
+  if (v.zustand === "fertig" && v.tempo !== 1) angaben.push(tempoText(v.tempo));
+  if (v.zustand === "rechnet") angaben.push("rechnet noch");
+  if (v.zustand === "abgebrochen") angaben.push("abgebrochen");
+  if (v.kennung === geladen) angaben.push("oben geladen");
+  const zeile = document.createElement("p");
+  zeile.className = "leise";
+  zeile.textContent = angaben.join(" · ");
+  li.append(wahl, zeile);
+  if (v.zustand === "fehler") {
+    const f = document.createElement("div");
+    f.className = "hinweis fehler";
+    f.textContent = fehlerText(v);
+    li.append(f);
+  }
+  if (v.zustand === "rechnet") return li;
+  const knoepfe = document.createElement("div");
+  knoepfe.className = "reihe abstand";
+  if (v.zustand === "fertig") knoepfe.append(knopf("Anhören", () => laden(v), v.anfang));
+  else {
+    const k = knopf("Erneut versuchen",
+      () => {
+        signal("stille");
+        tun(`/vertonungen/${v.kennung}/erneut`, () => { eigener = v.kennung; });
+      }, v.anfang);
+    k.disabled = Boolean(stand.laeuft);
+    knoepfe.append(k);
+  }
+  knoepfe.append(knopf("Text übernehmen", () => textUebernehmen(v), v.anfang),
+    knopf("Löschen", () => {
+      if (confirm("Diese Vertonung löschen?")) tun(`/vertonungen/${v.kennung}/loeschen`);
+    }, v.anfang));
+  li.append(knoepfe);
+  return li;
+}
+
+async function textUebernehmen(v) {
+  zeigen($("meldung"), "");
+  try {
+    const {text} = await (await rufen(`/vertonungen/${v.kennung}/text`)).json();
+    if (!textErsetzen(text)) return;
+    sicher = text;
+    if (!stimmeWaehlen(v.stimme)) zeigen($("meldung"), "Die Stimme dieser Vertonung gibt es nicht mehr.");
+    if (v.zustand === "fertig" && v.kennung !== geladen) laden(v);
+    textPruefen();
+    $("text").focus();
+  } catch (e) {
+    zeigen($("meldung"), satz(e));
+    holen();
+  }
+}
+
+// Player. Es bleibt immer dasselbe Element, nur die Quelle wechselt: Safari spielt sonst nach dem
+// Wechsel nicht von selbst weiter.
+
+function laden(v) {
+  player.pause();
+  geladen = v.kennung;
+  position = {original: 0, spielt: false};
+  $("tempo").value = v.tempo;
+  $("titel").textContent = v.anfang;
+  $("einzelheiten").textContent = v.stimme + (v.fassung > 1 ? ` · Fassung ${v.fassung}` : "");
+  tempoZeigen();
+  umrechnen();
+  listeZeigen();
+  textPruefen();
+}
+
+function entladen() {
+  if (anfrage) anfrage.abort();
+  clearTimeout(entprellen);
+  player.pause();
+  player.hidden = true;
+  player.removeAttribute("src");
+  if (mp3) URL.revokeObjectURL(mp3.adresse);
+  geladen = mp3 = position = null;
+  $("titel").textContent = LEER;
+  $("einzelheiten").textContent = "";
+  zeigen($("ton-meldung"), "");
+  tempoZeigen();
+}
+
+function tempoZeigen() {
+  const tempo = Number($("tempo").value);
+  $("tempo-wert").textContent = tempoText(tempo);
+  $("tempo").setAttribute("aria-valuetext", tempoText(tempo));
+  const passt = Boolean(mp3 && mp3.kennung === geladen && mp3.tempo === tempo);
+  $("speichern").disabled = !passt;
+  $("tempo-stand").textContent = !geladen || passt || getrennt || !$("ton-meldung").hidden ? ""
+    : mp3 && mp3.kennung === geladen ? "Tempo wird umgerechnet …" : "Ton wird geladen …";
+}
+
+async function umrechnen() {
+  clearTimeout(entprellen);
+  if (anfrage) anfrage.abort();
+  if (!geladen) return;
+  const kennung = geladen, tempo = Number($("tempo").value);
+  zeigen($("ton-meldung"), "");
+  if (mp3 && mp3.kennung === kennung && mp3.tempo === tempo) return tempoZeigen();
+  const eigene = anfrage = new AbortController();
+  tempoZeigen();
+  let ton;
+  try {
+    const antwort = await rufen(`/vertonungen/${kennung}/ton.mp3?tempo=${tempo.toFixed(2)}`,
+      undefined, {signal: eigene.signal});
+    ton = await antwort.blob();
+  } catch (e) {
+    if (eigene.signal.aborted) return;
+    zeigen($("ton-meldung"), satz(e));
+    if (!e.vomServer) holen();   // ist der Server wieder da, rechnet holen() weiter
+    return tempoZeigen();
+  }
+  if (eigene.signal.aborted) return;
+  // Stelle im Original, damit die Wiedergabe beim neuen Tempo am selben Wort weitergeht. Läuft
+  // der vorige Wechsel noch, gilt dessen Stelle, der Player steht dann auf null.
+  if (!position) position = {original: player.currentTime * mp3.tempo, spielt: !player.paused};
+  const alt = mp3;
+  mp3 = {kennung, tempo, adresse: URL.createObjectURL(ton)};
+  player.hidden = false;
+  player.src = mp3.adresse;
+  if (alt) URL.revokeObjectURL(alt.adresse);
+  tempoZeigen();
+  const v = stand.vertonungen.find((v) => v.kennung === kennung);
+  if (v && v.tempo !== tempo) {
+    try {
+      await rufen(`/vertonungen/${kennung}/tempo`, {tempo});
+      v.tempo = tempo;
+      listeZeigen();
+    } catch { /* nur gemerkt, zum Hören nicht nötig */ }
+  }
+}
+
+player.addEventListener("loadedmetadata", () => {
+  if (!position || !mp3) return;
+  const {original, spielt} = position;
+  position = null;
+  player.currentTime = Math.min(original / mp3.tempo, player.duration || 0);
+  if (spielt) player.play().catch(() => { /* der Browser verlangt einen Klick */ });
+});
+
+function speichern() {
+  const v = stand.vertonungen.find((v) => v.kennung === mp3.kennung);
+  const worte = (v ? v.anfang : "").replace(/[^\p{L}\p{N}\s-]/gu, "").split(/\s+/).filter(Boolean);
+  const a = document.createElement("a");
+  a.href = mp3.adresse;
+  a.download = (worte.slice(0, 6).join(" ").slice(0, 60).trim() || "Vertonung") + ".mp3";
+  document.body.append(a);
+  a.click();
+  a.remove();
+}
+
+// Bedienung
+
+$("text").addEventListener("input", textPruefen);
+$("verbinden").addEventListener("click", () => {
+  const feld = $("text"), neu = zeilenVerbinden(feld.value);
+  feld.focus();
+  feld.select();
+  // Nur so nimmt „Widerrufen“ im Browser das Verbinden zurück
+  if (!document.execCommand("insertText", false, neu)) feld.value = neu;
+  textPruefen();
+});
+$("stimme").addEventListener("change", () => {
+  merken("stimmwerk-stimme", $("stimme").value);
+  textPruefen();
+});
+$("signal").addEventListener("change", () => {
+  merken("stimmwerk-signal", $("signal").checked ? "an" : "aus");
+  signal("stille");
+});
+$("tempo").addEventListener("input", () => {
+  merken("stimmwerk-tempo", $("tempo").value);
+  zeigen($("ton-meldung"), "");
+  tempoZeigen();
+  textPruefen();
+  clearTimeout(entprellen);
+  entprellen = setTimeout(umrechnen, 250);
+});
+$("vertonen").addEventListener("click", vertonen);
+$("text").addEventListener("keydown", (e) => {
+  if (e.key !== "Enter" || !(e.metaKey || e.ctrlKey)) return;
+  e.preventDefault();
+  if (!$("vertonen").disabled) vertonen();
+});
+$("abbrechen").addEventListener("click", () => {
+  if (stand.laeuft) tun(`/vertonungen/${stand.laeuft.kennung}/abbrechen`, () => { sicher = ""; });
+});
+$("speichern").addEventListener("click", speichern);
+$("alle-zeigen").addEventListener("click", () => {
+  alleZeigen = !alleZeigen;
+  listeZeigen();
+});
+$("alle-loeschen").addEventListener("click", () => {
+  const anzahl = stand.vertonungen.filter((v) => v.zustand !== "rechnet").length;
+  const frage = anzahl === 1 ? "Die Vertonung löschen?" : `Alle ${zahl(anzahl)} Vertonungen löschen?`;
+  if (confirm(frage)) tun("/vertonungen/loeschen");
+});
+$("datei-knopf").addEventListener("click", () => $("datei").click());
+$("datei").addEventListener("change", () => {
+  if ($("datei").files[0]) dateiLesen($("datei").files[0]);
+  $("datei").value = "";
+});
+// Überall annehmen: Neben dem Feld losgelassen, öffnete der Browser sonst die Datei
+const mitDatei = (e) => e.dataTransfer && [...e.dataTransfer.types].includes("Files");
+addEventListener("dragover", (e) => {
+  if (!mitDatei(e)) return;
+  e.preventDefault();
+  $("eingabe").classList.add("ziel");
+});
+addEventListener("dragleave", (e) => { if (!e.relatedTarget) $("eingabe").classList.remove("ziel"); });
+addEventListener("drop", (e) => {
+  if (!mitDatei(e)) return;
+  e.preventDefault();
+  $("eingabe").classList.remove("ziel");
+  dateiLesen(e.dataTransfer.files[0]);
+});
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) return;
+  document.title = "Stimmwerk";
+  holen();
+});
+
+$("signal").checked = gemerkt("stimmwerk-signal") !== "aus";
+if (gemerkt("stimmwerk-tempo")) $("tempo").value = gemerkt("stimmwerk-tempo");
+$("titel").textContent = LEER;
+tempoZeigen();
+textPruefen();
+holen();
+</script>
+</body>
+</html>

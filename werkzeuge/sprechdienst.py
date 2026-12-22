@@ -3258,13 +3258,15 @@ def _solo_befehl(modul, args) -> int:
 
 
 def letzte_schreiben(daten: bytes) -> None:
-    """Ton der letzten eigenen Ausgabe nach LETZTE_PCM, auch abgebrochen; ohne Ton nichts."""
+    """Ton der letzten eigenen Ausgabe nach LETZTE_PCM, auch abgebrochen; ohne Ton nichts. Nur
+    für den eigenen Benutzer lesbar, ~/.cache ist unter macOS sonst für alle offen."""
     if not daten:
         return
     neu = LETZTE_PCM.with_name(f"{LETZTE_PCM.name}.{os.getpid()}")
     try:
         LETZTE_PCM.parent.mkdir(parents=True, exist_ok=True)
-        neu.write_bytes(daten)
+        with open(neu, "wb", opener=lambda p, f: os.open(p, f, 0o600)) as datei:
+            datei.write(daten)
         os.replace(neu, LETZTE_PCM)
     except OSError as e:
         log.warning("Letzte Ausgabe nicht gespeichert: %s", e)
@@ -3491,6 +3493,10 @@ def datei_schreiben(anfrage: dict) -> Path | None:
         log.error("Kein Ton geliefert")
         return None
     DATEI_ORDNER.mkdir(parents=True, exist_ok=True)
+    try:
+        DATEI_ORDNER.chmod(0o700)  # die Dateien enthalten Claudes Antworten
+    except OSError as e:
+        log.warning("Rechte von %s nicht gesetzt: %s", DATEI_ORDNER, e)
     grenze = time.time() - DATEI_ALTER
     for alt in DATEI_ORDNER.glob("sprechen-*"):
         try:

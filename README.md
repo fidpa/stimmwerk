@@ -30,7 +30,8 @@ Stimmwerk verbindet eine natürliche Stimme, die vollständig auf dem Mac läuft
 - **Gesprächsmodus für Claude Code:** Mit `/sprechen` schreibt Claude zu jeder Antwort eine gesprochene Fassung, und der Stop-Hook gibt sie an den Sprechdienst weiter. Dazu gehören Stoppwörter, ein Stummschalter für alle Sitzungen, auf Wunsch mit Frist (`/sprechen stumm 30m`), einzelne Projekte auf Zeit stumm (`/sprechen stumm projekt 30m`) oder nur ausgewählte Projekte hören (`/sprechen solo 2h`), Ton auf dem zuletzt benutzten Gerät, Rechnen auf einem anderen Gerät über ssh (Mac oder Linux mit NVIDIA-Karte, abgespielt auch unter Windows; mit Vulkan-Karte rechnet Windows auch selbst) und ein Datei-Modus für das Handy. Einrichtung: [integrationen/claude-code/](integrationen/claude-code/README.md).
 - **Natürliche Stimme, lokal:** Qwen3-TTS über MLX auf dem Grafikprozessor des Macs (unter Linux über CUDA, unter Windows über llama.cpp mit Vulkan). Englische Fachbegriffe im deutschen Text spricht die Stimme englisch aus.
 - **Hörfassung für PDFs:** lässt Inhaltsverzeichnis, Fußnoten, Seitenzahlen, Literaturliste und Internetadressen weg, schreibt Abkürzungen, Datumsangaben und Ordnungszahlen aus (`z. B.`, `vgl. S. 8-15`, `§ 2 Abs. 1`, `25.05.2018`) und liest Tabellen als Sätze. Gendersprache liest sie im generischen Maskulinum: Aus „Kund*innen“ wird „Kunden“, aus „jede*r“ „jeder“. Ausgeschriebene Paarformen wie „Kolleginnen und Kollegen“ bleiben, wie sie dastehen.
-- **Sechs Stimmen im Repo:** `erzaehler` (Hörbuch-Erzähler, mittlere Tonlage, Standard für Hörbücher), `dozent` (engagierter Dozent, deutlich tiefer), `andacht` (ruhiger, besinnlicher Sprecher für Andachten und Predigten), `marketing` (freundlicher Gesprächston mit Du-Ansprache für kurze Erklär- und Produktvideos, empfohlen mit `-t 1.1`), `kollege` (sachlicher, gleichmäßiger Gesprächston, Standard im Gesprächsmodus) und `kollegin` (dasselbe mit einer Frauenstimme, im Gesprächsmodus wählbar). Alle sechs sind künstlich erzeugt und gehören keiner echten Person. Eigene Stimmen entstehen aus einer Aufnahme von 10 bis 20 Sekunden.
+- **Sieben Stimmen im Repo:** `erzaehler` (Hörbuch-Erzähler, mittlere Tonlage, Standard für Hörbücher), `dozent` (engagierter Dozent, deutlich tiefer), `andacht` (ruhiger, besinnlicher Sprecher für Andachten und Predigten), `marketing` (freundlicher Gesprächston mit Du-Ansprache für kurze Erklär- und Produktvideos, empfohlen mit `-t 1.1`), `kollege` (sachlicher, gleichmäßiger Gesprächston, Standard im Gesprächsmodus), `kollegin` (dasselbe mit einer Frauenstimme, im Gesprächsmodus wählbar) und `kollegin-jung` (jüngere Frauenstimme mit herzlicherem Ton, im Gesprächsmodus wählbar). Alle sieben sind künstlich erzeugt und gehören keiner echten Person. Eigene Stimmen entstehen aus einer Aufnahme von 10 bis 20 Sekunden.
+- **Im Browser vertonen:** `webseite.sh` öffnet eine Seite nur für diesen Rechner: Text einfügen, Stimme und Tempo wählen, anhören, als MP3 speichern. Siehe [Im Browser vertonen](#im-browser-vertonen).
 - **Leisere Atemzüge:** Die künstliche Stimme atmet hörbar ein. Ein darauf trainiertes Erkennungsmodell findet die Atemzüge und senkt sie um 18 dB ab, ohne etwas herauszuschneiden.
 - **Prüfung vorab:** `werkzeuge/pruefen.py` zeigt Stellen, die meist Nacharbeit brauchen, und schätzt Länge und Rechenzeit.
 - **Fortsetzen nach Abbruch:** Fertige Stücke bleiben erhalten. Derselbe Aufruf macht nach einem Abbruch beim ersten fehlenden Stück weiter.
@@ -57,7 +58,7 @@ Stimmwerk verbindet eine natürliche Stimme, die vollständig auf dem Mac läuft
 - **Ein Mac mit Apple Silicon** (M1 oder neuer) **oder Linux x86_64 mit NVIDIA-Karte** (Treiber ab 580, RTX 20xx oder neuer, rund 7 GB freier Grafikspeicher, glibc ab 2.35: Ubuntu 22.04, Debian 12, Fedora 36 oder neuer, nicht RHEL 9 und nicht Alpine; geprüft ist Ubuntu 24.04)
 - **Oder Windows 11 x64** mit einer Grafikkarte, die Vulkan kann, und 2,5 GB freiem Grafikspeicher, 8 GB freiem Arbeitsspeicher (gemessen 5,8 GB), [Git für Windows](https://git-scm.com/download/win) (Git Bash), Python 3.12 (`winget install Python.Python.3.12`) oder uv (`winget install astral-sh.uv`), ffmpeg mit ffplay (`winget install Gyan.FFmpeg`) und die Visual-C++-Laufzeit (`winget install Microsoft.VCRedist.2015+.x64`). Dort holt `einrichten.sh` auch llama.cpp (34 MB) und die Modelldateien (rund 3 GB) und misst zum Schluss, wie schnell die Karte spricht.
 - **Platz:** rund 0,5 GB für die Programme (unter Linux 3,4 GB) und 3 GB für die Sprachmodelle
-- **Internet nur, solange Modelle fehlen,** für deren Download beim ersten Lauf; danach läuft alles offline
+- **Internet für den Download der Modelle** beim ersten Lauf; danach geht alles auch ohne Netz. Mit Netz fragt Stimmwerk unter macOS und Linux bei jedem Laden des Sprachmodells nach einem neueren Stand, siehe [SECURITY.md](SECURITY.md#was-ins-netz-geht)
 - [Homebrew](https://brew.sh) mit `ffmpeg` (`brew install ffmpeg`), für Word- und Markdown-Dateien zusätzlich `pandoc`; unter Linux `sudo apt install ffmpeg libportaudio2 pandoc` (Fedora: `sudo dnf install ffmpeg-free portaudio pandoc`)
 - [uv](https://docs.astral.sh/uv/) (`brew install uv`, empfohlen, besorgt Python selbst) oder Python 3.10 bis 3.12 (`brew install python@3.12`)
 - Optional: [Claude Code](https://claude.com/claude-code) für die geführte Einrichtung
@@ -150,6 +151,36 @@ Privater Ordner: $STIMMWERK_STIMMEN, sonst ~/.config/stimmwerk/stimmen (NAME.wav
 Bei gleichem Namen gilt stimmen/.
 ```
 
+### Im Browser vertonen
+
+Für kurze und mittlere Texte bis 20.000 Zeichen gibt es eine Webseite, die nur auf diesem Rechner erreichbar ist:
+
+```bash
+./webseite.sh                  # starten und den Browser öffnen, Strg+C beendet
+./webseite.sh --einrichten     # macOS: beim Anmelden starten, danach genügt ein Lesezeichen
+./webseite.sh --entfernen      # den Start beim Anmelden wieder abschalten
+./webseite.sh --port 8096      # anderer Port als 8095
+```
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="bilder/webseite-dunkel.png">
+  <img src="bilder/webseite-hell.png" alt="Die Webseite: links ein eingefügter Text mit Stimmwahl und dem Knopf „Vertonen“, rechts der Player mit Tempo-Regler und „MP3 speichern“, darunter die letzten Vertonungen" width="900">
+</picture>
+
+Links steht der Text (einfügen oder eine `.txt` hineinziehen; PDF und Word gehen nur mit `vorlesen.sh`), darunter die Stimme, auch eine eigene. Rechts lässt sich das Ergebnis anhören, im Tempo von 0,5 bis 2,0 verstellen und als MP3 speichern; darunter stehen die letzten Vertonungen. Ist die Vertonung fertig, klingt ein kurzer Signalton, auch wenn der Tab im Hintergrund liegt; ein Haken schaltet ihn ab. Ein anderes Tempo rechnet nur ffmpeg um, in ein bis zwei Sekunden auch bei 20 Minuten Ton. Die Vorgabe ist 1,0, nicht 1,2 wie bei `vorlesen.sh`.
+
+**Eine Stelle ändern:** Nach dem Vertonen bleibt der Text stehen. Wer ein Wort ändert und wieder vertont, bekommt nur das betroffene Stück neu, meist einen Absatz (Stücke haben bis zu 450 Zeichen). Der Rest kommt aus der geladenen Vertonung, solange die Stimme dieselbe ist. Ein unveränderter Text entsteht ganz neu und heißt dann „Fassung 2“. Scheitert eine Stelle, zeigt die Seite sie, und „Erneut versuchen“ setzt mit den fertigen Stücken fort.
+
+**Absätze:** wie bei `vorlesen.sh`, siehe „Eingaben“ oben. Hat ein Text ohne Leerzeilen Umbrüche mitten im Satz, etwa aus einer Mail, weist die Seite darauf hin und verbindet die Zeilen auf Klick. Abkürzungen und Daten schreibt sie nicht aus.
+
+**Ablage:** Jede Vertonung liegt mit Text und Ton in `~/.cache/stimmwerk/vertonungen/` und wird nach 30 Tagen gelöscht. Die Dateien liest nur das eigene Benutzerkonto. Unter macOS nimmt die Seite den Ordner von Time Machine aus. Löschen geht jederzeit auf der Seite.
+
+**Start beim Anmelden:** `--einrichten` legt einen LaunchAgent an (`~/Library/LaunchAgents/io.github.fidpa.stimmwerk.webseite.plist`). macOS führt ihn in den Systemeinstellungen unter „Anmeldeobjekte“; ist er dort abgeschaltet, startet die Seite nicht. Der Server lädt kein Sprachmodell, das übernimmt je Auftrag ein eigener Prozess. Nach einem Update und nach dem Verschieben des Ordners denselben Befehl noch einmal aufrufen, vor dem Löschen des Ordners `--entfernen`. Das Protokoll steht in `~/Library/Logs/stimmwerk/webseite.log` und nennt weder Text noch Stimme.
+
+**Schutz:** Der Server nimmt nur Verbindungen von 127.0.0.1 an und weist Anfragen ab, die eine andere Webseite im Browser auslöst. Eine Anmeldung gibt es nicht: Andere Programme auf demselben Rechner können ihn ansprechen, auch unter einem anderen Benutzerkonto. Wer den Rechner teilt, startet die Seite deshalb besser nur bei Bedarf. Von einem anderen Gerät geht es über einen Tunnel mit demselben Port: `ssh -L 8095:127.0.0.1:8095 mac`, dann dort `http://127.0.0.1:8095/` öffnen. Was sonst auf der Platte liegt und ins Netz geht, steht in [SECURITY.md](SECURITY.md).
+
+**Grenzen:** Der Browser muss `Sec-Fetch-Site` senden, das tun Safari ab 16.4, Chrome ab 76 und Firefox ab 90; geprüft ist die Seite in Chromium und WebKit, in Safari selbst nur Vertonen und Signalton, in Firefox nicht. Es rechnet immer nur eine Vertonung. Spricht währenddessen der [Sprechdienst](#sofort-sprechen-statt-vorlesen), teilen sich beide den Grafikprozessor, und seine Antworten beginnen einige Sekunden später. Unter Linux ist die Seite nur mit den Tests geprüft, nicht mit echtem Modell; unter Windows gibt es sie nicht.
+
 ### Sofort sprechen statt vorlesen
 
 Für kurze Texte, die gleich hörbar sein sollen, etwa die Antworten eines KI-Assistenten, gibt es `sprechen.sh`. Es schreibt keine MP3, sondern spricht direkt aus dem Lautsprecher:
@@ -232,7 +263,7 @@ Jede Stimme besteht aus zwei Dateien in `stimmen/`: einer Aufnahme `<name>.wav` 
 - **Die Aufnahme nicht nachbearbeiten.** Wer die Atemzüge in der Aufnahme durch Stille ersetzt, bekommt hörbar schlechtere Satzenden. Die Atemzüge senkt später ohnehin `atem.py` ab.
 - **Ausnahme: Aufnahme mit Grundrauschen**, etwa der Ton eines Videos. Die nachgebildete Stimme übernimmt das Rauschen, und der Nachlauf am Satzende (siehe [Was beim Vorlesen passiert](#was-beim-vorlesen-passiert)) findet dann keine Pause unter −45 dB. Gemessen am 20.12.2026 an einem 17-Sekunden-Ausschnitt aus einem Vortragsvideo mit einem Probetext von 12 Stücken: In der Originalaufnahme griff der Nachlauf in keinem Stück, entrauscht in 6, entrauscht mit Rauschsperre in 10 (`ffmpeg -af "afftdn=nr=24:nf=-50:tn=1,agate=threshold=0.01:ratio=9:attack=5:release=120:range=0.003"`). Die Sperre dämpft auch die Atemzüge der Aufnahme; der Hörer nahm die Stimme trotzdem ab. Die Zusammenfassung von `vorlesen.sh` nennt die Stücke ohne Nachlauf; sind es viele, liegt es meist am Rauschen.
 
-Die sechs mitgelieferten Stimmen entstanden mit dem Modell `mlx-community/Qwen3-TTS-12Hz-1.7B-VoiceDesign-8bit` aus einer Beschreibung; gesprochen wurde der Text in `stimmen/<name>.txt`.
+Die sieben mitgelieferten Stimmen entstanden mit dem Modell `mlx-community/Qwen3-TTS-12Hz-1.7B-VoiceDesign-8bit` aus einer Beschreibung; gesprochen wurde der Text in `stimmen/<name>.txt`.
 
 - `erzaehler`: „Ein deutscher Hörbuch-Erzähler, männlich, mittleres Alter, sonore warme Stimme, klare Aussprache ohne Akzent. Ausdrucksstark und erzählend wie bei einem Sachbuch-Podcast: starke Satzmelodie, Fragen klingen wie Fragen, Wichtiges wird hervorgehoben.“
 - `dozent`: „Ein deutscher Sprecher, männlich, mittleres Alter, warme Stimme, klare Aussprache ohne Akzent. Lebendiger, engagierter Vortrag wie ein begeisterter Dozent: betont Schlüsselwörter, variiert Tonhöhe und Tempo deutlich, macht kleine Spannungspausen vor wichtigen Punkten.“
@@ -240,18 +271,22 @@ Die sechs mitgelieferten Stimmen entstanden mit dem Modell `mlx-community/Qwen3-
 - `marketing`: „Ein deutscher Sprecher, männlich, mittleres Alter, warme, natürliche Stimme, klare Aussprache ohne Akzent. Ruhiger Gesprächston, nah am Hörer, wie jemand, der einem Kollegen am Schreibtisch ein Werkzeug zeigt: freundlich, sicher und unaufgeregt.“ Gedacht für kurze Erklär- und Produktvideos mit Du-Ansprache, empfohlenes Tempo `-t 1.1`. Sie wurde aus sechs Läufen mit drei Beschreibungen ausgewählt. In einer Probe von 68 Wörtern lag ihr Tonhöhenumfang etwas über dem von `erzaehler` (11,9 statt 10,5 Halbtöne). An das Geschlecht in der Beschreibung hielt sich das Modell dabei nicht verlässlich: Ein Lauf mit der Beschreibung eines Mannes ergab eine Frauenstimme, beide Läufe mit der Beschreibung einer Frau ergaben Männerstimmen. Jeden Kandidaten also anhören, bevor man ihn ablegt.
 - `kollege`: „Ein deutscher Sprecher, männlich, mittleres Alter, ruhige, tiefe und trockene Stimme, klare Aussprache ohne Akzent. Nüchterner, konzentrierter Ton wie ein erfahrener Entwickler, der einem Kollegen kurz den Stand berichtet: gleichmäßig, gelassen, wenig Tonhöhenschwankung, keine Spannungspausen, Fragen klingen wie Fragen.“ Sie ist die Standardstimme des Gesprächsmodus. Ihr Text klingt wie eine Antwort in Claude Code, mit Fachwörtern wie Hook, Release und Commit und einer Frage am Ende, weil die nachgebildete Stimme die Satzmelodie der Aufnahme übernimmt. Sie wurde aus sechs Läufen mit drei Beschreibungen ausgewählt. Über den Text in `stimmen/kollege.txt` lag ihr Tonhöhenumfang bei 11,1 Halbtönen, der von `marketing` über denselben Text bei 15,7 (Abstand zwischen 5. und 95. Perzentil der Grundfrequenz, gemessen am 30.11.2026 mit `librosa.pyin`). Mit der Messung oben ist dieser Wert nicht vergleichbar. Dieselbe Antwort von 33 Wörtern sprach sie bei Tempo 1.1 in 11,1 Sekunden, `marketing` in 13,4.
 - `kollegin`: „A German woman in her late thirties speaking German, calm, natural female voice in a low to medium pitch, clear pronunciation without accent. Matter-of-fact, focused conversational tone, like an experienced software developer briefly telling a colleague the status: even, relaxed, little pitch variation, no dramatic pauses, questions sound like questions.“ Das Gegenstück zu `kollege` mit einer Frauenstimme, im Gesprächsmodus wählbar mit `SPRECHEN_STIMME=kollegin` oder im Menü der App; sie spricht denselben Text wie `kollege`. Sie wurde aus neun Läufen mit drei Beschreibungen ausgewählt. Die Beschreibung steht auf Englisch, weil sich das Modell an das Geschlecht in den beiden deutschen nicht hielt: Von sechs Läufen ergaben drei eine Männerstimme, ein vierter klonte sich als Männerstimme (Grundton 119 Hz). Alle drei Läufe mit der englischen Beschreibung ergaben eine Frauenstimme. Grundton 187 Hz, `kollege` 110 Hz; Tonhöhenumfang über den Text in `stimmen/kollegin.txt` 10,7 Halbtöne, `kollege` 10,9 (gemessen am 30.11.2026 wie oben, mit `fmax=500`). Die Aufnahme ist um 2,9 dB abgesenkt, sonst unbearbeitet, damit sie so laut ist wie `kollege.wav` (−23,1 LUFS); bei Tempo 1.1 und 8 dB Anhebung lagen zwei Antworten bei −16,6 und −15,9 LUFS, mit `kollege` bei −16,8 und −17,1. Die Atem-Absenkung fand in 14 Sätzen 20 Atemzüge, bei `kollege` 16; keiner der abgesenkten Abschnitte enthielt Sprache.
+- `kollegin-jung`: „A German woman in her mid-twenties speaking German, warm, natural female voice in a low to medium pitch. Relaxed, friendly conversational tone, like a trusted colleague at the next desk telling you how things stand: awake and curious, calm and unhurried, lively melodic intonation, a gentle smile in the voice, questions sound like questions. Her voice is soft and round, full and mellow, not breathy. Clear standard German pronunciation without any regional accent.“ Eine jüngere Frauenstimme mit herzlicherem Ton als `kollegin`, im Gesprächsmodus wählbar mit `SPRECHEN_STIMME=kollegin-jung` oder im Menü der App. Ihr Text meldet eine gute Nachricht und endet mit einer Frage, damit die nachgebildete Stimme diese Satzmelodie übernimmt. Sie wurde aus 36 Läufen mit sechs englischen Beschreibungen ausgewählt. Die Tonlage hing an der Beschreibung: 24 Läufe mit vier Beschreibungen ohne „low to medium pitch“ lagen bei 225 bis 392 Hz, die zwölf mit dieser Angabe bei 190 bis 281 Hz. Die gewählte Aufnahme hat einen Grundton von 213 Hz und einen Tonhöhenumfang von 12,8 Halbtönen. Nachgebildet in sechs Antworten bei Tempo 1.0 lag der Grundton bei 203 bis 210 Hz und der Umfang bei 9,6 bis 11,9 Halbtönen; `kollegin` kam in drei davon auf 179 bis 187 Hz und 9,7 bis 10,1 Halbtöne (gemessen am 22.12.2026 wie bei `kollegin`). Beim Zurücklesen der sechs Antworten mit Whisper wich ein Wort ab, „ihr“ statt „dir“. Die Aufnahme ist um 0,3 dB abgesenkt, sonst unbearbeitet, und damit so laut wie `kollege.wav`; mit 8 dB Anhebung lagen die Antworten bei −15,8 bis −16,5 LUFS.
 
 Dieselbe Beschreibung ergibt bei jedem Lauf eine etwas andere Stimme; exakt ist nur die abgelegte Datei.
 
 ## Aufbau
 
 ```
-vorlesen.sh                 Text oder PDF -> MP3; das Einzige, was man zum Vertonen aufruft
+vorlesen.sh                 Text oder PDF -> MP3; der Weg im Terminal, für jede Länge
+webseite.sh                 Text -> MP3 im Browser, bis 20.000 Zeichen: anhören, Tempo wählen, speichern
 sprechen.sh                 kurzen Text sofort sprechen, über den Sprechdienst
 einrichten.sh               legt die Python-Umgebung .venv an
 requirements.txt            getestete Paketversionen
 stimmen/<name>.wav, .txt    Stimmen: Aufnahme und gesprochener Text
 werkzeuge/qwen.py           Vertonung in Stücken, mit Prüfung und zweitem Versuch je Stück
+werkzeuge/webseite.py       Server der Webseite: Aufträge, Ablage, Schutz, LaunchAgent
+werkzeuge/webseite.html     die Seite selbst, eine Datei ohne fremde Quellen
 werkzeuge/sprechdienst.py   Dienst mit geladenem Modell: Satz für Satz in den Lautsprecher
 werkzeuge/vorrat.py         Vorrat fester Ansagen des Dienstes: prüfen, ablegen, ohne Rechnen spielen
 werkzeuge/modelle.py        Sprachmodelle vorab prüfen und laden, mit Fortschritt
@@ -263,7 +298,9 @@ werkzeuge/pdf_zu_text.py    Fließtext aus PDF (PyMuPDF, für Scans Tesseract)
 werkzeuge/pruefen.py        Problemstellen finden, Länge und Rechenzeit schätzen
 integrationen/claude-code/  Gesprächsmodus für Claude Code: Hook-Skript, /sprechen, Anleitung
 app/                        Mac-App für die Menüleiste: Bau, Signatur, Hülle in Swift, App-Icon
-tests/                      Test-PDF und erwartete Hörfassung; Sprechdienst, Vorrat, Hook-Skript, Auswertung der Wartezeiten, modelle.py und Atemerkennung ohne Modell
+bilder/                     Bildschirmfotos für dieses README
+SECURITY.md                 Sicherheitslücke melden, Sicherheitsmodell und seine Grenzen
+tests/                      Test-PDF und erwartete Hörfassung; Sprechdienst, Vorrat, Hook-Skript, Auswertung der Wartezeiten, modelle.py, Webseite und Atemerkennung ohne Modell
 ```
 
 ## Wie geprüft wurde
@@ -276,11 +313,13 @@ Die Mac-App wurde am 29.11.2026 in zwei virtuellen Maschinen (Parallels) mit mac
 
 Auf einem MacBook Pro M1 mit macOS 15 liefen außerdem die Einrichtung ohne uv (mit Python 3.12 aus Homebrew), eine Hörprobe und ein Text mit 5 100 Wörtern, der nach der Hälfte abgebrochen und fortgesetzt wurde. Nicht ausprobiert sind Macs mit M2 und M3, echte Scans und erzählende Texte wie Romane.
 
-Die Atemerkennung rechnet mit numpy und scipy. Gegen einen Nachbau desselben Netzes mit PyTorch und librosa fand sie am 30.11.2026 in 25 Dateien dieselben Atemzüge, die Grenzen lagen höchstens 10 ms auseinander: die sechs Stimmen, elf Antworten des Dienstes, eine Datei mit 145 Sekunden, eine Stereo-MP3 mit 44,1 kHz und Randfälle wie Stille und Eingaben unter 30 ms. In einem blinden Hörvergleich von zehn Antworten klang die abgesenkte Fassung nie schlechter als die mit Atem. Die Tests prüfen Merkmale und Netz gegen Werte aus jenem Nachbau (`tests/atem_referenz.py`).
+Die Atemerkennung rechnet mit numpy und scipy. Gegen einen Nachbau desselben Netzes mit PyTorch und librosa fand sie am 30.11.2026 in 25 Dateien dieselben Atemzüge, die Grenzen lagen höchstens 10 ms auseinander: die damals sechs Stimmen, elf Antworten des Dienstes, eine Datei mit 145 Sekunden, eine Stereo-MP3 mit 44,1 kHz und Randfälle wie Stille und Eingaben unter 30 ms. In einem blinden Hörvergleich von zehn Antworten klang die abgesenkte Fassung nie schlechter als die mit Atem. Die Tests prüfen Merkmale und Netz gegen Werte aus jenem Nachbau (`tests/atem_referenz.py`).
 
 Die Hörfassung prüft zusätzlich ein automatischer Test bei jeder Änderung. Ein selbst erzeugtes Test-PDF läuft durch `hoerfassung.py` und `pruefen.py`. Beide Ausgaben müssen Zeichen für Zeichen den Dateien in `tests/erwartet/` entsprechen. Die Vertonung prüft der Test nicht, weil sie nur auf Apple Silicon läuft. Die Zeitmarken prüft er trotzdem an einem echten Lauf von `qwen.py`: Liegen alle Stücke schon fertig im Stückordner, lädt `qwen.py` kein Modell, und der Test vergleicht jede Marke samt Pausen.
 
 Für den Sprechdienst prüfen die Tests alles außer der Sprache selbst: wie der Text in Stücke zerfällt, wie der Dienst über den Socket antwortet und falsche Anfragen abweist, dass ein Stopp nur die eigene Quelle trifft und dass das Hook-Skript für Claude Code nie mit einem Fehlercode endet, der eine Eingabe sperren würde. Sie laufen ohne Modell und bis auf einen, der mlx-audio braucht, auch in der CI. Gesprochen hat der Dienst auf dem Mac mini M4 Pro; auf dem MacBook Pro M1 ist er nicht ausprobiert. Unter Linux (Ubuntu, RTX 2000 Ada) sind Einrichtung, Dienst, `--liefern` zu einem Mac, `--datei`, 300 Sätze am Stück und ein Hörbuch von 41 Minuten geprüft; die eigene Wiedergabe dort nicht, weil der Server kein Audiosystem hat.
+
+Für die Webseite prüfen die Tests den Schutz vor fremden Seiten, den Weg vom Text zur MP3, übernommene Stücke, Abbruch, Fehler und Löschen, mit dem echten `qwen.py` und ersetztem Modell. Am 22.12.2026 lief der ganze Ablauf in Chromium und in WebKit, der Grundlage von Safari, samt Signalton, Springen, Tempowechsel während der Wiedergabe, Ausfall des Servers und gespeicherter Datei. In Safari selbst sind Vertonen und Signalton am selben Tag von Hand geprüft, der Rest nicht. Mit echtem Modell entstanden auf dem Mac mini M4 Pro aus 876 Zeichen 57 Sekunden Ton in 34 Sekunden. Ein kurzes Probestück rechnete über den LaunchAgent so schnell wie im Terminal (abwechselnd gemessen, im Median 5,6 Sekunden über den LaunchAgent und 5,8 im Terminal).
 
 Den Vorrat fester Ansagen hat am 07.12.2026 eine Messung auf dem Mac mini M4 Pro geprüft, vom Aufruf des Hooks für eine Freigabe bis zum ersten Ton am Player, ohne Gerätewahl über ssh, je fünfmal: vorher 4,9 bis 5,7 Sekunden, mit Vorrat im Median 0,24 Sekunden, bei einer Freigabe für einen Befehl samt Beschreibung wie bei einer für eine Datei. Von 50 Probeaufnahmen der festen Sätze endeten 11 mitten im letzten Laut; die Prüfung vor dem Ablegen lässt solche Aufnahmen nicht in den Vorrat.
 
@@ -304,7 +343,7 @@ Unter Windows 11 lief am 01.12.2026 alles auf einer virtuellen Maschine mit eine
 
 ## Mitwirken
 
-Fehlerberichte und Vorschläge bitte als Issue. Besonders hilfreich sind Berichte von Macs mit M2 oder M3 (Chip, Rechengeschwindigkeit aus der Ausgabe von `vorlesen.sh`) und Stellen, die die Hörfassung falsch aufbereitet, jeweils mit einem kurzen Textausschnitt.
+Fehlerberichte und Vorschläge bitte als Issue, Sicherheitslücken dagegen nicht öffentlich, sondern wie in [SECURITY.md](SECURITY.md) beschrieben. Besonders hilfreich sind Berichte von Macs mit M2 oder M3 (Chip, Rechengeschwindigkeit aus der Ausgabe von `vorlesen.sh`) und Stellen, die die Hörfassung falsch aufbereitet, jeweils mit einem kurzen Textausschnitt.
 
 Wer eine Regel der Hörfassung ändert, lässt danach `.venv/bin/python -m unittest discover -s tests` laufen. Ist die neue Hörfassung gewollt, schreibt derselbe Befehl mit `ERWARTUNG_NEU=1` davor die Erwartung neu. Der Unterschied in `tests/erwartet/` gehört dann in den Pull Request.
 
@@ -329,7 +368,7 @@ Dieser Abschnitt richtet sich an Claude. Du kennst die Vorgeschichte dieses Ordn
 ### Wo du arbeitest
 
 - **Pfade immer vom Ordner dieses Repos aus** (im Folgenden `<ordner>`), nicht vom Arbeitsverzeichnis. `<ordner>/vorlesen.sh` findet Umgebung, Stimmen und Werkzeuge selbst.
-- **Nichts außerhalb des Ordners ändern** außer den Text- und MP3-Dateien des Nutzers. Hörfassungen und MP3s entstehen neben der Eingabedatei. Existiert dort schon eine MP3 gleichen Namens, vorher fragen; `vorlesen.sh` überschreibt sie ohne Rückfrage. Während eines Laufs liegt neben der MP3 der Ordner `<name>.stuecke/`. Ihn nicht löschen, solange die MP3 fehlt: Er hält den Fortschritt.
+- **Nichts außerhalb des Ordners ändern** außer den Text- und MP3-Dateien des Nutzers. Hörfassungen und MP3s entstehen neben der Eingabedatei. Existiert dort schon eine MP3 gleichen Namens, vorher fragen; `vorlesen.sh` überschreibt sie ohne Rückfrage. Während eines Laufs liegt neben der MP3 der Ordner `<name>.stuecke/`. Ihn nicht löschen, solange die MP3 fehlt: Er hält den Fortschritt. `webseite.sh --einrichten` schreibt nach `~/Library/LaunchAgents`; nur aufrufen, wenn der Nutzer die Seite dauerhaft will. `webseite.sh` ohne Option läuft, bis jemand es beendet; das startet der Nutzer in seinem Terminal, nicht du. Schlage die Seite vor, wenn er kurze Texte selbst ausprobieren oder das Tempo nach Gehör wählen will.
 - **Die Dateien in `stimmen/` und `werkzeuge/` nicht verändern,** solange der Nutzer nicht ausdrücklich eine Änderung an Stimmwerk will.
 - **Ohne Befehlsausführung** (Chat im Browser) geht es nicht, weil die Vertonung auf dem Mac des Nutzers läuft. Dann die Befehle zum Kopieren geben.
 
@@ -378,6 +417,12 @@ Will der Nutzer Antworten gesprochen hören statt ein Hörbuch zu erzeugen, gilt
 | Viele `Stücke ohne Nachlauf` in der Zusammenfassung | Meist rauscht die Aufnahme der Stimme; siehe [Eigene Stimme](#eigene-stimme), „Aufnahme mit Grundrauschen“. Ohne Nachlauf klingen Satzenden härter, und jedes solche Stück kostet bis zu viermal Rechenzeit |
 | `Token-Grenze erreicht …` oder `Kein Audio für Stück …`, danach `Stück … fehlgeschlagen, Abbruch` | Das Modell kam mit einer Stelle nicht zurecht. Die Meldung zeigt den Anfang des Stücks: die Stelle im Text umformulieren (oft Zeichensalat oder eine sehr lange Aufzählung; bei PDFs in `<name>_hoerfassung.txt`), dann denselben Aufruf wiederholen. Er übernimmt die fertigen Stücke davor |
 | `Abgebrochen, … Stücken sind fertig` | Der Lauf wurde unterbrochen. Derselbe Aufruf setzt beim ersten fehlenden Stück fort |
+| `Port 8095 ist belegt` (`webseite.sh`) | Ein anderes Programm nutzt den Port. `./webseite.sh --port 8096`, ebenso mit `--einrichten`. Läuft die Seite selbst dort in einem Terminal, sagt es die Meldung; dann dort Strg+C |
+| `Die Webseite läuft noch mit dem Stand vor dem letzten Update` | `./webseite.sh --einrichten`, oder im Terminal, in dem sie läuft, Strg+C und neu starten |
+| `Die Vertonungen gehören schon einer laufenden Webseite` | Sie läuft unter einem anderen Port. Diese nutzen oder beenden |
+| `launchctl bootstrap scheiterte` | Einmal ab- und wieder anmelden, dann `./webseite.sh --einrichten`. Über ssh ohne angemeldeten Benutzer am Mac geht es nicht |
+| `Die Webseite antwortet nicht` nach `--einrichten` | Meist ist der Dienst unter „Anmeldeobjekte“ abgeschaltet; sonst steht der Grund in `~/Library/Logs/stimmwerk/webseite.log` |
+| „Der Server antwortet nicht“ auf der Webseite | `./webseite.sh` starten oder `./webseite.sh --einrichten` erneut aufrufen |
 | Download-Fehler beim ersten Lauf | Internetverbindung prüfen, erneut starten |
 | `Keine Grafikkarte mit Vulkan gefunden` oder `… GB Grafikspeicher frei, nötig sind 2,5 GB` (Windows) | Keine passende Karte, oft fehlt nur der aktuelle Grafiktreiber des Herstellers. Sonst bleibt der Fernbetrieb |
 | `Visual-C++-Laufzeit fehlt` (Windows) | `winget install Microsoft.VCRedist.2015+.x64`, dann `einrichten.sh` erneut |

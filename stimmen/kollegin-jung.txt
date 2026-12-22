@@ -1,0 +1,1 @@
+Gute Nachrichten, der Fehler ist gefunden! Er steckte gar nicht im Code, sondern in einer Einstellung, die wir beide übersehen hatten. Jetzt läuft alles wieder, nur die Doku fehlt noch. Willst du kurz drüberschauen, oder soll ich einfach weitermachen?

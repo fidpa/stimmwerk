@@ -1652,6 +1652,7 @@ class DateiOhneMlx(unittest.TestCase):
         self.assertEqual(lauf.returncode, 0, lauf.stderr)
         pfad = Path(lauf.stdout.strip())
         self.assertEqual((pfad.parent, pfad.suffix), (self.ordner, ".mp3"))
+        self.assertEqual(self.ordner.stat().st_mode & 0o777, 0o700)
         self.assertEqual(pfad.read_bytes(), b"MP3")
         self.assertEqual(self.eingabe.read_text(encoding="utf-8"), "Hallo, ich bin fertig.")
         aufruf = self.protokoll.read_text(encoding="utf-8")
@@ -2218,6 +2219,7 @@ class SperreAmPlayer(unittest.TestCase):
         gespielt = self._gespielt_mit("50\n", [roh[:3], roh[3:9], roh[9:]])
         self.assertEqual(list(array.array("h", gespielt)), [int(x * 0.25) for x in ton])
         self.assertEqual((self.sperre.parent / "letzte.pcm").read_bytes(), roh)
+        self.assertEqual((self.sperre.parent / "letzte.pcm").stat().st_mode & 0o777, 0o600)
 
     def test_ohne_oder_mit_kaputter_lautstaerke_bleibt_der_ton_gleich(self):
         # Auch eine ungerade Länge kommt vollständig an, wie bisher
@@ -5941,6 +5943,13 @@ class Solo(unittest.TestCase):
         self._hook("frage", {"session_id": "abc", "cwd": "/x/a", "tool_name": "AskUserQuestion",
                              "tool_input": FARBE})
         self.assertTrue(self._aufruf().startswith(",a|"), self._aufruf())
+
+    def test_marke_mit_zugangsdaten_steht_auch_nicht_als_ganze_antwort_im_verlauf(self):
+        self.c.solo_dazu("a", int(time.time()) + 600)
+        self.assertEqual(self._stop("b", "<!-- sprechen: Passwort: Sommer2026! -->"), "")
+        eintrag = self._verlauf()[0]
+        self.assertEqual((eintrag["text"], eintrag["still"]), (self.c.ERSATZ, "solo"))
+        self.assertNotIn("Sommer2026", json.dumps(eintrag))
 
     def test_zwischensatz_schweigt_mit_eintrag(self):
         self.c.solo_dazu("a", int(time.time()) + 600)
