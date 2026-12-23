@@ -84,7 +84,12 @@ steht in README.md daneben; hier nur das Nötigste zum Lesen des Codes:
 - Stop, frage, freigabe und abbruch geben --abloesen mit dem Start des Hooks mit
   (ABLOESEN_EREIGNISSE): Der Dienst beendet dann ältere Rückfragen und Freigaben derselben
   Sitzung, die noch klingen oder warten, denn die Sitzung ist weitergegangen. Notification
-  nicht, ebenso nie über --liefern.
+  nicht, ebenso nie über --liefern. Die Freigabe eines Subagenten trägt --subagent und bleibt,
+  wenn der Hauptfaden weitergeht.
+- frage und freigabe nennen dem Dienst dazu Transkript und Kennung ihres Aufrufs
+  (--bis-ergebnis): Er beendet die Ansage, sobald dort das Ergebnis steht, bei einer Rückfrage
+  also gleich nach der Antwort, bei einer Freigabe mit dem Ende des Befehls. Eine Freigabe trägt
+  keine Kennung, der Hook sucht ihren Aufruf (ergebnis_der_freigabe).
 - abbruch (StopFailure, kommt statt Stop bei einem Fehler der API) sagt einen festen Satz je
   Feld error, beim Abo-Limit mit der Uhrzeit, ab der es weitergeht; den Fehlertext selbst nie.
   Ein Limit oder Kontofehler klingt einmal für alle Sitzungen, ein anderer Fehler einmal je
@@ -239,6 +244,7 @@ Fehler gehen nach stderr und brechen die Sitzung nie ab (Exit 0). Nur Standardbi
 from __future__ import annotations
 
 import argparse
+import datetime
 import hashlib
 import importlib.util
 import itertools
@@ -408,7 +414,8 @@ TRANSKRIPT_WARTEN = 3.0
 # Transkript unter <sitzung>/subagents/agent-*.jsonl: Am 07.12.2026 waren 156 von 163 gesprochenen
 # Freigaben so, und jede wartete die vollen TRANSKRIPT_WARTEN Sekunden. freigabe sucht deshalb
 # auch in den jüngsten Transkripten von Subagenten und wartet nicht weiter, sobald der Aufruf dort
-# steht; eine Marke des Hauptfadens kommt durch Warten dann nicht mehr dazu
+# steht (höchstens AUFRUF_NACHWARTEN, wenn es ein früherer gleicher ist); eine Marke des
+# Hauptfadens kommt durch Warten dann nicht mehr dazu
 SUBAGENTEN_PRUEFEN = 5  # jüngste Transkripte von Subagenten, gesetzt, nicht gemessen
 SUBAGENT_FENSTER = 256 * 1024  # Bytes vom Ende; der Aufruf ist dort der jüngste Eintrag
 # Zugangsdaten in einer Sprechmarke oder in tool_input: Eine Marke mit Treffer verwirft der Hook
@@ -1313,6 +1320,16 @@ KETTE_KENNUNG = re.compile(r"[0-9a-f]{8}")
 KETTE_EREIGNISSE = ("stop", "notification", "frage", "freigabe", "abbruch")
 # Ereignisse, deren Auftrag ältere Rückfragen und Freigaben derselben Sitzung ablöst (vertonen)
 ABLOESEN_EREIGNISSE = ("stop", "frage", "freigabe", "abbruch")
+# Eine Rückfrage verstummt, sobald sie beantwortet ist: Der Hook nennt dem Dienst Transkript und
+# Kennung des Aufrufs, der Dienst wartet dort auf das Ergebnis (ergebnis_optionen). False schaltet
+# das ab, ohne dass der Dienst neu starten muss
+ERGEBNIS_BEOBACHTEN = True
+AUFRUF_KENNUNG = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,199}")  # tool_use_id, nie wie eine Option
+# So lange vor dem Hook freigabe darf der Aufruf entstanden sein, zu dem sie gehört, in Sekunden.
+# Gemessen am 23.12.2026 an 351 Freigaben: im Median 0,2 s, 334 davon binnen 10 s
+AUFRUF_HOECHSTENS = 10
+# Sekunden, die eine Freigabe noch auf ihren Aufruf wartet, wenn ein gleicher schon dasteht
+AUFRUF_NACHWARTEN = 0.5
 
 
 class Stoppuhr:
@@ -1841,12 +1858,13 @@ def _kennung(quelle: str) -> str:
 
 def wiedergabe_starten(args: list[str], text: str, quelle: str, kennung: str = "",
                        vorrang: bool = False, fest: str = "", abloesen: int = 0,
-                       zwischen: int = 0) -> None:
+                       zwischen: int = 0, ergebnis: dict | None = None,
+                       subagent: bool = False) -> None:
     """Wiedergabe an einen eigenen Prozess in eigener Sitzung übergeben und zurückkehren:
     Ein Hook, der bis zum Ende der Ausgabe liefe, stieße an das Zeitlimit von Claude Code.
     kennung nennt den Eintrag im Verlauf, in dem der Prozess eine stille Antwort vermerkt.
-    vorrang, fest, abloesen und zwischen hängt abspielen nur an, wo es das sprechen.sh dieses
-    Geräts aufruft."""
+    vorrang, fest, abloesen, zwischen, ergebnis und subagent hängt abspielen nur an, wo es das
+    sprechen.sh dieses Geräts aufruft."""
     log_pfad = wiedergabe_log()
     if _UHR is not None:
         _UHR.marke("vor_popen")
@@ -1857,6 +1875,7 @@ def wiedergabe_starten(args: list[str], text: str, quelle: str, kennung: str = "
     kind.stdin.write(json.dumps({"args": args, "text": text, "quelle": quelle,
                                  "kennung": kennung, "vorrang": vorrang, "fest": fest,
                                  "abloesen": abloesen, "zwischen": zwischen,
+                                 "ergebnis": ergebnis, "subagent": subagent,
                                  "kette": _UHR.kette if _UHR is not None else ""}).encode())
     kind.stdin.close()
     if _UHR is not None:
@@ -1956,7 +1975,9 @@ def abspielen(auftrag: dict) -> int:
                         else [])
             if uhr is not None:
                 uhr.marke("aufruf")
-            rc = aufrufen([*auftrag["args"], *vorrang, *abloesen, *zwischen, *fest, "-"],
+            subagent = ["--subagent"] if auftrag.get("subagent") is True else []
+            rc = aufrufen([*auftrag["args"], *vorrang, *abloesen, *subagent, *zwischen,
+                           *ergebnis_optionen(auftrag.get("ergebnis")), *fest, "-"],
                           auftrag["text"])
             if uhr is not None:
                 uhr.marke("angenommen")
@@ -3606,14 +3627,42 @@ def fester_teil(text: str) -> str:
     return max(treffer, key=len, default="")
 
 
+def ergebnis_optionen(ergebnis) -> list[str]:
+    """Optionen für das sprechen.sh dieses Geräts, damit der Dienst die Ansage beendet, sobald das
+    Ergebnis des Aufrufs im Transkript steht (sprechdienst.py --bis-ergebnis); leer, wenn eine
+    Angabe fehlt oder nicht passt. ergebnis kommt aus ergebnis_der_frage oder
+    ergebnis_der_freigabe, in abspielen als JSON."""
+    if not isinstance(ergebnis, dict):
+        return []
+    kennung, datei = ergebnis.get("id"), ergebnis.get("datei")
+    if not (isinstance(kennung, str) and AUFRUF_KENNUNG.fullmatch(kennung)
+            and isinstance(datei, str) and os.path.isabs(datei)):
+        return []
+    ab = ergebnis.get("ab")
+    return ["--bis-ergebnis", kennung, "--transkript", datei,
+            *(["--nur-erfolg"] if ergebnis.get("nur_erfolg") is True else []),
+            *(["--ergebnis-ab", str(ab)] if type(ab) is int and ab > 0 else [])]
+
+
+def ergebnis_der_frage(eingabe: dict) -> dict:
+    """Für frage: woran der Dienst erkennt, dass die Rückfrage beantwortet ist. Ein Plan zählt nur
+    mit Erfolg: T3 Code beendet ExitPlanMode sofort mit einem Fehler („The client captured your
+    proposed plan“, gemessen 23.12.2026), lange vor der Entscheidung."""
+    if not ERGEBNIS_BEOBACHTEN:
+        return {}
+    return {"id": eingabe.get("tool_use_id"), "datei": eingabe.get("transcript_path"),
+            "nur_erfolg": eingabe.get("tool_name") == "ExitPlanMode"}
+
+
 def sprechen_lassen(eingabe: dict, text: str, marke: str = "", vorrang: bool = False,
                     antwort: str = "", abloesen: int = 0, wunsch: str = "",
-                    zwischen: int = 0) -> None:
+                    zwischen: int = 0, ergebnis: dict | None = None,
+                    subagent: bool = False) -> None:
     """Text mit Stimme, Sitzung und Ansage an den Dienst. marke ist der Teil des Textes, der aus
     einer Sprechmarke stammt; nur er kommt in den Verlauf, feste Sätze nicht, außer dem
     Ersatzsatz des Stop-Zweigs. antwort ist dort die ganze Antwort für nochmal --ganz.
-    abloesen und zwischen (Start des Hooks in Epoch-ms) siehe vertonen. wunsch ist die Stimme aus
-    der Marke (projekt_stimme).
+    abloesen, zwischen (Start des Hooks in Epoch-ms), ergebnis und subagent siehe vertonen. wunsch
+    ist die Stimme aus der Marke (projekt_stimme).
     Jede Ansage trägt ihr Projekt als HERKUNFT_VARIABLE. Bleibt sie wegen Solo still und rechnet
     dieses Gerät selbst, kommt sie gar nicht zum Dienst; im Verlauf steht dann die Marke oder,
     ohne Marke, der feste Satz, mit STILL_SOLO: Er ist der einzige Hinweis, dass ein stilles
@@ -3631,12 +3680,13 @@ def sprechen_lassen(eingabe: dict, text: str, marke: str = "", vorrang: bool = F
         return
     kennung = (verlauf_merken(eingabe, marke, stimme, antwort=antwort, zwischen=zwischen > 0)
                if marke else "")
-    vertonen(text, stimme, sitzung, name, kennung, vorrang, fester_teil(text), abloesen, zwischen)
+    vertonen(text, stimme, sitzung, name, kennung, vorrang, fester_teil(text), abloesen, zwischen,
+             ergebnis, subagent)
 
 
 def vertonen(text: str, stimme: str, quelle: str, name: str = "", kennung: str = "",
              vorrang: bool = False, fest: str = "", abloesen: int = 0,
-             zwischen: int = 0) -> int:
+             zwischen: int = 0, ergebnis: dict | None = None, subagent: bool = False) -> int:
     """Text an den Dienst, über Gerätewahl oder Fernbetrieb in einem Hintergrundprozess, sonst
     direkt. kennung nennt den Eintrag im Verlauf, den eine stille Antwort vermerkt. vorrang gilt
     nur, wo dieses Gerät seinen eigenen Dienst spielen lässt: Im Weg über --liefern ordnen die
@@ -3645,8 +3695,10 @@ def vertonen(text: str, stimme: str, quelle: str, name: str = "", kennung: str =
     dieses Geräts, aus demselben Grund nie über ssh. abloesen (Start des Hooks in Epoch-ms, 0
     ohne) lässt den Dienst ältere Rückfragen und Freigaben derselben Sitzung beenden
     (sprechdienst.py --abloesen); ebenfalls nur an das sprechen.sh dieses Geräts, ebenso zwischen
-    (Start des Hooks in Epoch-ms, 0 ohne), das den Auftrag als Zwischensatz ausweist. Exit-Code: 0
-    übergeben oder still, sonst 1."""
+    (Start des Hooks in Epoch-ms, 0 ohne), das den Auftrag als Zwischensatz ausweist, und ergebnis,
+    mit dem der Dienst die Ansage beendet, sobald die Antwort da ist (ergebnis_optionen). subagent
+    kennzeichnet die Freigabe eines Subagenten: Geht der Hauptfaden weiter, bleibt sie (--subagent).
+    Exit-Code: 0 übergeben oder still, sonst 1."""
     if WINDOWS:
         fest = ""  # Der Dienst dort liefert nur, einen Vorrat hat er nicht
     sprechen = ["-v", stimme,
@@ -3661,7 +3713,8 @@ def vertonen(text: str, stimme: str, quelle: str, name: str = "", kennung: str =
         # Unter Windows auch ohne Fernbetrieb: Der Dienst dort liefert nur, gespielt wird im
         # Hintergrundprozess mit ffplay wie im Fernbetrieb
         try:
-            wiedergabe_starten(sprechen, text, quelle, kennung, vorrang, fest, abloesen, zwischen)
+            wiedergabe_starten(sprechen, text, quelle, kennung, vorrang, fest, abloesen, zwischen,
+                               ergebnis, subagent)
         except OSError as e:
             log.error("Wiedergabe nicht startbar: %s", e)
             return 1
@@ -3674,7 +3727,9 @@ def vertonen(text: str, stimme: str, quelle: str, name: str = "", kennung: str =
         _UHR.marke("vor_popen")
     rc = aufrufen([*sprechen, *(["--vorrang"] if vorrang else []),
                    *(["--abloesen", str(abloesen)] if abloesen > 0 and quelle else []),
+                   *(["--subagent"] if subagent else []),
                    *(["--zwischen", str(zwischen)] if zwischen > 0 and quelle else []),
+                   *ergebnis_optionen(ergebnis),
                    *(["--fest", fest] if fest else []), "-"], text)
     if _UHR is not None:
         _UHR.marke("uebergabe")
@@ -4687,6 +4742,101 @@ def transkript_abwarten(eingabe: dict) -> str:
                      TRANSKRIPT_WARTEN, "da" if eingabe.get("agent_id") else "fehlt")
             return "zeitablauf"
         time.sleep(0.1)
+
+
+def freigabe_transkript(eingabe: dict) -> str:
+    """In welchem Transkript der Aufruf einer Freigabe steht: mit agent_id in dem dieses
+    Subagenten, sonst in dem des Hauptfadens; leer, wenn die Angaben fehlen oder nicht passen."""
+    transcript, agent = eingabe.get("transcript_path"), eingabe.get("agent_id")
+    if not isinstance(transcript, str) or not transcript:
+        return ""
+    if not agent:
+        return transcript
+    if not (isinstance(agent, str) and AUFRUF_KENNUNG.fullmatch(agent)):
+        return ""
+    return str(Path(transcript).with_suffix("") / "subagents" / f"agent-{agent}.jsonl")
+
+
+def _eintrag_ms(eintrag: dict) -> float:
+    """timestamp eines Eintrags im Transkript in Epoch-ms; 0, wenn er fehlt oder unlesbar ist."""
+    try:
+        return datetime.datetime.fromisoformat(
+            str(eintrag.get("timestamp")).replace("Z", "+00:00")).timestamp() * 1000
+    except ValueError:
+        return 0
+
+
+def aufrufe_der_freigabe(datei: str, eingabe: dict, start_ms: int) -> list[str]:
+    """Kennungen der Aufrufe, um die es in dieser Freigabe gehen kann: gleiches Werkzeug, gleiche
+    Eingabe, höchstens AUFRUF_HOECHSTENS vor start_ms (Start des Hooks) entstanden und ohne ein
+    Ergebnis von davor. Ein früherer gleicher Aufruf zählt so nicht: Sein Ergebnis steht schon da
+    und brächte die offene Freigabe zum Schweigen."""
+    with open(datei, "rb") as f:
+        f.seek(0, os.SEEK_END)
+        f.seek(max(0, f.tell() - ZUG_FENSTER))
+        zeilen = f.read().split(b"\n")
+    treffer: dict[str, None] = {}
+    for zeile in zeilen:
+        if b'"tool_use"' not in zeile and b'"tool_result"' not in zeile:
+            continue
+        try:
+            eintrag = json.loads(zeile.decode("utf-8", errors="replace"))
+        except ValueError:
+            continue  # auch die angeschnittene erste Zeile des Fensters
+        nachricht = eintrag.get("message") if isinstance(eintrag, dict) else None
+        inhalt = nachricht.get("content") if isinstance(nachricht, dict) else None
+        # Nur diese beiden Arten: Claude Code legt daneben Kopien der Anfragen ab
+        # (api-request-blob), mit denselben Blöcken, aber ohne Zeitstempel
+        art = eintrag.get("type") if isinstance(inhalt, list) else None
+        if art not in ("assistant", "user"):
+            continue
+        zeit = _eintrag_ms(eintrag)
+        for b in inhalt:
+            if not isinstance(b, dict):
+                continue
+            if b.get("type") == "tool_use" and art == "assistant":
+                if (isinstance(b.get("id"), str) and b.get("name") == eingabe.get("tool_name")
+                        and b.get("input") == eingabe.get("tool_input")
+                        and zeit >= start_ms - AUFRUF_HOECHSTENS * 1000):
+                    treffer[b["id"]] = None
+            elif b.get("type") == "tool_result" and art == "user" and zeit < start_ms:
+                treffer.pop(b.get("tool_use_id"), None)
+    return list(treffer)
+
+
+def ergebnis_der_freigabe(eingabe: dict, start_ms: int, frist: float) -> tuple[str, dict]:
+    """Für freigabe: woran der Dienst erkennt, dass der Befehl fertig ist. PermissionRequest nennt
+    keine tool_use_id, deshalb sucht der Hook den Aufruf im Transkript, bis frist (monotonic);
+    nur ein einziger Treffer zählt. Ohne ihn klingt die Ansage zu Ende: Lieber das als eine offene
+    Freigabe, die verstummt. Jeder Aufruf gehört zu höchstens einer Freigabe (Ordner freigaben):
+    Läuft ein gleicher, schon freigegebener Befehl noch, bekäme sonst die nächste Freigabe dessen
+    Kennung, solange ihr eigener Aufruf im Transkript fehlt. Zuerst der Ausgang für die Zeile der
+    Kette: gefunden, mehrere, keiner."""
+    datei = freigabe_transkript(eingabe) if ERGEBNIS_BEOBACHTEN else ""
+    vergeben = zustand_ordner() / "freigaben"
+    while datei:
+        try:
+            kennungen = [k for k in aufrufe_der_freigabe(datei, eingabe, start_ms)
+                         if not (vergeben / _kennung(k)).exists()]
+        except (OSError, ValueError):  # ValueError: Nullbyte im Pfad
+            kennungen = []  # Das Transkript eines Subagenten entsteht womöglich erst
+        if len(kennungen) > 1:
+            return "mehrere", {}
+        if kennungen:
+            try:
+                vergeben.mkdir(parents=True, exist_ok=True)
+                _alte_wegraeumen(vergeben)
+                (vergeben / _kennung(kennungen[0])).touch(exist_ok=False)
+            except OSError as e:
+                log.error("Aufruf der Freigabe nicht festgehalten: %s", e)
+                return "keiner", {}
+            # ab: Ein Ergebnis von davor kann nur verspätet geschrieben sein und zu einem früheren
+            # gleichen Befehl gehören
+            return "gefunden", {"id": kennungen[0], "datei": datei, "ab": start_ms}
+        if time.monotonic() >= frist:
+            break
+        time.sleep(0.1)
+    return "keiner", {}
 
 
 def _gesprochen_pfad(sitzung: str) -> Path:
@@ -6490,6 +6640,10 @@ def main() -> int:
     fuer_verlauf = ""
     # Ausgang von transkript_abwarten, für die Zeile der Kette
     transkript = ""
+    # Woran der Dienst erkennt, dass eine Rückfrage oder Freigabe erledigt ist, und bei einer
+    # Freigabe der Ausgang der Suche nach ihrem Aufruf, für die Zeile der Kette
+    ergebnis: dict = {}
+    aufruf = ""
     if args.ereignis == "notification":
         text = hinweis(eingabe)
         # Erst die Antwort, dann der Satz, warum Claude wartet; hinweis prüft den Modus
@@ -6508,12 +6662,33 @@ def main() -> int:
         vorrang = bool(text)
         if text:
             angesagt_merken(sitzung)
+            frist = time.monotonic() + TRANSKRIPT_WARTEN
             transkript = transkript_abwarten(eingabe)
             if _UHR is not None:
                 _UHR.marke("transkript")
             marke, wunsch = offene_marke(eingabe)
             if marke:
                 text = f"{marke} {text}"
+            if args.ereignis == "frage":
+                ergebnis = ergebnis_der_frage(eingabe)
+            elif marke:
+                # Vor einer Freigabe ist die Marke oft eine fertige Antwort des Hauptfadens, und
+                # Stop spricht sie nicht noch einmal: Sie soll nicht mit dem Befehl abbrechen.
+                # Die Suche hält hier nur fest, dass der Aufruf vergeben ist
+                ergebnis_der_freigabe(eingabe, _GESTARTET[0], time.monotonic())
+                aufruf = "marke"
+            elif transkript == "subagent" and not eingabe.get("agent_id"):
+                # Welcher Subagent fragt, ist offen; im Hauptfaden stünde der Aufruf nie, und das
+                # Warten dort hielte nur die Ansage auf
+                aufruf = "keiner"
+            else:
+                if transkript in ("haupt", "subagent"):
+                    # Ein gleicher Aufruf steht schon da. Zählt er nicht (zu alt, schon fertig),
+                    # kommt meist kein neuer mehr, und das Warten hielte nur die Ansage auf
+                    frist = min(frist, time.monotonic() + AUFRUF_NACHWARTEN)
+                elif transkript == "fehler":
+                    frist = time.monotonic()  # nicht lesbar, Warten hilft nicht
+                aufruf, ergebnis = ergebnis_der_freigabe(eingabe, _GESTARTET[0], frist)
     elif args.ereignis == "abbruch":
         # StopFailure statt Stop: Eine Marke, die vor dem Fehler im Zug stand und noch nicht
         # klang, kommt zuerst. Kein Warten auf das Transkript, sie stammt aus einer früheren,
@@ -6580,26 +6755,32 @@ def main() -> int:
     if text:
         # Stop, Rückfrage, Freigabe und Abbruch kommen erst, wenn die Sitzung weitergegangen ist:
         # Ihre ältere Rückfrage oder Freigabe ist dann beantwortet, der Dienst beendet sie
-        # (--abloesen). Notification nicht, sie trägt die Marke einer offenen Rückfrage
+        # (--abloesen). Die Freigabe eines Subagenten kann dann noch offen sein, der Dienst
+        # verschont sie deshalb (--subagent). Notification nicht, sie trägt die Marke einer offenen Rückfrage
         abloesen = _GESTARTET[0] if args.ereignis in ABLOESEN_EREIGNISSE else 0
+        subagent = args.ereignis == "freigabe" and (bool(eingabe.get("agent_id"))
+                                                    or transkript == "subagent")
         sprechen_lassen(eingabe, text, marke, vorrang, antwort=fuer_verlauf, abloesen=abloesen,
-                        wunsch=wunsch)
+                        wunsch=wunsch, ergebnis=ergebnis, subagent=subagent)
         if _UHR is not None and "uebergabe" in _UHR.marken:
-            kette_melden(_UHR, args.ereignis, sitzung, eingabe, transkript)
+            kette_melden(_UHR, args.ereignis, sitzung, eingabe, transkript, aufruf,
+                         (ergebnis or {}).get("id"))
     return 0
 
 
 def kette_melden(uhr: Stoppuhr, ereignis: str, sitzung: str, eingabe: dict,
-                 transkript: str) -> None:
+                 transkript: str, aufruf: str = "", gefunden: str | None = None) -> None:
     """Zeile der Kette für diesen Hook. Werkzeug und tool_use_id nur bei Rückfrage und Freigabe:
-    Name und Kennung des Aufrufs, nichts aus tool_input."""
+    Name und Kennung des Aufrufs, nichts aus tool_input. aufruf sagt bei einer Freigabe, ob der
+    Hook ihren Aufruf fand (ergebnis_der_freigabe) oder wegen einer Marke nicht suchte; gefunden
+    ist dessen Kennung, denn PermissionRequest nennt keine."""
     werkzeug = werkzeug_id = None
     if ereignis in ("frage", "freigabe"):
-        name, kennung = eingabe.get("tool_name"), eingabe.get("tool_use_id")
+        name, kennung = eingabe.get("tool_name"), gefunden or eingabe.get("tool_use_id")
         werkzeug = name[:100] if isinstance(name, str) else None
         werkzeug_id = kennung[:100] if isinstance(kennung, str) else None
     uhr.zeile("hook", ereignis=ereignis, sitzung_k=_kennung(sitzung), werkzeug=werkzeug,
-              werkzeug_id=werkzeug_id, transkript=transkript)
+              werkzeug_id=werkzeug_id, transkript=transkript, aufruf=aufruf)
 
 
 if __name__ == "__main__":

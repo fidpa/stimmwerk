@@ -1616,6 +1616,38 @@ class Abloesen(unittest.TestCase):
         self.dienst._abloesen(self._auftrag(zeit=1))
         self.assertEqual(self.dienst._abgeloest["a"], self.T + 10)
 
+    def test_freigabe_eines_subagenten_bleibt_beim_stop_des_hauptfadens(self):
+        # Der Subagent wartet noch, auch wenn Claude selbst fertig ist
+        frage = self._auftrag(vorrang=True)
+        wartend = self._auftrag(vorrang=True, subagent=True)
+        for x in (frage, wartend):
+            self.dienst.auftraege.put(x)
+        laufend = self.dienst.aktuell = self._auftrag(vorrang=True, subagent=True)
+        player = self.dienst.player = PufferPlayer()
+        player.queue_audio(self.np.ones(10, self.np.float32))
+        self.dienst._abloesen(self._auftrag(zeit=10))
+        self.assertTrue(frage.abgeloest)
+        for x in (wartend, laufend):
+            self.assertFalse(x.abgeloest or x.vorbei(self.dienst.runde))
+        self.assertEqual(player.buffered_samples(), 10)
+        # Auch bei der Übernahme, wenn der Stop sie überholt hat
+        self.assertTrue(self.dienst._uebernehmen(self._auftrag(zeit=5, vorrang=True,
+                                                               subagent=True)))
+        # Eine jüngere Freigabe aus einem Subagenten löst sie weiter ab
+        self.dienst.aktuell = laufend
+        self.dienst._abloesen(self._auftrag(zeit=20, subagent=True))
+        self.assertTrue(wartend.abgeloest and laufend.abgeloest)
+        self.assertEqual(player.buffered_samples(), 0)
+        self.assertFalse(self.dienst._uebernehmen(self._auftrag(zeit=15, vorrang=True,
+                                                                subagent=True)))
+
+    def test_angehaltene_freigabe_bleibt_gekennzeichnet(self):
+        frage = self.dienst.aktuell = self._auftrag(subagent=True)
+        self.dienst.player = PufferPlayer()
+        self.dienst.auftraege.put(self._auftrag("b", vorrang=True))
+        self.assertTrue(self.dienst._anhalten(frage, [("Rest.", True, None)], []))
+        self.assertTrue(frage.rest.subagent)
+
     def test_luecke_zwischen_abholen_und_in_arbeit(self):
         frage = self._auftrag(vorrang=True)
         self.dienst.auftraege.put(frage)
@@ -1804,6 +1836,266 @@ class Abloesen(unittest.TestCase):
         self.assertEqual(anfrage("--quelle", "a", "--liefern")["zwischen"], 1797000000000)
         self.assertNotIn("zwischen", anfrage("--quelle", "a"))
         self.assertNotIn("zwischen", anfrage("--quelle", "a", "--liefern", wert="morgen"))
+
+
+@unittest.skipUnless(ABHAENGIG, "numpy und soundfile fehlen")
+class Ergebnis(unittest.TestCase):
+    """--bis-ergebnis: Ein Auftrag endet, sobald das Ergebnis seines Werkzeugaufrufs im
+    Transkript steht, und nur dann. In den Gegenproben klingt er weiter: Eine offene Rückfrage
+    darf nie verstummen."""
+
+    ID = "toolu_01Frage"
+
+    _endzeilen = Abloesen._endzeilen
+
+    def setUp(self):
+        import numpy as np
+        import sprechdienst
+        self.np = np
+        self.s = sprechdienst
+        self.dienst = sprechdienst.Dienst(Path(tempfile.gettempdir()) / "unbenutzt.sock", 60)
+        self.dienst.zustand = "bereit"
+        self.ordner = Path(tempfile.mkdtemp(prefix="ergebnis"))
+        self.addCleanup(shutil.rmtree, self.ordner, ignore_errors=True)
+        self.addCleanup(self.dienst.ende.set)
+        self.datei = self.ordner / "sitzung.jsonl"
+        self._schreiben(self._eintrag("assistant", {"type": "tool_use", "id": self.ID,
+                                                    "name": "AskUserQuestion", "input": {}}))
+        for name, wert in (("LETZTE_PCM", self.ordner / "letzte.pcm"), ("ERGEBNIS_TAKT", 0.01)):
+            patch = unittest.mock.patch.object(sprechdienst, name, wert)
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    @staticmethod
+    def _eintrag(art: str, *bloecke: dict) -> str:
+        return json.dumps({"type": art, "message": {"content": list(bloecke)}},
+                          ensure_ascii=False) + "\n"
+
+    def _ergebnis(self, kennung: str = ID, **weitere) -> str:
+        return self._eintrag("user", {"type": "tool_result", "tool_use_id": kennung,
+                                      "content": "Blau", **weitere})
+
+    def _schreiben(self, text: str) -> None:
+        with open(self.datei, "a", encoding="utf-8") as datei:
+            datei.write(text)
+
+    def _auftrag(self, quelle: str = "a", **weitere):
+        return self.s.Auftrag(text="Claude fragt, welche Farbe es sein soll. Erstens Rot.",
+                              stimme="erzaehler", tempo=1.0, mit_atem=True,
+                              runde=self.dienst.runde, quelle=quelle, vorrang=True, **weitere)
+
+    def _beobachten(self, auftrag, nur_erfolg: bool = False) -> threading.Thread:
+        faden = threading.Thread(target=self.dienst._ergebnis_abwarten, daemon=True,
+                                 args=(auftrag, self.s.ErgebnisLeser(str(self.datei), self.ID),
+                                       nur_erfolg))
+        faden.start()
+        return faden
+
+    def _klingt_weiter(self, auftrag, faden, lebt: bool = True) -> None:
+        time.sleep(0.1)  # zehn Runden
+        self.assertFalse(auftrag.vorbei(self.dienst.runde) or auftrag.erledigt)
+        self.assertEqual(faden.is_alive(), lebt)
+
+    def test_wartender_auftrag_entfaellt_nur_er_selbst(self):
+        frage, zweite, antwort = self._auftrag(), self._auftrag(), self._auftrag()
+        antwort.vorrang = False
+        for x in (frage, zweite, antwort):
+            self.dienst.auftraege.put(x)
+        fremd = self.dienst.aktuell = self._auftrag("b")
+        player = self.dienst.player = PufferPlayer()
+        player.queue_audio(self.np.ones(10, self.np.float32))
+        faden = self._beobachten(frage)
+        self._klingt_weiter(frage, faden)
+        self._schreiben(self._ergebnis())
+        self.assertTrue(_warten_bis(frage.abbruch.is_set))
+        faden.join(timeout=5)
+        self.assertFalse(faden.is_alive())
+        for x in (zweite, antwort, fremd):
+            self.assertFalse(x.vorbei(self.dienst.runde) or x.erledigt)
+        self.assertEqual(player.buffered_samples(), 10)  # die fremde Ansage klingt weiter
+        with self.assertLogs("sprechdienst", "INFO") as protokoll:
+            self.assertFalse(self.dienst._uebernehmen(frage))
+        zeile, = self._endzeilen(protokoll)
+        self.assertEqual((zeile["grund"], zeile["erledigt"]), ("abgeloest", True))
+        self.assertGreaterEqual(zeile["ergebnis_ms"], 0)
+
+    def test_klingender_auftrag_verstummt(self):
+        frage = self.dienst.aktuell = self._auftrag()
+        player = self.dienst.player = PufferPlayer()
+        patch = unittest.mock.patch.object(self.s.qwen, "synthesize_chunk",
+                                           return_value=self.np.ones(2400, self.np.float32))
+        patch.start()
+        self.addCleanup(patch.stop)
+        with self.assertLogs("sprechdienst", "INFO") as protokoll:
+            spieler = threading.Thread(target=self.dienst._ausgeben,
+                                       args=(None, frage, None, "", None), daemon=True)
+            spieler.start()
+            self.assertTrue(_warten_bis(lambda: player.stream is not None))
+            self._beobachten(frage)
+            self._schreiben(self._ergebnis())
+            spieler.join(timeout=5)
+        self.assertFalse(spieler.is_alive())
+        self.assertEqual(player.buffered_samples(), 0)
+        zeile, = self._endzeilen(protokoll)
+        self.assertEqual((zeile["grund"], zeile.get("erledigt")), ("abgeloest", True))
+
+    def test_abgeholter_auftrag_endet_bei_der_uebernahme(self):
+        frage = self._auftrag()  # in keiner Liste, wie zwischen get und in_arbeit
+        self._schreiben(self._ergebnis())
+        self._beobachten(frage).join(timeout=5)
+        self.assertFalse(self.dienst._uebernehmen(frage))
+        self.assertTrue(frage.fertig.is_set())
+
+    def test_fortsetzung_nach_der_mikrofonpause_verstummt_mit(self):
+        frage = self._auftrag()
+        rest = self._auftrag(fortsetzung=True, plan=[("Satz.", True)], abbruch=frage.abbruch,
+                             fertig=frage.fertig, ergebnis=frage.ergebnis,
+                             erledigt=frage.erledigt)
+        self.dienst.aktuell = rest
+        player = self.dienst.player = PufferPlayer()
+        player.queue_audio(self.np.ones(10, self.np.float32))
+        self._schreiben(self._ergebnis())
+        self._beobachten(frage).join(timeout=5)
+        self.assertEqual(player.buffered_samples(), 0)
+        with self.assertLogs("sprechdienst", "INFO") as protokoll:
+            self.dienst._ende(rest, "abgebrochen")
+        zeile, = self._endzeilen(protokoll)
+        self.assertEqual((zeile["grund"], zeile["erledigt"], zeile["fortsetzung"]),
+                         ("abgeloest", True, True))
+
+    def test_angehaltener_auftrag_gibt_erledigt_weiter(self):
+        # _anhalten legt die Fortsetzung selbst an; sie muss dieselbe Liste tragen
+        frage = self.dienst.aktuell = self._auftrag()
+        frage.vorrang = False
+        self.dienst.player = PufferPlayer()
+        self.dienst.auftraege.put(self._auftrag("b"))
+        self.assertTrue(self.dienst._anhalten(frage, [("Rest.", True, None)], []))
+        self.assertIs(frage.rest.erledigt, frage.erledigt)
+
+    def test_anderes_ergebnis_und_blosse_nennung_beenden_nichts(self):
+        frage = self._auftrag()
+        faden = self._beobachten(frage)
+        self._schreiben(self._ergebnis("toolu_02Anderer"))
+        self._schreiben(self._ergebnis("toolu_02Anderer", content=f"nennt {self.ID}"))
+        self._schreiben(self._eintrag("user", {"type": "text", "text": self.ID}))
+        self._schreiben(self._eintrag("assistant", {"type": "tool_result",
+                                                    "tool_use_id": self.ID}))
+        self._schreiben(f"{self.ID} kein JSON\n[\"{self.ID}\"]\n")
+        self._klingt_weiter(frage, faden)
+        self._schreiben(self._ergebnis())
+        self.assertTrue(_warten_bis(frage.abbruch.is_set))
+
+    def test_fehler_zaehlt_ausser_mit_nur_erfolg(self):
+        # Plan in T3 Code: Der Aufruf endet sofort mit einem Fehler, entschieden ist noch nichts
+        plan, frage = self._auftrag(), self._auftrag()
+        self._schreiben(self._ergebnis(is_error=True))
+        faden = self._beobachten(plan, nur_erfolg=True)
+        self._klingt_weiter(plan, faden, lebt=False)
+        self._beobachten(frage).join(timeout=5)  # mit Esc abgebrochene Rückfrage
+        self.assertTrue(frage.erledigt)
+
+    def test_nicht_lesbare_datei_beendet_nur_die_beobachtung(self):
+        self.datei.unlink()
+        frage = self._auftrag()
+        with self.assertLogs("sprechdienst", "ERROR") as protokoll:
+            self._klingt_weiter(frage, self._beobachten(frage), lebt=False)
+        self.assertNotIn(str(self.ordner), "\n".join(protokoll.output))
+
+    def test_angebrochene_zeile_und_neu_geschriebene_datei(self):
+        leser = self.s.ErgebnisLeser(str(self.datei), self.ID)
+        self.assertEqual(leser.lesen(), "")
+        zeile = self._ergebnis(content="Größe „M“")
+        self._schreiben(zeile[:40])
+        self.assertEqual(leser.lesen(), "")
+        self._schreiben(zeile[40:-1])
+        self.assertEqual(leser.lesen(), "")  # ohne Zeilenende noch nicht fertig
+        self._schreiben("\n")
+        self.assertEqual(leser.lesen(), "erfolg")
+        self.datei.write_text(self._ergebnis(is_error=True), encoding="utf-8")
+        self.assertEqual(leser.lesen(), "fehler")
+
+    def test_fenster_am_ende_grosser_dateien(self):
+        with unittest.mock.patch.object(self.s, "ERGEBNIS_FENSTER", 400):
+            self._schreiben(self._eintrag("user", {"type": "text", "text": "ä" * 1000}))
+            self._schreiben(self._ergebnis())
+            self.assertEqual(self.s.ErgebnisLeser(str(self.datei), self.ID).lesen(), "erfolg")
+
+    def test_faden_endet_mit_auftrag_dienst_und_ladefehler(self):
+        fertig, ende, fehler = self._auftrag(), self._auftrag(), self._auftrag()
+        faden = self._beobachten(fertig)
+        fertig.fertig.set()
+        faden.join(timeout=5)
+        self.assertFalse(faden.is_alive())
+        faden = self._beobachten(fehler)
+        self.dienst.zustand = "fehler"
+        faden.join(timeout=5)
+        self.assertFalse(faden.is_alive())
+        self.dienst.zustand = "bereit"
+        faden = self._beobachten(ende)
+        self.dienst.ende.set()
+        faden.join(timeout=5)
+        self.assertFalse(faden.is_alive())
+        for x in (fertig, ende, fehler):
+            self.assertFalse(x.erledigt)
+
+    def test_anfrage_startet_die_beobachtung(self):
+        anfrage = {"cmd": "sprich", "text": "Claude fragt.", "quelle": "a",
+                   "stimme": self.s.qwen.DEFAULT_VOICE, "ergebnis_datei": str(self.datei),
+                   "ergebnis_id": self.ID}
+        with self.assertLogs("sprechdienst", "INFO") as protokoll:
+            self.assertTrue(self.dienst._bearbeiten(anfrage)["ok"])
+            ohne = {k: w for k, w in anfrage.items() if k != "ergebnis_id"}
+            self.assertTrue(self.dienst._bearbeiten(ohne)["ok"])
+        zeilen = [json.loads(z.split("Eingang: ", 1)[1]) for z in protokoll.output
+                  if "Eingang: " in z]
+        self.assertEqual([z.get("beobachtet") for z in zeilen], [True, None])
+        mit, ohne = (self.dienst.auftraege.get_nowait() for _ in range(2))
+        self._schreiben(self._ergebnis())
+        self.assertTrue(_warten_bis(mit.abbruch.is_set))
+        self.assertFalse(ohne.vorbei(self.dienst.runde))
+        for feld, wert in (("ergebnis_id", 1), ("ergebnis_datei", True), ("nur_erfolg", "nein"),
+                           ("ergebnis_ab", "1"), ("ergebnis_ab", -1)):
+            self.assertFalse(self.dienst._bearbeiten({**anfrage, feld: wert})["ok"], feld)
+
+    def test_aufruf_schickt_die_felder_nur_zusammen(self):
+        def anfrage(*args):
+            with unittest.mock.patch.object(self.s, "dienst_starten", return_value=True), \
+                    unittest.mock.patch.object(self.s, "senden",
+                                               return_value={"ok": True}) as spielen, \
+                    unittest.mock.patch.object(sys, "argv", ["sprechdienst.py", *args, "Frage."]):
+                self.s.main()
+            return spielen.call_args.args[0]
+
+        mit = anfrage("--bis-ergebnis", self.ID, "--transkript", str(self.datei), "--nur-erfolg")
+        self.assertEqual((mit["ergebnis_id"], mit["ergebnis_datei"], mit["nur_erfolg"]),
+                         (self.ID, str(self.datei), True))
+        self.assertEqual(mit["ergebnis_ab"], 0)
+        paar = ("--bis-ergebnis", self.ID, "--transkript", str(self.datei))
+        self.assertEqual(anfrage(*paar, "--ergebnis-ab", "1700000000000")["ergebnis_ab"],
+                         1700000000000)
+        self.assertNotIn("ergebnis_id", anfrage())
+        # Unvollständig oder ohne Wirkung: ein Fehler statt einer Ansage, die still weiterklingt
+        for falsch in (paar[:2], paar[2:], ("--nur-erfolg",), ("--ergebnis-ab", "5"),
+                       (*paar, "--liefern"), (*paar, "--datei")):
+            with self.subTest(args=falsch), \
+                    unittest.mock.patch.object(self.s, "dienst_starten") as starten, \
+                    unittest.mock.patch.object(sys, "argv", ["sprechdienst.py", *falsch, "F."]), \
+                    self.assertLogs("sprechdienst", "ERROR"):
+                self.assertEqual(self.s.main(), 1)
+                starten.assert_not_called()
+
+    def test_ergebnis_von_vor_der_freigabe_zaehlt_nicht(self):
+        # Der frühere gleiche Befehl war beim Start des Hooks schon fertig, sein Ergebnis kommt
+        # nur verspätet in die Datei: Die offene Freigabe klingt weiter
+        def ergebnis(zeit) -> str:
+            return json.dumps({**json.loads(self._ergebnis()), "timestamp": zeit}) + "\n"
+
+        ab = 1766500000000  # 2025-12-23T14:26:40Z
+        for zeit, erwartet in (("2025-12-23T14:26:39.900Z", ""), (None, ""), ("gestern", ""),
+                               ("2025-12-23T14:26:40.100Z", "erfolg")):
+            self.datei.write_text(ergebnis(zeit), encoding="utf-8")
+            leser = self.s.ErgebnisLeser(str(self.datei), self.ID, ab)
+            self.assertEqual(leser.lesen(), erwartet, zeit)
 
 
 class Abfrage:

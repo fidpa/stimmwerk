@@ -9,7 +9,8 @@ nach Abbruch).
 Usage:
     .venv/bin/python werkzeuge/sprechdienst.py [-v STIMME] [-t TEMPO] [--lauter DB] [--mit-atem]
         [--warten | --liefern | --datei] [--quelle ID [--ansage TEXT]] [--vorrang]
-        [--abloesen MS] [--zwischen MS] [--fest TEIL] [TEXT | -]
+        [--abloesen MS] [--subagent] [--zwischen MS] [--fest TEIL]
+        [--bis-ergebnis ID --transkript DATEI [--nur-erfolg] [--ergebnis-ab MS]] [TEXT | -]
     .venv/bin/python werkzeuge/sprechdienst.py --stopp [--quelle ID [--sonst-aktuell]] | --status
     .venv/bin/python werkzeuge/sprechdienst.py --beenden | --vorstart
     .venv/bin/python werkzeuge/sprechdienst.py --projekte | --projekt-stumm NAME FRIST
@@ -46,11 +47,20 @@ Aufbau:
       eintreffender älterer Vorrang endet bei der Übernahme (_uebernehmen). Gewöhnliche Antworten
       und gelieferte Aufträge bleiben. Gemessen 08. bis 17.12.2026: Rückfragen klingen im Median
       29 s, und in 49 Fällen kam der nächste Auftrag derselben Sitzung, während ihre Ansage noch
-      klang (Backlog B15).
+      klang (Backlog B15). Mit --subagent (Freigabe eines Subagenten) bleibt ein Auftrag, wenn
+      der Hauptfaden weitergeht; ihn löst nur ein Auftrag ab, der selbst --subagent trägt.
     - --zwischen MS weist einen Zwischensatz des Hook-Skripts aus („Ich schaue kurz nach“, MS wie
       bei --abloesen). Er wartet wie eine Antwort und hat keinen Vorrang. Solange er nicht klingt,
       beenden ihn ein Auftrag mit --abloesen und ein jüngerer Zwischensatz derselben Quelle, und
       nach ZWISCHEN_HOECHSTENS verfällt er; klingt er schon, spielt er zu Ende.
+    - --bis-ergebnis ID --transkript DATEI (Rückfragen, Pläne und Freigaben des Hook-Skripts)
+      beendet den Auftrag, sobald im Transkript das Ergebnis des Werkzeugaufrufs ID steht: Die
+      Rückfrage ist beantwortet, der freigegebene Befehl fertig. Ein eigener Faden sieht alle
+      ERGEBNIS_TAKT Sekunden nach, solange der Auftrag wartet oder klingt (_ergebnis_abwarten),
+      und trifft nur ihn (_erledigen). Ohne gefundenes Ergebnis spielt er wie sonst zu Ende.
+      --nur-erfolg übergeht ein Ergebnis mit Fehler: Einen Plan beendet T3 Code sofort so, lange
+      vor der Entscheidung. --ergebnis-ab MS übergeht ein Ergebnis von vor MS: Bei einer Freigabe
+      gehört es zu einem früheren gleichen Befehl und kam nur verspätet ins Transkript.
     - --fest nennt einen festen Teil des Textes, etwa „Claude wartet auf deine Freigabe für
       einen Befehl:“. Der Dienst rechnet ihn einmal, prüft die Aufnahme und legt sie im Vorrat
       unter VORRAT_ORDNER ab; danach spielt er ihn ohne Rechnen (vorrat.py, _plan_mit_vorrat).
@@ -146,8 +156,9 @@ Aufbau:
 Protokoll: eine JSON-Zeile je Verbindung, eine JSON-Zeile als Antwort.
     {"cmd": "sprich", "text": "...", "stimme": "erzaehler", "tempo": 1.2, "lauter": 0,
      "quelle": "", "ansage": "", "mit_atem": false, "warten": false, "vorrang": false,
-     "projekt": "", "herkunft": "", "fest": "", "abloesen": 0, "zwischen": 0, "kette": "",
-     "kette_senden_ms": 0, "kette_dienst_gestartet": false}
+     "projekt": "", "herkunft": "", "fest": "", "abloesen": 0, "zwischen": 0,
+     "ergebnis_datei": "", "ergebnis_id": "", "nur_erfolg": false, "ergebnis_ab": 0,
+     "subagent": false, "kette": "", "kette_senden_ms": 0, "kette_dienst_gestartet": false}
     {"cmd": "stopp", "quelle": "", "sonst_aktuell": false} | {"cmd": "status"} | {"cmd": "beenden"}
     kette und die beiden Felder danach dienen nur dem Protokoll; ein kette, das nicht dem Muster
     "<8 Hex> <13 Ziffern>" folgt, übergeht der Dienst, ohne den Auftrag abzuweisen.
@@ -169,11 +180,16 @@ Protokoll: eine JSON-Zeile je Verbindung, eine JSON-Zeile als Antwort.
     "abloesen" ist eine ganze Zahl (Epoch-ms, 0 aus) und wirkt nur mit "quelle": Aufträge mit
     Vorrang derselben Quelle, die älter sind, enden mit grund abgeloest. Älter heißt: früher
     nach abloesen oder zwischen, sonst nach der Uhrzeit aus kette, sonst nach dem Eingang; ein
-    Wert nach dem Eingang zählt als Eingang. "zwischen" (Epoch-ms, 0 aus) wirkt ebenso nur mit
+    Wert nach dem Eingang zählt als Eingang. Ein Auftrag mit "subagent" bleibt dabei, außer der
+    ablösende trägt es auch. "zwischen" (Epoch-ms, 0 aus) wirkt ebenso nur mit
     "quelle": Der Auftrag ist ein Zwischensatz (--zwischen) und endet mit grund abgeloest oder
     verfallen, wenn er nicht rechtzeitig klingt; mit "liefern" entscheidet darüber der Aufrufer.
     Er wird am Stück gerechnet und auf den Pegel der Antworten gebracht (_angleichen), die
     Korrektur je Stück steht als angleichen_db in der Endzeile.
+    "ergebnis_datei" und "ergebnis_id" wirken nur zusammen und nicht mit "liefern": Steht in der
+    Datei das Ergebnis dieses Werkzeugaufrufs (--bis-ergebnis), endet der Auftrag mit grund
+    abgeloest und "erledigt": true; "nur_erfolg" lässt ein Ergebnis mit is_error nicht zählen,
+    "ergebnis_ab" (Epoch-ms, 0 aus) keines von davor.
     Unter Windows trägt jede Anfrage zusätzlich "token" aus der Adressdatei.
     Neben dem Socket liegt, solange der Dienst läuft, sprechdienst.zustand mit einer JSON-Zeile
     {"zustand": "lädt" | "bereit" | "spricht" | "fehler", "pid": ..., "version": ..., "kern": ...},
@@ -200,6 +216,7 @@ Protokoll: eine JSON-Zeile je Verbindung, eine JSON-Zeile als Antwort.
 
 import argparse
 import collections
+import datetime
 import hashlib
 import hmac
 import importlib.metadata
@@ -631,6 +648,11 @@ MIKROFON_HOECHSTENS_VORRANG = 1800.0  # ebenso für Rückfragen, je Quelle die j
 # So alt darf ein Zwischensatz sein (Feld zwischen), wenn er an die Reihe kommt; danach verfällt
 # er. Wie im Hook-Skript, ein Test hält beide gleich
 ZWISCHEN_HOECHSTENS = 20
+# Warten auf das Ergebnis eines Werkzeugaufrufs (--bis-ergebnis): Abstand zwischen zwei Blicken in
+# das Transkript und wie viel vom Ende der erste Blick liest. Das Ergebnis steht dort 0,03 bis
+# 0,12 s nach der Antwort (gemessen 23.12.2026)
+ERGEBNIS_TAKT = 0.1
+ERGEBNIS_FENSTER = 2 * 1024 * 1024
 # Pegel eines Zwischensatzes (_angleichen): Ziel in dB gegen die Lautheit der Aufnahme der Stimme,
 # und die größte Korrektur nach oben und unten. Gemessen am 22.12.2026 an neun Stimmen mit je 16
 # kurzen Sätzen und fünf Antworten, nach 8 dB Anhebung: Abstand zur Antwort vorher -2,6 bis +5,4 dB
@@ -1208,6 +1230,69 @@ def _kette_lesen(anfrage: dict) -> tuple[str, int]:
     return kennung, int(ms)
 
 
+class ErgebnisLeser:
+    """Sucht im Transkript einer Sitzung (eine JSON-Zeile je Eintrag) das Ergebnis des
+    Werkzeugaufrufs kennung (--bis-ergebnis). Der erste Aufruf von lesen sieht die letzten
+    ERGEBNIS_FENSTER Bytes, jeder weitere nur, was dazukam. Die Kennung im Aufruf selbst oder in
+    einem Text zählt nicht, mit ab_ms (--ergebnis-ab) auch kein Ergebnis von davor."""
+
+    def __init__(self, pfad: str, kennung: str, ab_ms: int = 0):
+        self.pfad = pfad
+        self.kennung = kennung
+        self.ab_ms = ab_ms
+        self._stelle: int | None = None
+        self._rest = b""  # letzte Zeile, solange ihr Zeilenende fehlt
+
+    def lesen(self) -> str:
+        """"erfolg" oder "fehler" (is_error), sobald das Ergebnis dasteht, sonst leer. OSError,
+        wenn die Datei fehlt."""
+        groesse = os.stat(self.pfad).st_size
+        if self._stelle is None or groesse < self._stelle:
+            self._stelle, self._rest = max(0, groesse - ERGEBNIS_FENSTER), b""
+        if groesse == self._stelle:
+            return ""
+        with open(self.pfad, "rb") as datei:
+            datei.seek(self._stelle)
+            neu = datei.read(groesse - self._stelle)
+        self._stelle += len(neu)
+        *zeilen, self._rest = (self._rest + neu).split(b"\n")
+        gesucht = self.kennung.encode()
+        for zeile in zeilen:
+            if gesucht in zeile:
+                gefunden = self._pruefen(zeile)
+                if gefunden:
+                    return gefunden
+        return ""
+
+    def _pruefen(self, zeile: bytes) -> str:
+        try:
+            eintrag = json.loads(zeile.decode("utf-8", errors="replace"))
+        except ValueError:
+            return ""  # auch die angeschnittene erste Zeile des Fensters
+        nachricht = eintrag.get("message") if isinstance(eintrag, dict) else None
+        inhalt = nachricht.get("content") if isinstance(nachricht, dict) else None
+        if not isinstance(inhalt, list) or eintrag.get("type") != "user":
+            return ""
+        for block in inhalt:
+            if (isinstance(block, dict) and block.get("type") == "tool_result"
+                    and block.get("tool_use_id") == self.kennung
+                    and self._neu_genug(eintrag)):
+                return "fehler" if block.get("is_error") else "erfolg"
+        return ""
+
+    def _neu_genug(self, eintrag: dict) -> bool:
+        """Mit ab_ms zählt ein Eintrag ohne lesbaren Zeitstempel nicht: Im Zweifel klingt die
+        Ansage zu Ende."""
+        if not self.ab_ms:
+            return True
+        try:
+            zeit = datetime.datetime.fromisoformat(
+                str(eintrag.get("timestamp")).replace("Z", "+00:00"))
+        except ValueError:
+            return False
+        return zeit.timestamp() * 1000 >= self.ab_ms
+
+
 @dataclass
 class Auftrag:
     text: str
@@ -1270,6 +1355,9 @@ class Auftrag:
     # einer, den das traf, und seine Endzeile trägt dann den grund abgeloest
     abloesen_ms: int = 0
     abgeloest: bool = False
+    # Feld subagent der Anfrage: Freigabe eines Subagenten. Sie kann noch offen sein, wenn der
+    # Hauptfaden weitergeht; nur ein Auftrag, der selbst so gekennzeichnet ist, löst sie ab
+    subagent: bool = False
     # Feld zwischen der Anfrage (Start des Hooks in Epoch-ms, 0 ohne): ein Zwischensatz vor
     # längerer Arbeit. Solange er nicht klingt, beendet ihn jeder Auftrag mit abloesen und jeder
     # jüngere Zwischensatz seiner Quelle, und nach ZWISCHEN_HOECHSTENS verfällt er
@@ -1277,6 +1365,11 @@ class Auftrag:
     # Zwischensatz, auch ein gelieferter (dort bleibt zwischen_ms 0): am Stück rechnen und auf den
     # Pegel der Antworten bringen (Dienst._angleichen)
     angleichen: bool = False
+    # Felder ergebnis_datei und ergebnis_id der Anfrage: Der Dienst wartet auf das Ergebnis des
+    # Werkzeugaufrufs (Dienst._ergebnis_abwarten). erledigt trägt den Zeitpunkt des Funds
+    # (time.monotonic), sonst ist es leer; eine Fortsetzung teilt die Liste wie abbruch
+    beobachtet: bool = False
+    erledigt: list = field(default_factory=list)
 
     def vorbei(self, runde: int) -> bool:
         return self.runde != runde or self.abbruch.is_set()
@@ -1366,6 +1459,8 @@ class Dienst:
         # sich zwei Aufträge derselben Quelle überholt haben. Nicht über _gestoppt, das träfe
         # den ablösenden Auftrag mit
         self._abgeloest: dict[str, int] = {}
+        # Dieselbe Grenze für Aufträge mit subagent; sie setzt nur ein ebensolcher
+        self._abgeloest_subagent: dict[str, int] = {}
         # Stopp kommt aus einem Verbindungs-Thread, Wiedergabe laeuft im Sprecher-Thread;
         # ohne Sperre schliessen beide denselben Stream (AttributeError in stop_stream).
         # Jeder Zugriff, der den Stream startet oder schliesst, laeuft deshalb darunter.
@@ -1622,10 +1717,16 @@ class Dienst:
             fest = _feld(anfrage, "fest", str, "").strip()
             abloesen = _feld(anfrage, "abloesen", int, 0)
             zwischen = _feld(anfrage, "zwischen", int, 0)
+            ergebnis_datei = _feld(anfrage, "ergebnis_datei", str, "")
+            ergebnis_id = _feld(anfrage, "ergebnis_id", str, "")
+            nur_erfolg = _feld(anfrage, "nur_erfolg", bool, False)
+            ergebnis_ab = _feld(anfrage, "ergebnis_ab", int, 0)
+            subagent = _feld(anfrage, "subagent", bool, False)
         except (TypeError, ValueError) as e:
             return {"ok": False, "fehler": str(e)}
-        if abloesen < 0 or zwischen < 0:
-            return {"ok": False, "fehler": "abloesen und zwischen dürfen nicht negativ sein"}
+        if abloesen < 0 or zwischen < 0 or ergebnis_ab < 0:
+            return {"ok": False, "fehler": "abloesen, zwischen und ergebnis_ab dürfen nicht "
+                                           "negativ sein"}
         if liefern and (warten or conn is None):
             return {"ok": False, "fehler": "liefern geht nicht zusammen mit warten"}
         if WINDOWS and not liefern:
@@ -1652,7 +1753,8 @@ class Dienst:
                           projekt=projekt, herkunft=herkunft, fest_text=fest,
                           abloesen_ms=abloesen if quelle else 0,
                           zwischen_ms=zwischen if quelle and not liefern else 0,
-                          angleichen=bool(zwischen and quelle))
+                          angleichen=bool(zwischen and quelle), subagent=subagent,
+                          beobachtet=bool(ergebnis_datei and ergebnis_id) and not liefern)
         self._eingang_melden(auftrag, anfrage)
         if auftrag.abloesen_ms or auftrag.zwischen_ms:
             # Vor dem Einreihen: Der neue Auftrag steht so nicht unter den Getroffenen
@@ -1660,6 +1762,10 @@ class Dienst:
         if liefern:
             return self._liefern(auftrag, conn)
         self.auftraege.put(auftrag)
+        if auftrag.beobachtet:
+            threading.Thread(target=self._ergebnis_abwarten, name="ergebnis", daemon=True,
+                             args=(auftrag, ErgebnisLeser(ergebnis_datei, ergebnis_id,
+                                                          ergebnis_ab), nur_erfolg)).start()
         if warten:
             while not auftrag.fertig.wait(1.0):
                 if self.ende.is_set():
@@ -1700,6 +1806,10 @@ class Dienst:
             werte["abloesen"] = True
         if auftrag.zwischen_ms:
             werte["zwischen"] = True
+        if auftrag.subagent:
+            werte["subagent"] = True
+        if auftrag.beobachtet:
+            werte["beobachtet"] = True
         if auftrag.kette:
             werte["kette"] = auftrag.kette
             werte["client_ms"] = auftrag.eingang_ms - auftrag.kette_aufruf_ms
@@ -1713,15 +1823,21 @@ class Dienst:
         """Endzeile Auftrag mit grund (fertig, abgebrochen, angehalten, still, gestoppt,
         abgeloest, verfallen, fehler), höchstens einmal je Auftrag; werte kommen davor (ein
         fertiger Auftrag hat seine Zeiten wie bisher). Ein abgelöster Auftrag meldet abgeloest
-        statt abgebrochen oder gestoppt; spielte er noch zu Ende, bleibt es bei fertig."""
+        statt abgebrochen oder gestoppt; spielte er noch zu Ende, bleibt es bei fertig. Hat ihn
+        das Ergebnis seines Aufrufs beendet, steht zusätzlich erledigt da, und ergebnis_ms sagt,
+        wann es gefunden war."""
         if auftrag.ende_gemeldet:
             return
         auftrag.ende_gemeldet = True
-        if auftrag.abgeloest and grund in ("abgebrochen", "gestoppt"):
+        if (auftrag.abgeloest or auftrag.erledigt) and grund in ("abgebrochen", "gestoppt"):
             grund = "abgeloest"
+        if auftrag.erledigt:
+            auftrag.zeiten.setdefault("ergebnis", auftrag.erledigt[0])
         auftrag.zeiten.setdefault("ende", time.monotonic())
         zeile = dict(werte or {})
         zeile.update({"nr": auftrag.nr, "grund": grund, "eingang_ms": auftrag.eingang_ms})
+        if auftrag.erledigt and grund == "abgeloest":
+            zeile["erledigt"] = True
         if auftrag.kette:
             zeile["kette"] = auftrag.kette
         if auftrag.fortsetzung:
@@ -1866,11 +1982,13 @@ class Dienst:
         und bleibt; eine Fortsetzung teilt abbruch mit ihrem Original.
         Ebenso enden ältere Zwischensätze der Quelle, aber nur, solange sie nicht klingen: Der
         kurze Satz endet sonst mitten im Wort. Ist neu selbst ein Zwischensatz, trifft er nur
-        ältere Zwischensätze; eine offene Rückfrage bleibt."""
+        ältere Zwischensätze; eine offene Rückfrage bleibt. Die Freigabe eines Subagenten
+        (subagent) bleibt, wenn neu aus dem Hauptfaden kommt: Der Subagent wartet womöglich noch."""
         quelle, zeit = neu.quelle, neu.zeit_ms
         nur_zwischen = not neu.abloesen_ms
-        if not nur_zwischen and zeit > self._abgeloest.get(quelle, 0):
-            self._abgeloest[quelle] = zeit
+        if not nur_zwischen:
+            for grenze in (self._abgeloest, *([self._abgeloest_subagent] if neu.subagent else [])):
+                grenze[quelle] = max(zeit, grenze.get(quelle, 0))
         getroffen = 0
         with self._player_sperre:
             with self.auftraege.mutex:
@@ -1884,7 +2002,8 @@ class Dienst:
                 if auftrag.zwischen_ms:
                     if "eingereiht" in auftrag.zeiten:
                         continue  # klingt schon; gesetzt unter der Player-Sperre
-                elif nur_zwischen or not auftrag.vorrang:
+                elif (nur_zwischen or not auftrag.vorrang
+                        or (auftrag.subagent and not neu.subagent)):
                     continue
                 auftrag.abgeloest = True
                 auftrag.abbruch.set()
@@ -1893,6 +2012,41 @@ class Dienst:
                     self.player.flush()
         if getroffen:
             log.info("%d Auftrag/Aufträge derselben Quelle abgelöst", getroffen)
+
+    def _ergebnis_abwarten(self, auftrag: Auftrag, leser: ErgebnisLeser,
+                           nur_erfolg: bool) -> None:
+        """Eigener Faden je Auftrag mit --bis-ergebnis: beendet ihn, sobald das Ergebnis seines
+        Aufrufs im Transkript steht. Endet mit dem Auftrag; dazu mit dem Dienst und nach einem
+        Ladefehler, denn dann setzt niemand mehr fertig. Schweigen lässt ihn nur das gefundene
+        Ergebnis: Ist die Datei nicht lesbar, spielt er zu Ende, ebenso mit nur_erfolg nach einem
+        Fehler."""
+        while not self.ende.is_set() and self.zustand != "fehler":
+            try:
+                gefunden = leser.lesen()
+            except (OSError, ValueError) as e:
+                log.error("Transkript nicht lesbar (%s), Auftrag %d spielt zu Ende",
+                          type(e).__name__, auftrag.nr)
+                return
+            if gefunden:
+                if gefunden == "erfolg" or not nur_erfolg:
+                    self._erledigen(auftrag)
+                return
+            if auftrag.fertig.wait(ERGEBNIS_TAKT):
+                return
+
+    def _erledigen(self, auftrag: Auftrag) -> None:
+        """Genau diesen Auftrag beenden, ob er wartet, abgeholt ist oder klingt. Unter der
+        Player-Sperre wie _abloesen. flush nur, wenn er selbst spielt oder seine Fortsetzung; die
+        ist ein anderes Objekt, deshalb der Vergleich über das geteilte abbruch."""
+        with self._player_sperre:
+            if auftrag.fertig.is_set() or auftrag.vorbei(self.runde):
+                return
+            auftrag.erledigt.append(time.monotonic())
+            auftrag.abbruch.set()
+            aktuell = self.aktuell
+            if (aktuell is not None and aktuell.abbruch is auftrag.abbruch
+                    and self.player is not None):
+                self.player.flush()
 
     def _zwischen_verfallen(self, auftrag: Auftrag) -> bool:
         """Ob ein Zwischensatz zu alt ist, um noch zu klingen (ZWISCHEN_HOECHSTENS)."""
@@ -1947,8 +2101,9 @@ class Dienst:
         self.aktuell = auftrag
         if auftrag.quelle and auftrag.eingang <= self._gestoppt.get(auftrag.quelle, -1.0):
             auftrag.abbruch.set()
+        grenze = self._abgeloest_subagent if auftrag.subagent else self._abgeloest
         if ((auftrag.vorrang or auftrag.zwischen_ms) and auftrag.quelle
-                and auftrag.zeit_ms < self._abgeloest.get(auftrag.quelle, 0)):
+                and auftrag.zeit_ms < grenze.get(auftrag.quelle, 0)):
             # Ein jüngerer Auftrag derselben Quelle hat ihn schon abgelöst
             auftrag.abgeloest = True
             auftrag.abbruch.set()
@@ -2404,8 +2559,8 @@ class Dienst:
             projekt=auftrag.projekt, herkunft=auftrag.herkunft, fest=auftrag.fest, nr=auftrag.nr,
             kette=auftrag.kette, kette_aufruf_ms=auftrag.kette_aufruf_ms,
             eingang_ms=auftrag.eingang_ms, abloesen_ms=auftrag.abloesen_ms,
-            zwischen_ms=auftrag.zwischen_ms,
-            angleichen=auftrag.angleichen)
+            zwischen_ms=auftrag.zwischen_ms, subagent=auftrag.subagent,
+            angleichen=auftrag.angleichen, erledigt=auftrag.erledigt)
         # Erst einreihen, dann als angehalten markieren: Sonst setzte niemand fertig, wenn
         # dazwischen etwas schiefginge
         self.auftraege.put(fortsetzung)
@@ -3682,10 +3837,25 @@ def main() -> int:
                         help="mit --quelle: Aufträge mit Vorrang dieser Quelle beenden, die vor "
                              "MS (Epoch-Millisekunden, etwa der Start des Hooks) entstanden; "
                              "eine Rückfrage ist erledigt, wenn die Sitzung weitergeht")
+    parser.add_argument("--subagent", action="store_true",
+                        help="Freigabe eines Subagenten: --abloesen ohne --subagent beendet sie "
+                             "nicht, denn der Subagent kann noch warten")
     parser.add_argument("--zwischen", type=int, default=0, metavar="MS",
                         help="mit --quelle: Zwischensatz, der um MS (Epoch-Millisekunden) "
                              "entstand; er entfällt, solange er nicht klingt, sobald die Quelle "
                              f"weiter ist, und nach {ZWISCHEN_HOECHSTENS} s")
+    parser.add_argument("--bis-ergebnis", default="", metavar="ID",
+                        help="mit --transkript: den Auftrag beenden, sobald dort das Ergebnis des "
+                             "Werkzeugaufrufs ID steht, etwa die Antwort auf eine Rückfrage; "
+                             "nicht mit --liefern und --datei")
+    parser.add_argument("--transkript", default="", metavar="DATEI",
+                        help="Transkript der Sitzung für --bis-ergebnis")
+    parser.add_argument("--nur-erfolg", action="store_true",
+                        help="mit --bis-ergebnis: ein Ergebnis mit Fehler beendet den Auftrag "
+                             "nicht")
+    parser.add_argument("--ergebnis-ab", type=int, default=0, metavar="MS",
+                        help="mit --bis-ergebnis: nur ein Ergebnis ab MS (Epoch-Millisekunden) "
+                             "beendet den Auftrag, etwa ab dem Start des Hooks")
     parser.add_argument("--fest", default="", metavar="TEIL",
                         help="fester Teil des Textes, etwa der Anfang einer Freigabe: Der Dienst "
                              "spielt ihn aus dem Vorrat, sobald er einmal gerechnet ist")
@@ -3741,6 +3911,15 @@ def main() -> int:
     if args.liefern + args.warten + args.datei > 1:
         log.error("--warten, --liefern und --datei schließen sich aus")
         return 1
+    if args.bis_ergebnis or args.transkript or args.nur_erfolg or args.ergebnis_ab:
+        # Sonst bliebe die Beobachtung still aus, und der Aufrufer merkte es nicht
+        if not (args.bis_ergebnis and args.transkript):
+            log.error("--bis-ergebnis und --transkript gehen nur zusammen; --nur-erfolg und "
+                      "--ergebnis-ab brauchen beide")
+            return 1
+        if args.liefern or args.datei:
+            log.error("--bis-ergebnis geht nicht mit --liefern oder --datei")
+            return 1
     if not 0.5 <= args.tempo <= 2.0:
         log.error("Tempo %s liegt nicht zwischen 0.5 und 2.0", args.tempo)
         return 1
@@ -3798,12 +3977,19 @@ def main() -> int:
         anfrage["vorrang"] = True
     if args.abloesen > 0 and args.quelle:
         anfrage["abloesen"] = args.abloesen
+    if args.subagent:
+        anfrage["subagent"] = True
     zwischen = args.zwischen
     if args.liefern and not zwischen and re.fullmatch(r"[0-9]{1,15}",
                                                       os.environ.get(ZWISCHEN_VARIABLE, "")):
         zwischen = int(os.environ[ZWISCHEN_VARIABLE])
     if zwischen > 0 and args.quelle:
         anfrage["zwischen"] = zwischen
+    if args.bis_ergebnis and args.transkript:
+        anfrage["ergebnis_id"] = args.bis_ergebnis
+        anfrage["ergebnis_datei"] = os.path.abspath(args.transkript)
+        anfrage["nur_erfolg"] = args.nur_erfolg
+        anfrage["ergebnis_ab"] = max(0, args.ergebnis_ab)
     if args.fest.strip():
         anfrage["fest"] = args.fest
     if projekt and not args.datei:

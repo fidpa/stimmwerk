@@ -204,13 +204,14 @@ verzögert ins Transkript, beim Aufruf von PreToolUse stand er noch nicht dort. 
 noch nicht da, sprechen sie ohne Marke, und `notification` spricht die Marke danach allein.
 Eine Freigabe aus einem Subagenten steht nie dort, sondern in dessen eigenem Transkript
 (`<sitzung>/subagents/agent-*.jsonl`); `freigabe` sucht auch in den fünf jüngsten davon und
-wartet nicht weiter, sobald der Aufruf dort steht. Am 07.12.2026 kamen 156 von 163 gesprochenen
-Freigaben aus Subagenten, und jede wartete bis dahin die vollen drei Sekunden.
-PermissionRequest kommt nur, wenn wirklich ein Dialog
-erscheint: Im Modus `auto` blieben sechs Befehle, die ohne Dialog liefen, ohne Aufruf. Eine
-unbeantwortete Rückfrage lief nach über zwei Minuten nicht von selbst weiter. Notification löst
-Claude Code aus, wenn eine Freigabe rund sechs Sekunden wartet; im Terminal schiebt jede Taste die
-Frist auf, in Oberflächen auf Basis des Agent SDK nicht
+wartet nicht weiter, sobald der Aufruf dort steht. Steht dort nur ein früherer gleicher, wartet
+sie noch höchstens eine halbe Sekunde auf ihren eigenen. Am 07.12.2026 kamen 156 von 163
+gesprochenen Freigaben aus Subagenten, und jede wartete bis dahin die vollen drei Sekunden.
+PermissionRequest kommt nur, wenn wirklich ein Dialog erscheint: Im Modus `auto` blieben sechs
+Befehle, die ohne Dialog liefen, ohne Aufruf. Eine unbeantwortete Rückfrage lief nach über zwei
+Minuten nicht von selbst weiter. Notification löst Claude Code aus, wenn eine
+Freigabe rund sechs Sekunden wartet; im Terminal schiebt jede Taste die Frist auf, in Oberflächen
+auf Basis des Agent SDK nicht
 ([Hook-Doku](https://code.claude.com/docs/en/hooks.md#notification)). Ist nur Notification
 eingetragen, sagt es bei einer Rückfrage „Claude hat eine Frage an dich.“, ohne die Frage.
 
@@ -339,15 +340,36 @@ in der Sitzung der angehaltenen Antwort trifft ihren Rest, nicht die Ansage, die
 mit `--abloesen` den Start des Hooks mit. Er beendet dann die Rückfragen und Freigaben derselben
 Sitzung, die vorher entstanden und noch klingen oder warten, denn die Sitzung ist weitergegangen:
 Ein Stop, eine neue Rückfrage oder ein Abbruch kommt erst, wenn die Rückfrage beantwortet ist.
-Die Ansage bricht ab wie beim Stoppwort, danach folgt der neue Auftrag. Gewöhnliche Antworten
-derselben Sitzung spielen weiter zu Ende, ebenso alles aus anderen Sitzungen; `notification`
-löst nichts ab, weil sie die Marke einer noch offenen Rückfrage tragen kann. Gemessen vom 08.
-bis 17.12.2026: Rückfragen klingen im Median 29 Sekunden, und 49-mal kam der nächste Auftrag
-derselben Sitzung, während ihre Ansage noch klang, mit im Median 6,9 Sekunden Rest. Grenzen: Wie
-`--vorrang` nur, wo der Dienst selbst spielt, nie über `--liefern`. Eine Freigabe kann eine noch
-offene ältere Freigabe derselben Sitzung beenden, etwa bei Subagenten, die gleichzeitig fragen;
-die neue Ansage sagt dann ebenfalls, dass Claude auf eine Freigabe wartet. Die Marke vor einer
-Rückfrage fällt mit weg, wenn sie noch nicht zu Ende klang; sie steht im Verlauf.
+Eine Ausnahme ist die Freigabe eines Subagenten im Hintergrund. Sie kann noch offen sein, wenn der
+Hauptfaden fertig wird; der Hook kennzeichnet sie deshalb mit `--subagent`, und nur die Freigabe
+eines Subagenten beendet sie. Die Ansage bricht ab wie beim Stoppwort, danach folgt der neue
+Auftrag. Gewöhnliche Antworten derselben Sitzung spielen weiter zu Ende, ebenso alles aus anderen
+Sitzungen; `notification` löst nichts ab, weil sie die Marke einer noch offenen Rückfrage tragen
+kann. Gemessen vom 08. bis 17.12.2026: Rückfragen klingen im Median 29 Sekunden, und 49-mal kam der
+nächste Auftrag derselben Sitzung, während ihre Ansage noch klang, mit im Median 6,9 Sekunden Rest.
+Grenzen: Wie `--vorrang` nur, wo der Dienst selbst spielt, nie über `--liefern`. Fragen zwei
+Subagenten gleichzeitig, beendet die jüngere Freigabe die Ansage der älteren; die neue Ansage sagt
+dann ebenfalls, dass Claude auf eine Freigabe wartet. Die Marke vor einer Rückfrage fällt mit weg,
+wenn sie noch nicht zu Ende klang; sie steht im Verlauf.
+
+**Beantwortete Rückfragen verstummen sofort:** `frage` nennt dem Dienst zusätzlich das Transkript
+der Sitzung und die Kennung des Aufrufs (`--bis-ergebnis`). Solange die Ansage wartet oder klingt,
+sieht der Dienst alle 0,1 Sekunden nach, ob dort das Ergebnis dieses Aufrufs steht, und beendet
+dann genau diese Ansage, auch mitten im Wort und samt der Marke davor. Eine wartende entfällt. Ein
+weiterer Hook ist dafür nicht nötig. Das Ergebnis steht 0,03 bis 0,12 Sekunden nach der Antwort im
+Transkript (gemessen am 23.12.2026 mit Claude Code 2.1.356 im Terminal und in T3 Code). Findet der
+Dienst es nicht, klingt die Ansage zu Ende.
+
+- **Pläne** zählen nur mit Erfolg: Im Terminal verstummt die Ansage, wenn du den Plan annimmst,
+  nicht, wenn du ihn ablehnst. T3 Code beendet den Aufruf sofort mit einem Fehler, lange vor deiner
+  Entscheidung; dort endet die Ansage mit der nächsten Antwort.
+- **Freigaben** verstummen mit dem Ende des freigegebenen Befehls, denn das Erteilen selbst meldet
+  Claude Code nicht. Die Freigabe nennt keine Kennung; der Hook sucht den Aufruf mit gleichem
+  Werkzeug und gleicher Eingabe aus den letzten 10 Sekunden, bei einem Subagenten in dessen
+  Transkript. Findet er keinen oder mehrere, klingt die Ansage zu Ende, ebenso wenn sie eine Marke
+  voranstellt. Jeder Aufruf gehört zu höchstens einer Freigabe (Ordner `freigaben` neben
+  `modus`), damit eine offene nicht mit dem Ende eines gleichen, früheren Befehls verstummt.
+- **Grenzen** wie bei `--abloesen`: nur, wo der Dienst selbst spielt, nie über `--liefern`.
 
 **Stummschalter für alle Sitzungen:** `/sprechen stumm` in irgendeiner Sitzung legt die Datei
 `~/.cache/stimmwerk/stumm` an, und zwar auf diesem Gerät, auf jedem Gerät aus
@@ -1183,19 +1205,22 @@ Glieder. Der Hook gibt ihm eine Kennung mit (Umgebung `SPRECHEN_KETTE`, an den D
 `kette`) und schreibt Zeitpunkte in Millisekunden:
 
 - **`wiedergabe.log`:** eine Zeile `Kette:` des Hooks (stdin gelesen, Warten auf das Transkript
-  samt Ausgang, Übergabe), bei Gerätewahl eine des Hintergrundprozesses (Gerätewahl samt Art
-  `wahl`: `sofort`, `alle` oder `frist`, Warten auf `wiedergabe.lock`, Aufruf von `sprechen.sh`,
-  Weg), beim Weg über ein anderes Gerät eine weitere zum Ende. Text und Werte aus `tool_input` kommen nicht hinein, nur Name und Kennung des
-  Werkzeugaufrufs.
+  samt Ausgang, Übergabe, bei einer Freigabe mit `aufruf`, ob der Hook ihren Aufruf fand:
+  `gefunden`, `keiner`, `mehrere` oder `marke`), bei Gerätewahl eine des Hintergrundprozesses
+  (Gerätewahl samt Art `wahl`: `sofort`, `alle` oder `frist`, Warten auf `wiedergabe.lock`, Aufruf
+  von `sprechen.sh`, Weg), beim Weg über ein anderes Gerät eine weitere zum Ende. Text und Werte
+  aus `tool_input` kommen nicht hinein, nur Name und Kennung des Werkzeugaufrufs.
 - **`sprechdienst.log`:** je Auftrag eine Zeile `Eingang:` und genau eine Endzeile `Auftrag:` mit
   `grund` (fertig, abgebrochen, angehalten, still, gestoppt, abgeloest, verfallen, fehler) und
   den Zeitpunkten ab dem Eingang: Warteschlange, Mikrofon-Abfrage, Sperre des Players, erstes Stück gerechnet,
   Start des Players samt Grund und Pufferstand, erster hörbarer Ton am DAC (`ton_ms`) und die
   Stille am Anfang des Tons. Dazu `erstes_gestreamt`, die Rechenzeit je Sekunde Ton, nach der der
   Dienst über das Streaming entscheidet (`strom_faktor`), die Starts des Players (`starts`, mehr
-  als einer heißt Unterlauf) und die Zeit ohne Ton danach (`luecken_ms`). Auch Aufträge ohne
-  Kennung, etwa von anderen Geräten, bekommen beide Zeilen; so zeigt die Auswertung, hinter wem
-  ein Auftrag wartete.
+  als einer heißt Unterlauf) und die Zeit ohne Ton danach (`luecken_ms`). Wartet der Dienst auf
+  das Ergebnis eines Aufrufs, steht im Eingang `beobachtet`; hat es die Ansage beendet, trägt die
+  Endzeile `abgeloest` zusätzlich `erledigt`, und `ergebnis_ms` sagt, wann er es fand. Die Freigabe
+  eines Subagenten trägt im Eingang `subagent`. Auch Aufträge ohne Kennung, etwa von anderen
+  Geräten, bekommen beide Zeilen; so zeigt die Auswertung, hinter wem ein Auftrag wartete.
 
 `werkzeuge/kette.py` verbindet beide und gibt je Glied und Ereignis Median und p90 aus, dazu den
 Anteil der Glieder an den langsamsten 10 %, das erste Stück und die Unterläufe getrennt nach

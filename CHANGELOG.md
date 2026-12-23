@@ -6,6 +6,34 @@ dokumentiert.
 Das Format orientiert sich an [Keep a Changelog](https://keepachangelog.com/de/1.1.0/),
 und dieses Projekt folgt [Semantic Versioning](https://semver.org/lang/de/).
 
+## [0.54.0] - 2026-12-23: Rückfragen verstummen mit der Antwort
+
+### Geändert
+
+- **Eine Rückfrage verstummt, sobald sie beantwortet ist.** Bisher klang die Ansage weiter, bis
+  dieselbe Sitzung die nächste Antwort schickte, im Median noch 10,5 Sekunden (110 Rückfragen und
+  Pläne auf einem Mac mini M4 Pro). Jetzt endet sie rund 0,1 Sekunden nach der Antwort, auch mitten
+  im Wort; der Satz davor bleibt im Verlauf. Ein neuer Hook ist nicht nötig. Im Terminal gilt das
+  auch für einen angenommenen Plan, in T3 Code endet die Ansage eines Plans wie bisher mit der
+  nächsten Antwort.
+- **Die Ansage einer Freigabe endet mit dem freigegebenen Befehl.** Das Erteilen selbst meldet
+  Claude Code nicht, bei einem langen Befehl klingt sie deshalb zu Ende. Lässt sich der Aufruf nicht
+  eindeutig zuordnen, bleibt es beim bisherigen Verhalten.
+
+### Hinzugefügt
+
+- **`sprechen.sh --bis-ergebnis ID --transkript DATEI`** beendet einen Auftrag, sobald im Transkript
+  von Claude Code das Ergebnis zu diesem Werkzeugaufruf steht, mit `--nur-erfolg` nur bei Erfolg,
+  mit `--ergebnis-ab MS` nur ab diesem Zeitpunkt. Das Protokoll des Dienstes nennt solche Aufträge
+  `erledigt`.
+- **`sprechen.sh --subagent`** kennzeichnet einen Auftrag aus einem Subagenten. `--abloesen` beendet
+  ihn nur, wenn der neue Auftrag ebenso gekennzeichnet ist.
+
+### Behoben
+
+- **Die Freigabe eines Subagenten klingt weiter, wenn der Hauptfaden fertig wird.** Bisher brach
+  dessen Antwort die Ansage ab, obwohl der Subagent noch wartete (6 von 77 beendeten Freigaben).
+
 ## [0.53.0] - 2026-12-23: Sicherheitsupdates für transformers und PyMuPDF
 
 ### Geändert
@@ -1825,6 +1853,7 @@ es die Referenz bei jedem Satz neu kodiert.
 - **Test der Hörfassung** mit einem selbst erzeugten Test-PDF und erwarteter Ausgabe von
   `hoerfassung.py` und `pruefen.py`, als eigener Job in der CI
 
+[0.54.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.54.0
 [0.53.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.53.0
 [0.52.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.52.0
 [0.51.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.51.0
