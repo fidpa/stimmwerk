@@ -174,15 +174,16 @@ Gyan, GPL) und die Visual-C++-Laufzeit von Microsoft.
 
 Das DMG der Mac-App (`app/`) gibt weiter, was oben nur geholt wird: ein eigenes Python und die
 Pakete aus `app/pakete.lock`, ohne PyMuPDF. Die
-Lizenzdateien aller Pakete legt `app/bauen.sh` in `Stimmwerk.app/Contents/Resources/Lizenzen/`
-ab. Die Modelle lädt auch die App erst beim ersten Start. Der Quelltext der App ist der Tag
+Lizenzdateien der Pakete legt `app/bauen.sh` in `Stimmwerk.app/Contents/Resources/Lizenzen/`
+ab. kernels, sentencepiece und tokenizers bringen keine eigene mit; der Text der Apache-Lizenz 2.0,
+unter der sie stehen, liegt dort bei transformers. Die Modelle lädt auch die App erst beim ersten Start. Der Quelltext der App ist der Tag
 der jeweiligen Release, samt `app/bauen.sh`, `app/signieren.sh` und `app/pakete.lock`.
 
 | Bestandteil | Lizenz |
 |-------------|--------|
 | Python 3.12 ([python-build-standalone](https://github.com/astral-sh/python-build-standalone)), samt den Bibliotheken des Builds (unter anderem OpenSSL, SQLite, libffi, zlib, xz, bzip2, mpdecimal) | PSF-2.0; die Bibliotheken unter ihren eigenen freien Lizenzen, aufgeführt im Python-Ordner des Bundles |
-| MLX, mlx-metal, mlx-audio, miniaudio, sounddevice mit PortAudio, cffi, pydantic, pydantic-core, PyYAML, rich, typer, anyio, h11, filelock, truststore, markdown-it-py, mdurl, annotated-types, annotated-doc, typing-inspection, urllib3, charset-normalizer | MIT (cffi MIT-0) |
-| transformers, tokenizers, safetensors, huggingface-hub, hf-xet, sentencepiece, packaging, requests | Apache 2.0 (packaging wahlweise BSD-2-Clause) |
+| MLX, mlx-metal, mlx-audio, miniaudio, sounddevice mit PortAudio, cffi, pydantic, pydantic-core, PyYAML, rich, typer, anyio, h11, filelock, truststore, markdown-it-py, mdurl, annotated-types, annotated-doc, typing-inspection, urllib3, charset-normalizer, tomlkit | MIT (cffi MIT-0) |
+| transformers, tokenizers, safetensors, huggingface-hub, hf-xet, kernels, sentencepiece, packaging, requests | Apache 2.0 (packaging wahlweise BSD-2-Clause) |
 | NumPy, SciPy, soundfile, click, fsspec, idna, pycparser, httpx2, httpcore2, Pygments, Jinja2, MarkupSafe | BSD (NumPy mit Teilen unter 0BSD, MIT, Zlib und CC0) |
 | certifi | MPL-2.0 |
 | regex | Apache 2.0 und CNRI-Python |

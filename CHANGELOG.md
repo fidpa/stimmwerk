@@ -6,6 +6,28 @@ dokumentiert.
 Das Format orientiert sich an [Keep a Changelog](https://keepachangelog.com/de/1.1.0/),
 und dieses Projekt folgt [Semantic Versioning](https://semver.org/lang/de/).
 
+## [0.53.0] - 2026-12-23: Sicherheitsupdates für transformers und PyMuPDF
+
+### Geändert
+
+- **transformers 5.25.1 statt 5.20.2.** Die neue Version schließt CVE-2026-145808: Der Server
+  `transformers serve` ließ fremde Modelle laden und konnte dabei fremden Code ausführen.
+  Stimmwerk startet diesen Server nicht und war darüber nicht angreifbar. Mit angehoben ist
+  huggingface-hub (2.4.0 statt 2.3.0), neu dabei sind kernels und tomlkit, die transformers
+  verlangt. Auf einem Mac mini M4 Pro und unter Ubuntu mit RTX 2000 Ada rechnet der Sprechdienst
+  damit wie vorher.
+- **PyMuPDF 1.26.7 statt 1.26.6.** Die neue Version schließt CVE-2026-3029: Der Befehl
+  `embed-extract` von PyMuPDF konnte Dateien außerhalb des Zielordners schreiben. Stimmwerk ruft
+  ihn nicht auf. In 28 PDFs mit 165 Seiten kam derselbe Text heraus wie mit 1.26.6.
+- **Die neuen Pakete kommen mit `./einrichten.sh`.** Wer Stimmwerk als Klon nutzt, führt es nach
+  dem Update einmal aus; die Mac-App bringt sie mit. Unter Windows sind huggingface-hub 2.4.0 und
+  PyMuPDF 1.26.7 nicht mit Grafikkarte geprüft.
+- **README: Webseite unter Linux.** Das Vertonen im Browser ist jetzt mit echtem Modell geprüft,
+  auf Ubuntu mit RTX 2000 Ada über Skriptaufrufe: 84 Sekunden für die ersten 14 Sekunden Ton,
+  danach 10 Sekunden für 10 Sekunden Ton.
+- **Neues Fehlerbild: Der Anfang einer Ansage fehlt.** SoundSource kann den Anfang des ersten Tons
+  eines neuen Prozesses verschlucken. Die Anleitung zum Gesprächsmodus nennt Ursache und Abhilfe.
+
 ## [0.52.0] - 2026-12-23: Texte im Browser vertonen
 
 ### Hinzugefügt
@@ -1803,6 +1825,7 @@ es die Referenz bei jedem Satz neu kodiert.
 - **Test der Hörfassung** mit einem selbst erzeugten Test-PDF und erwarteter Ausgabe von
   `hoerfassung.py` und `pruefen.py`, als eigener Job in der CI
 
+[0.53.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.53.0
 [0.52.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.52.0
 [0.51.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.51.0
 [0.50.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.50.0

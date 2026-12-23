@@ -1,12 +1,13 @@
-# Mit diesen Versionen getestet (24.10.2026, macOS auf Apple Silicon, Python 3.12)
+# Mit diesen Versionen getestet (24.10.2026, transformers, huggingface-hub und pymupdf 23.12.2026,
+# macOS auf Apple Silicon, Python 3.12)
 mlx-audio==0.6.12
 mlx==0.32.4
-transformers==5.20.2
-huggingface-hub==2.3.0
+transformers==5.25.1
+huggingface-hub==2.4.0
 numpy==2.5.4
 soundfile==0.14.0
 # Wiedergabe des Sprechdienstes (sprechen.sh), getestet am 26.11.2026
 sounddevice==0.5.6
 # Atemerkennung (atem.py, Resampling), getestet am 30.11.2026
 scipy==1.18.1
-pymupdf==1.26.6
+pymupdf==1.26.7
