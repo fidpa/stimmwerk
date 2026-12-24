@@ -3972,6 +3972,10 @@ def _anfang(text: str) -> str:
 _CODEBLOCK = re.compile(r"^[ \t]*(`{3,}|~{3,}).*?(?:^[ \t]*\1[ \t]*$|\Z)", re.M | re.S)
 _INLINE_CODE = re.compile(r"`([^`\n]+)`")
 _PLATZ = "\x01"  # umschließt die Nummer eines beiseitegelegten Inline-Codes
+# Ein Wort in eckigen Klammern spielt der Dienst in einer Sprechmarke als Laut der Stimme, etwa
+# [lachen] (werkzeuge/laute.py). In einer ganzen Antwort und in einer Rückfrage ist es Text, dort
+# fallen nur die Klammern weg, sonst fehlte das Wort
+_KLAMMERWORT = re.compile(r"\[([^\W\d_]{2,30})\]")
 _CODE_ZEILE = "\x00"  # eine Zeile, die für einen Codeblock steht
 # Maskierte Zeichen (\* \_ \|) bis zum Schluss als Zeichen aus dem privaten Bereich, damit sie
 # weder Hervorhebung noch Tabellenzelle werden
@@ -4038,7 +4042,7 @@ def _ohne_markup(zeile: str, codes: list[str]) -> str:
     t = re.sub(r"\s+([,.;:!?])", r"\1", t)
     for zeichen, ersatz in _MASKIERT.items():
         t = t.replace(ersatz, zeichen)
-    return " ".join(t.split())
+    return " ".join(_KLAMMERWORT.sub(r"\1", t).split())
 
 
 def _satz(text: str) -> str:
@@ -4376,10 +4380,10 @@ def geheimnis_verdacht(text: str) -> bool:
 
 def _sprechbar(wert: object) -> str:
     """Text aus tool_input für die Stimme: ohne Backticks und Sternchen aus Markdown, Leerraum
-    zusammengezogen; leer, wenn es kein Text ist."""
+    zusammengezogen und ohne die Klammern um [ein] Wort; leer, wenn es kein Text ist."""
     if not isinstance(wert, str):
         return ""
-    return " ".join(wert.replace("`", "").replace("*", "").split())
+    return " ".join(_KLAMMERWORT.sub(r"\1", wert.replace("`", "").replace("*", "")).split())
 
 
 def _mit_punkt(text: str) -> str:
@@ -5237,6 +5241,12 @@ def _ausgabe_pruefen(status) -> tuple[str, bool, bool] | None:
     if not isinstance(ausgabe, dict):
         return None
     neustart = "sprechen.sh --beenden startet den Dienst neu"
+    steht = status.get("stillstand")
+    if isinstance(steht, dict):
+        woran = ("der laufende Auftrag kommt nicht weiter" if steht.get("aufruf") == "auftrag"
+                 else "die Tonausgabe antwortet nicht")
+        return (f"Dienst steht seit {steht.get('seit_s')} s, {woran}; er startet sich selbst neu, "
+                f"sonst: {neustart}"), True, False
     if ausgabe.get("haengt"):
         return (f"PortAudio hing beim Neustart, der Dienst spielt hier nichts mehr; "
                 f"{neustart}"), True, False
@@ -5250,6 +5260,11 @@ def _ausgabe_pruefen(status) -> tuple[str, bool, bool] | None:
                 f"gelieferte Aufträge laufen weiter, {neustart}"), True, False
     if isinstance(n, int) and n > 0:
         return f"zuletzt ein Auftrag ohne Ton{um}{meldung}", False, True
+    erholt = status.get("erholt")
+    if isinstance(erholt, dict) and isinstance(erholt.get("zeit_ms"), int):
+        um = time.strftime("%d.%m. %H:%M", time.localtime(erholt["zeit_ms"] / 1000))
+        datei = f", Mitschnitt {erholt['mitschnitt']}" if erholt.get("mitschnitt") else ""
+        return (f"Dienst hing am {um} und hat sich selbst neu gestartet{datei}", False, True)
     neustarts = ausgabe.get("neustarts")
     if isinstance(neustarts, int) and neustarts > 0:
         return (f"Tonausgabe ok, PortAudio {neustarts}-mal neu gestartet (siehe Protokoll)",

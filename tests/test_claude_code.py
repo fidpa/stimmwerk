@@ -4406,6 +4406,18 @@ class Ausgabe(unittest.TestCase):
             {**status, "ausgabe": {**ok, "haengt": True}})
         self.assertTrue(problem)
         self.assertIn("PortAudio hing", text)
+        for aufruf, woran in (("abbrechen", "die Tonausgabe antwortet nicht"),
+                              ("auftrag", "der laufende Auftrag kommt nicht weiter")):
+            text, problem, _ = self.c._ausgabe_pruefen(
+                {**status, "ausgabe": {**ok, "haengt": True},
+                 "stillstand": {"aufruf": aufruf, "seit_s": 7}})
+            self.assertTrue(problem)
+            self.assertTrue(text.startswith(f"Dienst steht seit 7 s, {woran}"))
+        self.assertEqual(
+            self.c._ausgabe_pruefen({**status, "erholt": {
+                "zeit_ms": seit, "aufruf": "abbrechen", "mitschnitt": "/x/haenger-1.txt"}}),
+            ("Dienst hing am 10.12. 09:38 und hat sich selbst neu gestartet, "
+             "Mitschnitt /x/haenger-1.txt", False, True))
         self.assertEqual(self.c._ausgabe_pruefen({**status, "ausgabe": {**ok, "neustarts": 2}}),
                          ("Tonausgabe ok, PortAudio 2-mal neu gestartet (siehe Protokoll)",
                           False, False))

@@ -763,10 +763,11 @@ final class Menue: NSObject, NSMenuDelegate {
            let belegt = mikrofon["belegt"] as? [String], !belegt.isEmpty {
             lage = Texte.dienstAngehalten(belegt)
         }
-        // Gestörte Tonausgabe geht vor: Jede Antwort, die hier spielen soll, bleibt still. Ein
-        // älterer Kern kennt das Feld nicht
+        // Gestörte oder hängende Tonausgabe geht vor: Jede Antwort, die hier spielen soll, bleibt
+        // still. Ein älterer Kern kennt das Feld nicht
         var hilfe = ""
-        if let ausgabe = status["ausgabe"] as? [String: Any], ausgabe["gestoert"] as? Bool == true {
+        if let ausgabe = status["ausgabe"] as? [String: Any],
+           ausgabe["gestoert"] as? Bool == true || ausgabe["haengt"] as? Bool == true {
             let seit = (ausgabe["seit_ms"] as? Double)
                 .map { Date(timeIntervalSince1970: $0 / 1000) }
             lage = Texte.ausgabeGestoert(seit)

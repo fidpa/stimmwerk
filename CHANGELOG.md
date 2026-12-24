@@ -6,6 +6,51 @@ dokumentiert.
 Das Format orientiert sich an [Keep a Changelog](https://keepachangelog.com/de/1.1.0/),
 und dieses Projekt folgt [Semantic Versioning](https://semver.org/lang/de/).
 
+## [0.55.0] - 2026-12-24: Ein hängender Dienst startet sich selbst neu
+
+### Hinzugefügt
+
+- **Der Sprechdienst erkennt einen Hänger und startet sich neu.** Kehrt ein Aufruf an die
+  Tonausgabe 10 Sekunden lang nicht zurück oder kommt ein Auftrag, den der Dienst selbst spielt, 60
+  Sekunden lang nicht weiter, übernimmt ein neuer Dienst und spricht, was noch wartete. Mit einem
+  echten Hänger auf einem Mac mini M4 Pro lief der neue Dienst nach 13 Sekunden, alle drei wartenden
+  Aufträge kamen an. Gerade laufende Lieferungen an andere Geräte brechen dabei ab. Nach zwei
+  Neustarts in zehn Minuten startet erst der nächste Auftrag wieder einen Dienst. Hängt der Neustart
+  von PortAudio, gilt dasselbe; bisher blieb die eigene Wiedergabe dann bis zu einem Neustart von
+  Hand still. Dieser Fall ist nur mit den Tests geprüft.
+- **Mitschnitt zu jedem Hänger.** Er liegt als `haenger-<Zeit>-<PID>.txt` neben dem Protokoll und
+  nennt, wo jeder Thread stand. Die letzten drei bleiben.
+- **`--status` nennt `stillstand` und `erholt`**: woran der Dienst seit wie vielen Sekunden steht,
+  und den letzten Neustart samt Mitschnitt. `pruefen` meldet beides in Worten, die Mac-App zeigt
+  einen Hänger wie eine gestörte Tonausgabe.
+- **`/stimmwerk-debug`** sucht in Claude Code die Ursache, wenn die Stimme still bleibt: Es prüft
+  Stummschalter, Solo, Mikrofonpause, Ausgabe und Dienst, startet einen hängenden Dienst neu und
+  nennt die Ursache in einem Satz. Den Link auf `integrationen/claude-code/stimmwerk-debug.md` legt
+  man einmal von Hand an, `eintragen` tut es nicht.
+- **Laute im Gesprächsmodus.** Steht in einer Sprechmarke `[lachen]`, spielt der Dienst an dieser
+  Stelle eine Aufnahme aus `<stimme>/laute/`, bei mehreren nie zweimal hintereinander dieselbe. Hat
+  die Stimme den Laut nicht, entfällt die Klammer. Die mitgelieferten Stimmen haben keine Laute.
+  `vorlesen.sh` und die Webseite lesen die Klammer weiter als Text.
+
+### Geändert
+
+- **`--beenden` beendet auch einen Dienst, der nicht antwortet.** Es bittet ihn zuerst und beendet
+  ihn sonst hart; das dauert bis zu 20 Sekunden. Bisher endete der Befehl mit einem Fehler, und der
+  Dienst lief weiter. Unter Windows bleibt es bei der Bitte.
+- **Ein Wort in eckigen Klammern** liest die Stimme in einer Rückfrage und bei `nochmal --ganz` ohne
+  die Klammern. In einer Sprechmarke gilt es als Laut und entfällt, wenn es keinen gibt; Zahlen,
+  mehrere Wörter und Links bleiben.
+
+### Behoben
+
+- **Antworten blieben still, bis jemand den Dienst beendete.** Brach der Dienst eine Ausgabe genau
+  in dem Moment ab, in dem sie von selbst endete, warteten in Core Audio zwei Threads aufeinander.
+  In der Nacht zum 24.12.2026 blieb so neun Minuten lang jede Antwort still. Der Dienst wartet jetzt
+  bis zu 0,5 Sekunden auf das eigene Ende, bevor er abbricht. In 1218 Abbrüchen über ein virtuelles
+  Ausgabegerät hing keiner mehr, vorher 3 von 1045; bei gleicher Häufigkeit käme das zufällig in
+  rund 3 von 100 Fällen vor. Ein Abbruch dauert dafür im Median 331 statt 215 Millisekunden, zu
+  hören ist in dieser Zeit nichts.
+
 ## [0.54.0] - 2026-12-23: Rückfragen verstummen mit der Antwort
 
 ### Geändert
@@ -1853,6 +1898,7 @@ es die Referenz bei jedem Satz neu kodiert.
 - **Test der Hörfassung** mit einem selbst erzeugten Test-PDF und erwarteter Ausgabe von
   `hoerfassung.py` und `pruefen.py`, als eigener Job in der CI
 
+[0.55.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.55.0
 [0.54.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.54.0
 [0.53.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.53.0
 [0.52.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.52.0

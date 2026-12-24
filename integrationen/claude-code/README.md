@@ -266,6 +266,13 @@ ln -s <REPO>/integrationen/claude-code/sprechen.md ~/.claude/commands/sprechen.m
 ln -s <REPO>/integrationen/claude-code/sprechen.md <PROJEKT>/.claude/commands/sprechen.md
 ```
 
+Freiwillig dazu `/stimmwerk-debug`, die Fehlersuche, wenn die Stimme still bleibt; `eintragen`
+legt diesen Link nicht an:
+
+```bash
+ln -s <REPO>/integrationen/claude-code/stimmwerk-debug.md ~/.claude/commands/stimmwerk-debug.md
+```
+
 Ein Link statt einer Kopie: Ein `git pull` in diesem Repo bringt dann Hook-Skript und Command
 auf denselben Stand. Ein laufender Dienst behält den alten Stand, bis `./sprechen.sh --beenden`
 ihn beendet; den nächsten Start übernimmt der Hook.
@@ -283,6 +290,7 @@ ihn beendet; den nächsten Start übernimmt der Hook.
 | Eine Weile nur ein Projekt hören, auch neue schweigen | `/sprechen solo 2h` in einer Sitzung dieses Projekts, `/sprechen solo` in einer weiteren nimmt deren Projekt dazu; zurück mit `/sprechen solo aus`. In der Mac-App ⌥ im Menü „Projekte“. Aus allen anderen Projekten schweigt alles, auch Rückfragen, siehe unten |
 | Die letzte Antwort ganz hören, etwa wenn du nicht vor dem Bildschirm sitzt | `/sprechen ganz`: Claude spricht sie einmal ausführlich, bis rund 600 Wörter, Tabellen als Sätze; der Modus bleibt. Im Modus aus, im Datei-Modus, bei stummem Gerät oder Projekt antwortet nur der Hook. Ohne Zug an Claude: `nochmal --ganz` (siehe Verlauf) oder in der Mac-App ⌥ im Menü „Verlauf“ |
 | Weiterfragen | einfach eingeben: Die laufende Antwort spricht zu Ende, die nächste folgt danach |
+| Die Stimme bleibt still, und der Grund ist unklar | `/stimmwerk-debug` (verlinkt wie oben unter 3.): prüft Stummschalter, Mikrofonpause, Ausgabe und Dienst, startet einen hängenden Dienst neu und nennt die Ursache |
 | Dienst beenden | `./sprechen.sh --beenden`; sonst endet er 20 Minuten nach dem letzten Auftrag (Eingaben ohne gesprochene Antwort zählen nicht; einstellbar mit `SPRECHDIENST_LEERLAUF`) |
 
 Der Modus gilt je Sitzung.
@@ -962,6 +970,37 @@ lässt der SessionStart-Hook die Regel dazu weg. `SPRECHEN_ZWISCHENDURCH=0` scha
 - **Subagenten sprechen keine Zwischensätze:** Ihr Text löst MessageDisplay nicht aus.
 - **Im Terminal** muss die Marke in einer Zeile stehen, weil der Hook dort Zeile für Zeile läuft.
 
+## Laute: Lachen, Seufzen, Hm
+
+Hat eine Stimme aufgenommene Laute ([README](../../README.md), „Eigene Stimme“), spielt der Dienst
+sie an jeder Stelle einer Sprechmarke oder eines Zwischensatzes. Der Laut steht als ein Wort in
+eckigen Klammern:
+
+```
+<!-- sprechen: Der Test ist grün. [lachen] Es lag wirklich nur an einem Komma. -->
+```
+
+- **Der Name ist der Dateiname ohne Nummer.** Groß- und Kleinschreibung zählen nicht, `[gähnen]`
+  findet auch `gaehnen_1.wav`. Die mitgelieferten Stimmen haben keine Laute.
+- **Fehlt der Laut, entfällt die Klammer** samt überzähligem Leerzeichen, und der Satz klingt am
+  Stück. Das gilt für jedes einzelne Wort in eckigen Klammern. Zahlen (`[1]`), mehrere Wörter und
+  Links bleiben im Text.
+- **Am besten steht er zwischen zwei Sätzen oder an einem Komma.** Mitten im Satz rechnet das
+  Modell beide Hälften einzeln, und jede bekommt ihre eigene Satzmelodie.
+- **Kurze Satzteile kosten Zeit.** Ein Teil unter 20 Zeichen neben einem Laut („Ach, [seufzen] …“)
+  bliebe allein oft stumm. Der Dienst rechnet ihn deshalb mit einem Füllsatz dahinter und schneidet
+  den in der Pause ab; das dauert rund eine Sekunde (Mac mini M4 Pro).
+- **Kein einzelner Ausruf direkt danach.** Beginnt ein Satz mit einem Namen und Ausrufezeichen
+  („Anna! Stell dir vor, …“), rutscht die Stimme manchmal hoch und klingt fremd, auch ohne Laut
+  davor: in 4 von 17 Läufen mit einer Stimme, mit Komma statt Ausrufezeichen in keinem von 12
+  (23.12.2026).
+- **Mehrere Aufnahmen unterscheidet der Dienst nach Dateien.** Liegt dieselbe Aufnahme unter zwei
+  Nummern, kommt sie öfter dran, kann dann aber zweimal hintereinander klingen.
+- **Das Tempo gilt nicht für den Laut**, `SPRECHEN_LAUTER` und der Lautstärkeregler schon.
+- **In einer Rückfrage und bei `nochmal --ganz`** ist ein Wort in Klammern gewöhnlicher Text und
+  wird ohne die Klammern gelesen.
+- **Im Fernbetrieb** liegen die Aufnahmen auf dem Rechner, der rechnet.
+
 ## Andere Töne dämpfen
 
 Nur mit der Mac-App, standardmäßig aus. Eingeschaltet im Menü der App („Andere Töne dämpfen“)
@@ -1245,7 +1284,8 @@ Dienst auf einem anderen Gerät schreibt sein eigenes Protokoll ohne die Kennung
 
 | Fehlerbild | Ursache | Lösung |
 |---|---|---|
-| Lokale Antworten bleiben still, `pruefen` meldet „Tonausgabe gestört“, das Symbol der App trägt ein Ausrufezeichen | Der Dienst konnte für mehrere Aufträge in Folge keinen Stream öffnen, auch nicht nach einem Neustart von PortAudio: Das Ausgabegerät fehlt, oder Core Audio hängt. Gelieferte Aufträge anderer Geräte laufen weiter. Am 10.12.2026 blieb so jede lokale Antwort zwölf Stunden still (`PaErrorCode -9986`, davor `'!obj'`); damals gab es den Neustart noch nicht, der eine tote Gerätekennung behebt | Ausgabegerät prüfen; `./sprechen.sh --beenden` oder in der App mit ⌥ „Dienst beenden“, der nächste Auftrag startet ihn neu. Meldet `pruefen`, PortAudio hänge, hilft nur der Neustart des Dienstes, notfalls von coreaudiod |
+| Lokale Antworten bleiben still, `pruefen` meldet „Tonausgabe gestört“, das Symbol der App trägt ein Ausrufezeichen | Der Dienst konnte für mehrere Aufträge in Folge keinen Stream öffnen, auch nicht nach einem Neustart von PortAudio: Das Ausgabegerät fehlt, oder Core Audio hängt. Gelieferte Aufträge anderer Geräte laufen weiter. Am 10.12.2026 blieb so jede lokale Antwort zwölf Stunden still (`PaErrorCode -9986`, davor `'!obj'`); damals gab es den Neustart noch nicht, der eine tote Gerätekennung behebt | Ausgabegerät prüfen; `./sprechen.sh --beenden` oder in der App mit ⌥ „Dienst beenden“, der nächste Auftrag startet ihn neu. Hängt schon der Neustart von PortAudio, startet der Dienst sich als Ganzes neu; bleibt es danach still, hilft notfalls ein Neustart von coreaudiod |
+| Keine Antwort klingt mehr, `--status` meldet dauerhaft `"spricht": true` | Ein Aufruf an die Tonausgabe kam nicht zurück. In der Nacht zum 24.12.2026 blieben so neun Minuten lang alle Antworten still: Der Dienst brach einen Stream in dem Moment ab, in dem dieser von selbst endete, und zwei Threads warteten in Core Audio aufeinander | Der Dienst erkennt das und startet sich nach rund 10 s selbst neu, was wartete, klingt danach. `pruefen` nennt den Neustart und den Mitschnitt dazu. Bleibt es still: `/stimmwerk-debug` oder `./sprechen.sh --beenden` |
 | Nichts zu hören, obwohl `sprechdienst.log` jeden Auftrag mit `audio_s` über 0 und `"abgebrochen": false` meldet | Die Tonausgabe des Macs hängt unterhalb von Stimmwerk. Am 07.12.2026 war es SoundSource: Music und Browser klangen, Python, `afplay` und Telegram blieben stumm, auch über den eingebauten Lautsprecher | SoundSource beenden und neu starten; danach klang der laufende Dienst ohne eigenen Neustart wieder. Gegenprobe: `afplay /System/Library/Sounds/Ping.aiff` |
 | Der Anfang einer Ansage fehlt, vor allem kurz nach dem Start des Dienstes, obwohl `sprechdienst.log` den Auftrag mit `"grund": "fertig"` meldet | SoundSource schaltet den Ton jedes Programms stumm und spielt ihn selbst weiter. Bei einem neuen Prozess ging dabei der Anfang verloren, bis zu ganzen Tönen von 3 s (gemessen am 23.12.2026 über BlackHole, SoundSource 6.3.1, macOS 27.3) | In SoundSource unter Einstellungen > Audio das Programm ausschließen, aus dem der Dienst startet, etwa das Terminal oder T3 Code; danach kam jeder Ton aus T3 Code vollständig an. Lautstärke und Effekte aus SoundSource gelten für dieses Programm dann nicht mehr. Mit einem Dienst aus dem Terminal oder der Mac-App, der in SoundSource „python3.12“ heißt, ist der Ausschluss nicht erprobt |
 | Keine Ansage, wenn Claude fragt oder auf eine Freigabe wartet | Hooks PreToolUse und PermissionRequest fehlen und die Freigabe kam vor Ablauf von rund sechs Sekunden, oder die Sitzung ist nicht im Gesprächsmodus | `pruefen`; den Grund nennen die Zeilen `Ansage … ohne Ton` und `Hinweis … ohne Ton` auf stderr der Hooks. Im Fernbetrieb brauchen sie dieselben Variablen wie der Stop-Hook |

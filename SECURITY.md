@@ -66,6 +66,8 @@ startet die Webseite nur bei Bedarf und beendet sie danach.
 | der zuletzt gesprochene Ton | `~/.cache/stimmwerk/letzte.pcm` | Datei 600 | bis zur nächsten gesprochenen Antwort |
 | Audiodateien aus `--datei` und `/sprechen datei` | `~/Library/Caches/stimmwerk/dateien/`, unter Linux `~/.cache/stimmwerk/dateien/` | Ordner 700 | 7 Tage; aufgeräumt wird bei der nächsten Datei |
 | Protokolle von Sprechdienst und Webseite; Meldungen des Sprechdienstes können den Anfang eines Satzes enthalten | `~/Library/Logs/stimmwerk/`, unter Linux und Windows `~/.local/state/stimmwerk/` | Vorgabe des Systems | der Sprechdienst behält höchstens vier Dateien zu 2 MB, die Webseite leert ihre ab 1 MB beim Start |
+| Mitschnitte eines hängenden Sprechdienstes: Stapel aller Threads mit Pfaden und geladenen Bibliotheken, ohne die gesprochenen Texte | `haenger-<Zeit>-<PID>.txt` neben den Protokollen | Vorgabe des Systems | die letzten drei |
+| Übergabe an den Nachfolger eines hängenden Sprechdienstes: die Texte der wartenden Aufträge im Wortlaut | `sprechdienst.uebergabe` neben dem Socket | Datei 600 | bis zum nächsten Start des Dienstes, meist wenige Sekunden; älter als zwei Minuten verfällt sie dort ungesprochen |
 | Zustand des Gesprächsmodus: Modus je Sitzung, stumme und Solo-Projekte mit Namen, Protokoll `wiedergabe.log` ohne die gesprochenen Texte | `~/.cache/stimmwerk/`, unter Linux zum Teil `$XDG_RUNTIME_DIR/stimmwerk/` | Vorgabe des Systems | `wiedergabe.log` höchstens vier Dateien zu 2 MB |
 | eigene Stimmen: Aufnahme und gesprochener Text | `~/.config/stimmwerk/stimmen/` | wie von dir angelegt | bis du sie löschst |
 
