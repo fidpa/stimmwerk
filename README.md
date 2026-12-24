@@ -291,7 +291,7 @@ werkzeuge/webseite.html     die Seite selbst, eine Datei ohne fremde Quellen
 werkzeuge/sprechdienst.py   Dienst mit geladenem Modell: Satz für Satz in den Lautsprecher
 werkzeuge/vorrat.py         Vorrat fester Ansagen des Dienstes: prüfen, ablegen, ohne Rechnen spielen
 werkzeuge/laute.py          aufgenommene Laute im gesprochenen Text, etwa [lachen]
-werkzeuge/stillstand.py     hängender Dienst: Mitschnitt, Übergabe an den Nachfolger, hartes Ende
+werkzeuge/stillstand.py     hängender Dienst oder hängendes Core Audio: erkennen, übergeben, beenden
 werkzeuge/modelle.py        Sprachmodelle vorab prüfen und laden, mit Fortschritt
 werkzeuge/atem.py           Atemzüge erkennen und absenken; auch einzeln für fertige Dateien
 werkzeuge/zeiten.py         Zeitmarken je Stück in Sekunden der MP3 (vorlesen.sh -z)

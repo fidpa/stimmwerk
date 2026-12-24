@@ -5321,16 +5321,37 @@ def _dienst(rc: int, aus: str, fehler: str) -> tuple[str, bool]:
     return text, False
 
 
+def _core_audio_zeile(status) -> str | None:
+    """Text, wenn der Dienst hier oder auf einem anderen Gerät ein hängendes Core Audio meldet
+    (Feld core_audio), sonst None. Neu starten kann es nur der Nutzer; zuerst mit SIGTERM, denn das
+    genügte am 24.12.2026, am 09.10.2026 half erst -9."""
+    stand = status.get("core_audio") if isinstance(status, dict) else None
+    if not isinstance(stand, dict) or stand.get("haengt") is not True:
+        return None
+    seit = stand.get("seit_ms")
+    um = ""
+    if isinstance(seit, int):
+        zeit = time.localtime(seit / 1000)
+        heute = time.strftime("%Y%m%d", zeit) == time.strftime("%Y%m%d")
+        um = f" seit mindestens {time.strftime('%H:%M' if heute else '%d.%m. %H:%M', zeit)}"
+    return (f"Core Audio antwortet{um} nicht, auf diesem Gerät klingt nichts; Antworten für andere "
+            "Geräte laufen weiter. Zuerst nachsehen, ob macOS auf eine Erlaubnis wartet. Sonst "
+            "sudo killall coreaudiod (kappt laufende Anrufe und Aufnahmen), und nur wenn die "
+            "Meldung bleibt, sudo killall -9 coreaudiod")
+
+
 def _ausgabe_pruefen(status) -> tuple[str, bool, bool] | None:
     """Zeile Ausgabe in pruefen aus dem Status des Dienstes hier: (Text, Problem, Hinweis),
     oder None, wenn nichts zu melden ist oder der Dienst das Feld nicht kennt (vor dieser
     Fassung). Eine Folge ohne Ton ist ein Problem, ein einzelner Auftrag ein Hinweis."""
+    if (core_audio := _core_audio_zeile(status)) is not None:
+        return core_audio, True, False
     ausgabe = status.get("ausgabe") if isinstance(status, dict) else None
     if not isinstance(ausgabe, dict):
         return None
     neustart = "sprechen.sh --beenden startet den Dienst neu"
     steht = status.get("stillstand")
-    if isinstance(steht, dict) and steht.get("aufruf") == "laden":
+    if isinstance(steht, dict) and steht.get("aufruf") == "laden":  # nur ein Dienst aus v0.56.0
         return (f"Core Audio antwortet seit {steht.get('seit_s')} s nicht, der Dienst wartet beim "
                 "Laden darauf und spricht danach von selbst weiter; bleibt es dabei, hilft "
                 "sudo killall coreaudiod"), True, False
@@ -5347,6 +5368,10 @@ def _ausgabe_pruefen(status) -> tuple[str, bool, bool] | None:
     um = (f" seit {time.strftime('%H:%M', time.localtime(seit / 1000))}"
           if isinstance(seit, int) else "")
     meldung = f" ({ausgabe['meldung']})" if ausgabe.get("meldung") else ""
+    if ausgabe.get("gestoert") and not n:
+        # Die Tonausgabe ließ sich nicht laden; der nächste lokale Auftrag versucht es neu
+        return (f"Tonausgabe gestört{um}{meldung}; gelieferte Aufträge laufen weiter, der nächste "
+                "Auftrag hier versucht es neu"), True, False
     if ausgabe.get("gestoert"):
         return (f"Tonausgabe gestört{um}: {n} lokale Aufträge in Folge ohne Ton{meldung}; "
                 f"gelieferte Aufträge laufen weiter, {neustart}"), True, False
@@ -5611,6 +5636,13 @@ def pruefen(als_json: bool = False) -> int:
             version = version.strip() if rc_v == 0 and version.strip() else "unbekannt"
             abweichung = "" if version == hier else f", anders als hier ({hier})"
             melden("Rechnen", f"{ziel}: ssh ok, {version}{abweichung}, {text}", problem)
+            try:
+                core_audio = _core_audio_zeile(json.loads(aus))
+            except ValueError:
+                core_audio = None  # steht schon in der Zeile darüber
+            if core_audio is not None:
+                # Ein Hinweis: Für dieses Gerät rechnet es weiter
+                melden("Ausgabe", f"{ziel}: {core_audio}", hinweis=True)
     elif WINDOWS and kern_python() is None:
         melden("Rechnen", OHNE_RECHNER_WINDOWS, True)
     else:

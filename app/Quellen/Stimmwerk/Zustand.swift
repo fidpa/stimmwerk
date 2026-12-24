@@ -23,6 +23,9 @@ final class Zustand {
     private(set) var lage = Lage.aus
     /// Der Dienst meldet die Tonausgabe als gestört (ausgabe_gestoert in der Zustandsdatei)
     private(set) var gestoert = false
+    /// Ob coreaudiod hängt (haengt unter core_audio in der Zustandsdatei); nil: unbekannt, kein
+    /// Dienst oder einer, der das Feld nicht kennt
+    private(set) var coreAudioHaengt: Bool?
     private(set) var stumm = false
     /// Ende der Frist des Stummschalters; nil ohne Frist oder wenn nicht stumm
     private(set) var stummBis: Date?
@@ -54,6 +57,7 @@ final class Zustand {
     func lesen() {
         var neu = Lage.aus
         var neuGestoert = false
+        var neuCoreAudio: Bool?
         let datei = Kennung.dienstOrdner.appendingPathComponent(Kennung.zustandDatei)
         if let daten = try? Data(contentsOf: datei),
            let objekt = try? JSONSerialization.jsonObject(with: daten) as? [String: Any],
@@ -66,14 +70,16 @@ final class Zustand {
             default: neu = .aus
             }
             neuGestoert = objekt["ausgabe_gestoert"] is [String: Any]
+            neuCoreAudio = (objekt["core_audio"] as? [String: Any])?["haengt"] as? Bool
         }
         let (neuStumm, neuBis) = Zustand.stummLesen()
         let neuSolo = Zustand.soloLesen()
         fristStellen([neuBis, neuSolo].compactMap { $0 }.min())
-        if neu != lage || neuGestoert != gestoert || neuStumm != stumm || neuBis != stummBis
+        if neu != lage || neuGestoert != gestoert || neuCoreAudio != coreAudioHaengt || neuStumm != stumm || neuBis != stummBis
             || neuSolo != soloBis {
             lage = neu
             gestoert = neuGestoert
+            coreAudioHaengt = neuCoreAudio
             stumm = neuStumm
             stummBis = neuBis
             soloBis = neuSolo

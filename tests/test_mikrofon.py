@@ -143,6 +143,19 @@ class Ausgabe(unittest.TestCase):
         self.assertIn("Gerät: Logi", aus)
         self.assertIn("Ergebnis: belegt von claude-code", aus)
 
+    def test_probe(self):
+        for geraete_da, code in ((True, 0), (False, 1)):
+            with mock.patch.object(mikrofon, "antwortet", return_value=geraete_da):
+                self.assertEqual(mikrofon.main(["--probe"]), code)
+
+    def test_probe_ohne_geraet_oder_mit_fehler_antwortet_nicht(self):
+        for roh, erwartet in ((b"", False), (None, False), (b"\x01\x00\x00\x00", True)):
+            with mock.patch.object(mikrofon, "_laden", return_value=(None, None, None)), \
+                    mock.patch.object(mikrofon, "_roh", return_value=roh):
+                self.assertIs(mikrofon.antwortet(), erwartet)
+        with mock.patch.object(mikrofon, "_laden", return_value=None):
+            self.assertFalse(mikrofon.antwortet())
+
     def test_falscher_aufruf(self):
         with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as e:
             mikrofon.main(["--unbekannt"])

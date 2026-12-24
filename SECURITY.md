@@ -124,6 +124,14 @@ Gerät, das rechnet. Ins Netz geht Stimmwerk für:
 - **Mithören:** Claude spricht laut. Wer im Raum ist, hört Projektnamen und Inhalte mit.
   `/sprechen stumm` schaltet den Ton ab.
 
+### Erhöhte Rechte
+
+Stimmwerk läuft ohne Administratorrechte und richtet keine ein, weder in `sudoers` noch als
+Hilfsdienst. Die einzige Ausnahme ist „Core Audio neu starten …“ in der Mac-App: Der Eintrag
+erscheint nur, wenn der Tondienst von macOS hängt, und wirkt nur auf Klick. Das Passwort fragt macOS
+ab, Stimmwerk sieht und speichert es nicht. Mit den Rechten läuft ein fester Befehl ohne eingesetzte
+Werte, der nur den Prozess `coreaudiod` beendet (`app/Quellen/Stimmwerk/CoreAudio.swift`).
+
 ## Wovor Stimmwerk nicht schützt
 
 - **Präparierte Dokumente.** PDFs liest PyMuPDF, bei Scans dazu Tesseract, Word- und E-Book-Dateien

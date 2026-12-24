@@ -220,49 +220,321 @@ class Erkennen(MitDienst):
         self.dienst.in_arbeit = None
         self.assertIsNone(self.dienst._stillstand())
 
-    def test_tonausgabe_haengt_beim_laden(self):
-        # Wie am 24.12.2026: Der Import des Players kehrt nicht zurück, weil Pa_Initialize auf
-        # coreaudiod wartet. Der Dienst meldet es, startet nicht neu und lädt danach weiter
-        frei = threading.Event()
-
-        class Haengt(types.ModuleType):
-            def __getattr__(self, name):
-                if name != "AudioPlayer":
-                    raise AttributeError(name)
-                frei.wait(10)
-                raise ImportError("Ende der Probe")
-
-        self.addCleanup(frei.set)
-        name = "mlx_audio.tts.audio_player"
-        module = {"mlx_audio": types.ModuleType("mlx_audio"),
-                  "mlx_audio.tts": types.ModuleType("mlx_audio.tts"), name: Haengt(name)}
-        erholt = []
-        with unittest.mock.patch.dict(sys.modules, module), \
-                unittest.mock.patch.object(self.s, "WINDOWS", False), \
-                unittest.mock.patch.object(self.st, "LADEN_MELDEN", 0.2), \
-                unittest.mock.patch.object(self.st, "AUFRUF_FRIST", 0.1), \
-                unittest.mock.patch.object(self.dienst, "_erholen", erholt.append), \
-                self.assertLogs("sprechdienst", "ERROR") as protokoll:
-            sprecher = threading.Thread(target=self.dienst._sprecher, daemon=True)
-            sprecher.start()
-            self.assertIsNone(self.dienst._stillstand())
-            threading.Thread(target=self.dienst._aufsicht, daemon=True).start()
-            self.assertTrue(_warten_bis(lambda: self.dienst.zustand_datei().exists()))
-            status = self.dienst._bearbeiten({"cmd": "status"})
-            self.assertEqual((status["zustand"], status["stillstand"]["aufruf"]),
-                             ("lädt", "laden"))
-            self.assertIn("ausgabe_gestoert", json.loads(
-                self.dienst.zustand_datei().read_text(encoding="utf-8")))
-            time.sleep(0.3)  # mehrere Runden der Aufsicht
-            frei.set()
-            sprecher.join(5)
-            self.assertIsNone(self.dienst._stillstand())
-        self.assertEqual(erholt, [])
-        self.assertEqual(sum("beim Laden" in z for z in protokoll.output), 1)
-
     def test_gelieferter_auftrag_steht_nie(self):
         self._laufend(ziel=object())
         self.assertIsNone(self.dienst._stillstand())
+
+
+@unittest.skipUnless(ABHAENGIG, "numpy und soundfile fehlen")
+class OhneTon(MitDienst):
+    """Wie am 24.12.2026: Der Import der Tonausgabe kehrt nicht zurück, weil Pa_Initialize auf
+    coreaudiod wartet. Lieferungen an andere Geräte laufen trotzdem."""
+
+    def setUp(self):
+        super().setUp()
+        self.dienst.player = None
+        self.dienst.plattform = "darwin"
+        self._probe("")  # antwortet sofort; nie die echte, die Core Audio fragt
+        self.dienst.mikrofon_abfrage = types.SimpleNamespace(geraet_laeuft=lambda: False)
+        self.frei = threading.Event()
+        self.addCleanup(self.frei.set)
+        self.importe, self.importfehler, self.gesprochen = [], [], []
+        test = self
+
+        class Modul(types.ModuleType):
+            def __getattr__(self, name):
+                if name != "AudioPlayer":
+                    raise AttributeError(name)
+                test.importe.append(1)
+                test.frei.wait(20)
+                if test.importfehler:
+                    raise OSError(test.importfehler.pop())
+                return Basis
+
+        name = "mlx_audio.tts.audio_player"
+        paket = types.ModuleType("mlx_audio")
+        paket.tts = types.ModuleType("mlx_audio.tts")
+        modell = types.SimpleNamespace()
+
+        def sprechen(model, auftrag, *_):
+            self.gesprochen.append(auftrag.text)
+            auftrag.ergebnis.update({"abgebrochen": False, "audio_s": 1.0})
+            self.dienst._ende(auftrag, "fertig")
+
+        for patch in (
+                unittest.mock.patch.dict(sys.modules, {"mlx_audio": paket,
+                                                       "mlx_audio.tts": paket.tts,
+                                                       name: Modul(name)}),
+                unittest.mock.patch.object(self.s, "WINDOWS", False),
+                unittest.mock.patch.object(self.s, "OHNE_TON_RUNDE", 0.05),
+                unittest.mock.patch.object(self.s, "ausgabe_waehlen", lambda: None),
+                unittest.mock.patch.object(self.s.qwen, "modell_laden", lambda: modell),
+                unittest.mock.patch.object(self.s.qwen, "referenz_laden", lambda *_: (None, "")),
+                unittest.mock.patch.object(self.s.qwen, "haltungen_laden", lambda *_: {}),
+                unittest.mock.patch.object(self.dienst, "_atem_laden", lambda: None),
+                unittest.mock.patch.object(self.dienst, "_sprechen", sprechen),
+                unittest.mock.patch.object(self.st, "TON_WARTEN", 0.2)):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def _starten(self, aufsicht=False):
+        faden = threading.Thread(target=self.dienst._sprecher, daemon=True)
+        faden.start()
+        self.addCleanup(faden.join, 5)
+        self.addCleanup(self.dienst.ende.set)
+        self.addCleanup(self.frei.set)
+        if aufsicht:
+            threading.Thread(target=self.dienst._aufsicht, daemon=True).start()
+        self.assertTrue(_warten_bis(lambda: self.dienst.zustand == "bereit"))
+
+    def _auftrag(self, text, geliefert=False, **mehr):
+        auftrag = self.s.Auftrag(text=text, stimme="erzaehler", tempo=1.0, mit_atem=True,
+                                 runde=self.dienst.runde, ziel=object() if geliefert else None,
+                                 **mehr)
+        self.dienst._angenommen[id(auftrag)] = auftrag
+        self.dienst.auftraege.put(auftrag)
+        return auftrag
+
+    def _probe(self, code: str):
+        self.dienst.core_audio.befehl = [sys.executable, "-I", "-c", code]
+
+    def test_lieferung_kommt_an_der_lokale_auftrag_wartet(self):
+        self._starten()
+        self.assertTrue(self.dienst.ohne_ton)
+        lokal = self._auftrag("Hier.")
+        geliefert = self._auftrag("Dort.", geliefert=True)
+        self.assertTrue(geliefert.fertig.wait(3))
+        self.assertFalse(lokal.fertig.wait(0.2))
+        self.assertEqual(self.gesprochen, ["Dort."])
+        self.frei.set()
+        self.assertTrue(lokal.fertig.wait(3))
+        self.assertEqual(self.gesprochen, ["Dort.", "Hier."])
+        self.assertFalse(self.dienst.ohne_ton)
+        self.assertIsNotNone(self.dienst.player)
+        self.assertIs(self.dienst._core_audio_status()["haengt"], False)
+
+    def test_beim_normalen_start_bleibt_die_reihenfolge(self):
+        hier = self._auftrag("Hier.")
+        with unittest.mock.patch.object(self.st, "TON_WARTEN", 5.0):
+            threading.Timer(0.3, self.frei.set).start()
+            self._starten()
+        # Der Dienst wartete nach dem Modell auf den Import, statt ohne Ton zu beginnen
+        self.assertFalse(self.dienst.ohne_ton)
+        self.assertTrue(hier.fertig.wait(3))
+        dort = self._auftrag("Dort.", geliefert=True)
+        self.assertTrue(dort.fertig.wait(3))
+        self.assertEqual(self.gesprochen, ["Hier.", "Dort."])
+
+    def test_wartende_lokale_stoppen_und_verfallen(self):
+        self._starten()
+        alt = self._auftrag("Alt.")
+        alt.wartet_seit -= self.s.MIKROFON_HOECHSTENS + 1
+        frage = self._auftrag("Frage.", vorrang=True, quelle="q")
+        frage.wartet_seit -= self.s.MIKROFON_HOECHSTENS + 1
+        neu = self._auftrag("Neu.", quelle="n", anfrage={"cmd": "sprich", "text": "Neu."})
+        self.assertTrue(alt.fertig.wait(3))
+        self.assertFalse(frage.fertig.is_set() or neu.fertig.is_set())
+        with self.dienst.auftraege.mutex:
+            self.assertEqual({a.text for a in self.dienst.auftraege.queue}, {"Frage.", "Neu."})
+        self.dienst._stoppen("q")
+        self.assertTrue(frage.fertig.wait(3))
+        self.assertEqual([a["text"] for a in self.dienst._offene_auftraege()], ["Neu."])
+        self.assertEqual(self.gesprochen, [])
+
+    def test_lieferung_verfaellt_beim_aufraeumen_nicht(self):
+        alt = self._auftrag("Dort.", geliefert=True)
+        alt.wartet_seit -= self.s.MIKROFON_HOECHSTENS + 1
+        self.dienst._wartende_aufraeumen(nur_lokale=True)
+        self.assertFalse(alt.fertig.is_set())
+        self.dienst._wartende_aufraeumen()
+        self.assertTrue(alt.fertig.is_set())
+
+    def test_import_scheitert(self):
+        self.importfehler.append("PortAudio library not found")
+        vorher = self._auftrag("Vorher.")
+        with self.assertLogs("sprechdienst", "ERROR"):
+            self.frei.set()
+            self._starten()
+            self.assertTrue(vorher.fertig.wait(3))
+        self.assertIn("PortAudio library not found", vorher.ergebnis["fehler"])
+        ausgabe = self.dienst._bearbeiten({"cmd": "status"})["ausgabe"]
+        self.assertTrue(ausgabe["gestoert"])
+        self.assertIn("PortAudio library not found", ausgabe["meldung"])
+        dort = self._auftrag("Dort.", geliefert=True)
+        self.assertTrue(dort.fertig.wait(3))
+        # Der nächste lokale Auftrag versucht es neu, und jetzt gelingt es
+        self.assertEqual(len(self.importe), 1)
+        spaeter = self._auftrag("Später.")
+        self.assertTrue(spaeter.fertig.wait(3))
+        self.assertEqual(self.gesprochen, ["Dort.", "Später."])
+        self.assertFalse(self.dienst._bearbeiten({"cmd": "status"})["ausgabe"]["gestoert"])
+
+    def test_haenger_bleibt_gemeldet_bis_die_probe_antwortet(self):
+        antwort = self.ordner / "antwortet"
+        # Hängt, bis die Datei liegt; eine Probe danach antwortet sofort
+        self._probe("import os, sys, time\n"
+                    f"while not os.path.exists({str(antwort)!r}): time.sleep(0.02)\n")
+        erholt = []
+        with unittest.mock.patch.object(self.st, "PROBE_FRIST", 0.4), \
+                unittest.mock.patch.object(self.st, "PROBE_LANGSAM", 0.3), \
+                unittest.mock.patch.object(self.dienst, "_erholen", erholt.append), \
+                self.assertLogs("sprechdienst", "WARNING") as protokoll:
+            warten = self._auftrag("Wartet.", anfrage={"warten": True})
+            lokal = self._auftrag("Hier.")
+            self._starten(aufsicht=True)
+            self.assertTrue(_warten_bis(lambda: self.dienst.core_audio.haengt))
+            self.assertTrue(warten.fertig.wait(3))
+            self.assertIn("Core Audio", warten.ergebnis["fehler"])
+            status = self.dienst._bearbeiten({"cmd": "status"})
+            self.assertIs(status["core_audio"]["haengt"], True)
+            self.assertLess(abs(status["core_audio"]["seit_ms"] - time.time() * 1000), 5000)
+            self.assertIsNone(status["stillstand"])
+            self.assertFalse(status["ausgabe"]["haengt"])
+
+            def datei():
+                return json.loads(self.dienst.zustand_datei().read_text(encoding="utf-8"))
+
+            self.assertTrue(_warten_bis(lambda: "ausgabe_gestoert" in datei()))
+            self.assertIs(datei()["core_audio"]["haengt"], True)
+            self.dienst.aktiv = time.monotonic() - 3600
+            self.dienst.auftraege.queue.clear()
+            self.assertFalse(self.dienst._leerlauf_vorbei())
+            self.dienst.auftraege.put(lokal)
+            # Der Import kehrt zurück, coreaudiod antwortet weiter nicht
+            self.frei.set()
+            self.assertTrue(_warten_bis(self.dienst._ton_fertig.is_set))
+            self.assertFalse(lokal.fertig.wait(0.5))
+            self.assertIs(self.dienst.core_audio.haengt, True)
+            self.assertIsNone(self.dienst.player)
+            antwort.touch()
+            self.assertTrue(lokal.fertig.wait(5))
+            self.assertIs(self.dienst.core_audio.haengt, False)
+            self.assertTrue(_warten_bis(lambda: "ausgabe_gestoert" not in datei()))
+        self.assertEqual(erholt, [])
+        self.assertEqual(sum("antwortet seit" in z for z in protokoll.output), 1)
+        self.assertEqual(self.gesprochen, ["Hier."])
+
+    def test_langsamer_import_ohne_haenger(self):
+        self._probe("")
+        with self.assertNoLogs("sprechdienst", "ERROR"):
+            self._starten(aufsicht=True)
+            self.assertTrue(_warten_bis(lambda: self.dienst.core_audio.haengt is False))
+            self.assertNotIn("ausgabe_gestoert", json.loads(
+                self.dienst.zustand_datei().read_text(encoding="utf-8")))
+
+    def test_ende_waehrend_der_import_haengt(self):
+        # Ohne Aufräumen: sys.exit hinge in Pa_Terminate
+        faden = threading.Thread(target=self.dienst.laufen, daemon=True)
+        faden.start()
+        self.assertTrue(_warten_bis(lambda: self.dienst.zustand == "bereit"))
+        self.dienst.ende.set()
+        faden.join(5)
+        self.assertEqual(self.ausstiege, [0])
+
+
+@unittest.skipUnless(ABHAENGIG, "numpy und soundfile fehlen")
+class Probe(unittest.TestCase):
+    """stillstand.CoreAudio mit Proben, die nur so tun."""
+
+    def setUp(self):
+        import stillstand
+        self.st = stillstand
+        for name, wert in (("PROBE_LANGSAM", 0.4), ("PROBE_FRIST", 0.8), ("PROBE_RUHE", 0.1)):
+            patch = unittest.mock.patch.object(stillstand, name, wert)
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.ordner = Path(tempfile.mkdtemp(prefix="probe"))
+        self.addCleanup(shutil.rmtree, self.ordner, True)
+
+    def _stand(self, code: str):
+        stand = self.st.CoreAudio([sys.executable, "-I", "-S", "-c", code])
+
+        def aufraeumen():
+            if stand._probe is not None:
+                stand._probe.kill()
+                stand._probe.wait(5)
+
+        self.addCleanup(aufraeumen)
+        return stand
+
+    def _bis(self, stand, bedingung, verdacht=True) -> bool:
+        seit = time.monotonic() if verdacht else 0.0
+
+        def runde():
+            stand.runde(seit)
+            return bedingung()
+
+        return _warten_bis(runde)
+
+    def test_ohne_verdacht_keine_probe(self):
+        stand = self._stand("")
+        self.assertFalse(stand.offen())
+        stand.runde(0.0)
+        self.assertFalse(stand.offen())
+        self.assertIsNone(stand.haengt)
+
+    def test_antwort_heisst_gesund(self):
+        stand = self._stand("")
+        self.assertTrue(self._bis(stand, lambda: stand.haengt is False))
+
+    def test_sofortiger_fehler_heisst_unbekannt(self):
+        stand = self._stand(f"open({str(self.ordner / 'n')!r}, 'a').write('x'); raise SystemExit(1)")
+        with self.assertLogs("sprechdienst", "WARNING") as protokoll:
+            self.assertTrue(self._bis(stand, lambda: (self.ordner / "n").exists()
+                                      and len((self.ordner / "n").read_text()) >= 3))
+        self.assertIsNone(stand.haengt)
+        self.assertEqual(len(protokoll.output), 1)
+        # Ein gemeldeter Hänger bleibt dabei bestehen
+        stand.haengt = True
+        self._bis(stand, lambda: len((self.ordner / "n").read_text()) >= 5)
+        self.assertIs(stand.haengt, True)
+
+    def test_spaeter_fehler_erst_beim_zweiten_mal(self):
+        stand = self._stand("import time; time.sleep(0.5); raise SystemExit(1)")
+        self.assertTrue(self._bis(stand, lambda: stand._spaete == 1))
+        self.assertIsNone(stand.haengt)
+        with self.assertLogs("sprechdienst", "ERROR"):
+            self.assertTrue(self._bis(stand, lambda: stand.haengt))
+
+    def test_nie_zwei_proben(self):
+        stand = self._stand("import time; time.sleep(60)")
+        with self.assertLogs("sprechdienst", "ERROR") as protokoll, \
+                unittest.mock.patch.object(self.st.subprocess, "Popen",
+                                           wraps=subprocess.Popen) as popen:
+            self.assertTrue(self._bis(stand, lambda: stand.haengt))
+            for _ in range(20):
+                stand.runde(time.monotonic())
+                time.sleep(0.02)
+        self.assertEqual((popen.call_count, len(protokoll.output)), (1, 1))
+        self.assertTrue(stand.offen())
+
+    @unittest.skipUnless(os.name == "posix", "nur mit SIGKILL")
+    def test_probe_endet_mit_dem_dienst_auch_nach_sigkill(self):
+        # Der Elternprozess startet eine Probe, die in Core Audio „hängt“, und wird getötet
+        kind = ("import sys, time; sys.path.insert(0, sys.argv.pop(1)); import mikrofon; "
+                "mikrofon.antwortet = lambda: time.sleep(60); "
+                "mikrofon.ELTERN_RUNDE = 0.05; mikrofon.main(['--probe', sys.argv[1]])")
+        eltern = ("import sys, time; sys.path.insert(0, sys.argv[1]); import stillstand; "
+                  "s = stillstand.CoreAudio([sys.executable, '-I', '-c', sys.argv[2], sys.argv[1]]); "
+                  "s.runde(1.0); print(s._probe.pid, flush=True); time.sleep(60)")
+        prozess = subprocess.Popen([sys.executable, "-c", eltern, str(REPO / "werkzeuge"), kind],
+                                   stdout=subprocess.PIPE, text=True)
+        self.addCleanup(prozess.stdout.close)
+        self.addCleanup(prozess.wait, 5)
+        self.addCleanup(prozess.kill)
+        probe = int(prozess.stdout.readline())
+
+        def lebt():
+            try:
+                os.kill(probe, 0)
+                return True
+            except ProcessLookupError:
+                return False
+
+        time.sleep(0.5)
+        self.assertTrue(lebt())
+        prozess.kill()
+        self.assertTrue(_warten_bis(lambda: not lebt()))
 
 
 @unittest.skipUnless(ABHAENGIG, "numpy und soundfile fehlen")

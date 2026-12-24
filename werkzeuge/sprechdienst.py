@@ -99,6 +99,12 @@ Aufbau:
       schreibt die wartenden Aufträge nach sprechdienst.uebergabe neben dem Socket, startet einen
       Nachfolger und endet ohne Aufräumen. Der Nachfolger liest die Datei, löscht sie und spricht weiter. Lieferungen an
       andere Geräte brechen dabei ab. --beenden kommt auch dann zum Ziel (beenden).
+    - Die Tonausgabe lädt getrennt vom Modell (_ton_importieren), denn ihr Import wartet auf
+      coreaudiod. Fehlt sie nach stillstand.TON_WARTEN noch, ist der Dienst trotzdem bereit und
+      bedient Lieferungen; lokale Aufträge warten auf sie, höchstens MIKROFON_HOECHSTENS,
+      Rückfragen MIKROFON_HOECHSTENS_VORRANG. Ob coreaudiod hängt, prüft unter macOS eine Probe in
+      einem eigenen Prozess (stillstand.CoreAudio); der Dienst meldet es und startet coreaudiod
+      nie selbst neu. Solange es hängt, endet er nicht im Leerlauf, und --warten endet mit Fehler.
     - Mit --liefern spielt der Dienst nichts ab, sondern schreibt den Ton Satz für Satz als
       16-Bit-PCM (24 kHz, mono) nach stdout. Über ssh aufgerufen, rechnet so ein Mac oder ein
       Linux-Rechner mit NVIDIA-Karte für ein anderes Gerät, das den Ton selbst abspielt;
@@ -185,7 +191,9 @@ Protokoll: eine JSON-Zeile je Verbindung, eine JSON-Zeile als Antwort.
     (PortAudio hing beim Neustart, der Dienst öffnet keinen Stream mehr, oder der Dienst steht).
     stillstand ist null oder nennt, woran er steht: aufruf ("starten", "beenden", "abbrechen" für
     die Tonausgabe, "neustart" für den von PortAudio, "auftrag" für einen Auftrag ohne
-    Fortschritt) und seit_s. erholt ist null oder nennt den Neustart, aus dem dieser Dienst
+    Fortschritt) und seit_s. core_audio nennt haengt (true: coreaudiod antwortet nicht, hier
+    klingt nichts; false: es antwortet; null: nicht geprüft oder unbekannt) und seit_ms (Epoch-ms,
+    mindestens seit dann, sonst null). erholt ist null oder nennt den Neustart, aus dem dieser Dienst
     hervorging: zeit_ms, aufruf und mitschnitt.
     letzter_auftrag (wie das Ergebnis mit warten) nennt unter atemzuege die abgesenkten
     Atemzüge; null heißt, es wurde nicht abgesenkt (mit_atem, Absenkung aus oder gescheitert).
@@ -208,8 +216,9 @@ Protokoll: eine JSON-Zeile je Verbindung, eine JSON-Zeile als Antwort.
     Unter Windows trägt jede Anfrage zusätzlich "token" aus der Adressdatei.
     Neben dem Socket liegt, solange der Dienst läuft, sprechdienst.zustand mit einer JSON-Zeile
     {"zustand": "lädt" | "bereit" | "spricht" | "fehler", "pid": ..., "version": ..., "kern": ...},
-    in der Pause bei belegtem Mikrofon zusätzlich "mikrofon_belegt": [Programme], bei gestörter
-    oder hängender Tonausgabe "ausgabe_gestoert": {"seit_ms": ..., "fehler_in_folge": ...},
+    dazu "core_audio" wie im Status, in der Pause bei belegtem Mikrofon zusätzlich
+    "mikrofon_belegt": [Programme], bei gestörter oder hängender Tonausgabe
+    "ausgabe_gestoert": {"seit_ms": ..., "fehler_in_folge": ...},
     ersetzt bei jedem Wechsel und beim Ende gelöscht. Die Mac-App beobachtet sie; nach einem
     Absturz bleibt sie liegen, die pid zeigt dann auf keinen Prozess mehr.
     Ein stopp mit quelle bricht nur die Aufträge mit derselben quelle ab, ohne quelle alle.
@@ -317,6 +326,9 @@ BEENDEN_STOPP = 2.0
 BEENDEN_PLAYER = 3.0
 BEENDEN_ANTWORT = 5.0
 BEENDEN_REST = 5.0
+# Solange die Tonausgabe nicht geladen ist (Dienst.ohne_ton), sieht der Sprecher so oft nach ihr
+# und nach wartenden lokalen Aufträgen; eine Lieferung weckt ihn sofort
+OHNE_TON_RUNDE = 0.25
 # So lange wartet flush darauf, dass der Stream mit leerem Puffer von selbst endet, bevor es ihn
 # abbricht (Player._ausklingen). Gemessen am 24.12.2026 über BlackHole: Median 0,19 s, höchstens
 # 0,34 s
@@ -1512,6 +1524,25 @@ class Warteschlange(queue.Queue):
         self.queue.clear()
         self.queue.extend(geordnet)
 
+    def hat_lieferung(self) -> bool:
+        with self.mutex:
+            return any(a.ziel is not None for a in self.queue)
+
+    def lieferung(self, timeout: float) -> Auftrag:
+        """Wie get, aber nur ein gelieferter Auftrag. Die anderen bleiben an ihrem Platz, damit
+        Stopp, Ablösen und Übergabe sie finden. queue.Empty nach timeout Sekunden."""
+        ende = time.monotonic() + timeout
+        with self.not_empty:
+            while True:
+                for i, auftrag in enumerate(self.queue):
+                    if auftrag.ziel is not None:
+                        del self.queue[i]
+                        return auftrag
+                rest = ende - time.monotonic()
+                if rest <= 0:
+                    raise queue.Empty
+                self.not_empty.wait(rest)
+
 
 @dataclass
 class Gestreamt:
@@ -1619,7 +1650,18 @@ class Dienst:
         self.portaudio_haengt = False
         self._portaudio_seit = 0.0  # Beginn des Neustarts, der hing (monotonic)
         self._beaufsichtigt = False  # _aufsicht läuft
-        self._ton_laden = 0.0  # Beginn des Imports der Tonausgabe beim Laden (monotonic); 0: nicht
+        # Import der Tonausgabe im eigenen Thread (_ton_importieren): Beginn (monotonic, 0: läuft
+        # nicht), Ergebnis, Meldung und Zeit des letzten Fehlers. ohne_ton: Der Dienst ist bereit,
+        # hat aber keinen Player und bedient nur Lieferungen
+        self._ton_laden = 0.0
+        self._ton_fertig = threading.Event()
+        self._ton_klasse: type | None = None
+        self._ton_fehler = ""
+        self._ton_fehler_zeit = 0.0
+        self.ohne_ton = False
+        # Ob coreaudiod antwortet; runde() ruft nur die Aufsicht auf
+        self.core_audio = stillstand.CoreAudio(
+            [sys.executable, "-I", "-B", str(SCRIPT.with_name("mikrofon.py")), "--probe"])
         # Aufsicht (_aufsicht, stillstand.py): letzter Fortschritt des Sprechers, angenommene
         # Aufträge ohne Endzeile (auch die, die vor der Warteschlange auf die Player-Sperre
         # warten), Zeitpunkt des letzten Stopps für alle, Zeiten der Neustarts (Epoch-s) und
@@ -1697,6 +1739,8 @@ class Dienst:
             if self.modell is not None and hasattr(self.modell, "freigeben"):
                 # Windows: beendet den Decoder-Prozess und gibt die Grafikkarte frei
                 self.modell.freigeben()
+            if self._ton_laden and not self._ton_fertig.wait(BEENDEN_PLAYER):
+                player_frei = False
             if not player_frei:
                 # sys.exit riefe über sounddevice Pa_Terminate auf und hinge dort ebenso. Die
                 # Sperre fällt erst mit dem Prozess
@@ -1756,9 +1800,10 @@ class Dienst:
             if self.pause:
                 inhalt["mikrofon_belegt"] = list(self.mikrofon_belegt)
             steht = self._stillstand()
-            if steht is not None or self._ausgabe_gestoert():
+            inhalt["core_audio"] = core_audio = self._core_audio_status()
+            if steht is not None or core_audio["haengt"] or self._ausgabe_gestoert():
                 seit = (_ms_epoch() - steht["seit_s"] * 1000 if steht is not None
-                        else self.ausgabe_seit_ms)
+                        else core_audio["seit_ms"] or self.ausgabe_seit_ms)
                 inhalt["ausgabe_gestoert"] = {"seit_ms": seit,
                                               "fehler_in_folge": self.ausgabe_fehler}
             ziel = self.zustand_datei()
@@ -1771,7 +1816,9 @@ class Dienst:
                 neu.unlink(missing_ok=True)
 
     def _leerlauf_vorbei(self) -> bool:
-        return (not self.spricht and self.auftraege.empty()
+        # Hängt coreaudiod, bleibt der Dienst: Ein neuer käme nicht an den Ton, und mit dem Ende
+        # verschwände die Meldung
+        return (not self.spricht and self.auftraege.empty() and not self.core_audio.haengt
                 and time.monotonic() - self.aktiv > self.leerlauf)
 
     def _kern_ersetzt(self) -> bool:
@@ -1822,7 +1869,7 @@ class Dienst:
                     "version": self.version, "kern": str(SCRIPT), "atem": self.atem,
                     "mikrofon": self._mikrofon_status(), "projekt": self._sprechendes_projekt(),
                     "ausgabe": self._ausgabe_status(), "stillstand": self._stillstand(),
-                    "erholt": self.erholt}
+                    "core_audio": self._core_audio_status(), "erholt": self.erholt}
         if cmd == "stopp":
             try:
                 quelle = _feld(anfrage, "quelle", str, "")
@@ -2298,13 +2345,12 @@ class Dienst:
             # Schwere Importe erst hier: Der Socket steht dann schon, und der Aufrufer
             # muss nicht auf das Laden warten. Unter Windows spielt der Dienst nicht selbst ab
             if not WINDOWS:
-                self._ton_laden = time.monotonic()
-                from mlx_audio.tts.audio_player import AudioPlayer
-                self._ton_laden = 0.0
+                # Das Paket hier, damit nicht zwei Threads es zugleich importieren
+                import mlx_audio.tts  # noqa: F401
+                self._ton_importieren()
 
             model = self.modell = qwen.modell_laden()
         except Exception as e:  # jeder Ladefehler soll beim Aufrufer ankommen
-            self._ton_laden = 0.0
             self.zustand, self.fehler = "fehler", f"Modell nicht ladbar: {e}"
             # atem.py lädt erst nach dem Modell; ob es da ist, weiß der Dienst hier nicht
             self.atem = "ungeprüft"
@@ -2318,33 +2364,31 @@ class Dienst:
                                   if self.attenuate is not None else None)
         self.strom_an = strom_moeglich()
         self.nach_laden = True
-        self.ladezeit = time.monotonic() - start
         if not WINDOWS:
-            self._ton_laden = time.monotonic()
-            ausgabe_waehlen()
-            self._ton_laden = 0.0
-            self.player = mit_lautstaerke(AudioPlayer)(sample_rate=qwen.SAMPLE_RATE)
-            self.player.neu_starten = self._portaudio_neu
-            self.player.geoeffnet = self._ausgabe_geoeffnet
-            threading.Thread(target=self._lautstaerke_wache, daemon=True).start()
-            if self.plattform == "darwin":
-                # Lädt mikrofon.py im eigenen Thread; der Sprecher fragt Core Audio nie selbst
-                if self._mikrofon_laden() is not None:
-                    threading.Thread(target=self._mikrofon_wache, daemon=True).start()
-            else:
-                self.mikrofon_stand = "unbekannt"
+            self._ton_abwarten()
+            self.ohne_ton = not self._player_bauen()
+        self.ladezeit = time.monotonic() - start
         self.zustand = "bereit"
         self._zustand_melden()
-        log.info("Modell geladen in %.1f s, Streaming %s", self.ladezeit,
-                 "an" if self.strom_an else "aus")
+        log.info("Modell geladen in %.1f s, Streaming %s%s", self.ladezeit,
+                 "an" if self.strom_an else "aus",
+                 ", noch ohne Tonausgabe, nur Lieferungen" if self.ohne_ton else "")
 
         # Je Stimme (ref_audio, ref_text, Zusatzreferenzen aus qwen.haltungen_laden)
         refs: dict[str, tuple] = {}
         while not self.ende.is_set():
             if self._mikrofon_haelt_an():
                 continue
+            if self.ohne_ton and self._player_bauen():
+                self.ohne_ton = False
+                self._zustand_melden()
+                log.info("Tonausgabe geladen, lokale Aufträge laufen")
             try:
-                auftrag = self.auftraege.get(timeout=1.0)
+                if self.ohne_ton:
+                    self._ohne_ton_aufraeumen()
+                    auftrag = self.auftraege.lieferung(timeout=OHNE_TON_RUNDE)
+                else:
+                    auftrag = self.auftraege.get(timeout=1.0)
             except queue.Empty:
                 continue
             # Messpunkte: abgeholt beim ersten Abholen, mikrofon nach dem Zurückstellen, das ihn
@@ -2426,13 +2470,119 @@ class Dienst:
                     auftrag.fertig.set()
                 self._zustand_melden()
 
+    # Laden der Tonausgabe, getrennt vom Modell
+    def _ton_importieren(self) -> None:
+        """AudioPlayer in einem eigenen Thread importieren. Er zieht sounddevice nach, und dessen
+        Import ruft Pa_Initialize auf: Hängt coreaudiod, kehrt er nicht zurück. Modell und Atem
+        brauchen ihn nicht. Ergebnis und Ende stehen in eigenen Feldern, nicht in sys.modules, denn
+        dort steht auch ein halb geladenes Modul."""
+        self._ton_fehler = ""
+        self._ton_fertig.clear()
+        self._ton_laden = time.monotonic()
+
+        def laden() -> None:
+            try:
+                from mlx_audio.tts.audio_player import AudioPlayer
+                ausgabe_waehlen()
+                self._ton_klasse = AudioPlayer
+            # Breit: Ohne PortAudio (OSError), ohne Paket oder mit einem Fehler aus PortAudio
+            # soll der Grund bei den lokalen Aufträgen ankommen, der Thread endet sonst still
+            except Exception as e:
+                self._ton_fehler = f"Tonausgabe nicht ladbar: {e}"
+                self._ton_fehler_zeit = time.monotonic()
+                if self.ausgabe_seit_ms is None:
+                    self.ausgabe_seit_ms = _ms_epoch()
+                log.error("%s; Lieferungen an andere Geräte laufen weiter", self._ton_fehler)
+            finally:
+                self._ton_laden = 0.0
+                self._ton_fertig.set()
+
+        threading.Thread(target=laden, name="ton", daemon=True).start()
+
+    def _ton_abwarten(self) -> None:
+        """Nach dem Modell höchstens bis TON_WARTEN nach Beginn des Imports auf ihn warten, damit
+        die Reihenfolge beim normalen Start bleibt; eine Lieferung braucht ihn nicht."""
+        frist = self._ton_laden + stillstand.TON_WARTEN
+        while (not self._ton_fertig.wait(0.05) and time.monotonic() < frist
+               and not self.ende.is_set() and not self.auftraege.hat_lieferung()):
+            pass
+
+    def _player_bauen(self) -> bool:
+        """Player samt seinen Wachen anlegen, sobald der Import fertig ist. Solange coreaudiod
+        hängt oder eine Probe offen ist, noch nicht: Der Import kam am 24.12.2026 zurück, ohne dass
+        es wieder antwortete, und der erste Auftrag hinge dann im Player."""
+        if not self._ton_fertig.is_set() or self._ton_klasse is None or self.core_audio.offen():
+            return False
+        self.player = mit_lautstaerke(self._ton_klasse)(sample_rate=qwen.SAMPLE_RATE)
+        self.player.neu_starten = self._portaudio_neu
+        self.player.geoeffnet = self._ausgabe_geoeffnet
+        if not self.ausgabe_fehler:
+            self.ausgabe_seit_ms = None
+        if self.plattform == "darwin" and self.core_audio.haengt is None:
+            self.core_audio.gesund()
+        threading.Thread(target=self._lautstaerke_wache, daemon=True).start()
+        if self.plattform == "darwin":
+            # Lädt mikrofon.py im eigenen Thread; der Sprecher fragt Core Audio nie selbst
+            if self._mikrofon_laden() is not None:
+                threading.Thread(target=self._mikrofon_wache, daemon=True).start()
+        else:
+            self.mikrofon_stand = "unbekannt"
+        return True
+
+    def _ohne_ton_aufraeumen(self) -> None:
+        """Lokale Aufträge, solange der Player fehlt: gestoppte beenden, zu alte verfallen lassen
+        (_wartende_aufraeumen). Hängt coreaudiod, endet einer mit --warten gleich mit Fehler, sonst
+        wartete der Aufrufer minutenlang. Scheiterte der Import, enden alle, die davor kamen, mit
+        dem Grund; ein späterer Auftrag löst einen neuen Versuch aus, wie sonst nach einem
+        Ladefehler ein neuer Dienst."""
+        self._wartende_aufraeumen(nur_lokale=True)
+        with self.auftraege.mutex:
+            lokale = [a for a in self.auftraege.queue if a.ziel is None]
+        if self._ton_fehler and self._ton_fertig.is_set():
+            weg = [a for a in lokale if a.eingang <= self._ton_fehler_zeit]
+            grund = self._ton_fehler
+            if len(weg) < len(lokale):
+                self._ton_importieren()
+        elif self.core_audio.haengt:
+            weg = [a for a in lokale if a.anfrage.get("warten") is True]
+            grund = "Core Audio antwortet nicht, hier klingt nichts"
+        else:
+            return
+        with self.auftraege.mutex:
+            # Ein Stopp für alle kann sie inzwischen geholt und beendet haben
+            weg = [a for a in weg if any(a is b for b in self.auftraege.queue)]
+            bleibt = [a for a in self.auftraege.queue if not any(a is b for b in weg)]
+            self.auftraege.queue.clear()
+            self.auftraege.queue.extend(bleibt)
+        for a in weg:
+            a.ergebnis.update({"abgebrochen": True, "fehler": grund})
+            self._ende(a, "fehler")
+            a.fertig.set()
+
+    def _core_audio_status(self) -> dict:
+        """haengt: true, false (hat geantwortet) oder null (nicht geprüft oder unbekannt)."""
+        stand = self.core_audio
+        haengt, seit = stand.haengt, stand.seit
+        return {"haengt": haengt,
+                "seit_ms": (_ms_epoch() - round((time.monotonic() - seit) * 1000)
+                            if haengt else None)}
+
+    def _core_audio_verdacht(self) -> float:
+        """Seit wann etwas auf ein hängendes coreaudiod deutet (monotonic), sonst 0: Der Import
+        der Tonausgabe dauert länger als TON_WARTEN, oder sie gilt als gestört."""
+        jetzt = time.monotonic()
+        if (beginn := self._ton_laden) and jetzt - beginn >= stillstand.TON_WARTEN:
+            return beginn
+        return jetzt if self._ausgabe_gestoert() else 0.0
+
     # Tonausgabe (AUSGABE_NEUSTART, AUSGABE_GESTOERT_AB)
     def _ausgabe_gestoert(self) -> bool:
-        return self.ausgabe_fehler >= AUSGABE_GESTOERT_AB
+        return bool(self._ton_fehler) or self.ausgabe_fehler >= AUSGABE_GESTOERT_AB
 
     def _ausgabe_status(self) -> dict:
         return {"gestoert": self._ausgabe_gestoert(), "fehler_in_folge": self.ausgabe_fehler,
-                "seit_ms": self.ausgabe_seit_ms, "meldung": self.ausgabe_meldung,
+                "seit_ms": self.ausgabe_seit_ms,
+                "meldung": self._ton_fehler or self.ausgabe_meldung,
                 "neustarts": self.portaudio_neustarts,
                 "haengt": self.portaudio_haengt or self._stillstand() is not None}
 
@@ -2440,17 +2590,16 @@ class Dienst:
     def _stillstand(self, frist: float = stillstand.AUFRUF_MELDEN) -> dict | None:
         """Ob der Dienst steht: {"aufruf", "seit_s"}, sonst None. aufruf nennt den Aufruf an die
         Tonausgabe, der seit frist Sekunden nicht zurückkam (starten, beenden, abbrechen),
-        "neustart", wenn der von PortAudio hing (er hat mit PORTAUDIO_FRIST schon gewartet),
-        "laden", wenn die Tonausgabe beim Laden seit LADEN_MELDEN nicht antwortet, oder
-        "auftrag", wenn der laufende Auftrag seit FORTSCHRITT_FRIST nicht weiterkommt. Nimmt
+        "neustart", wenn der von PortAudio hing (er hat mit PORTAUDIO_FRIST schon gewartet), oder
+        "auftrag", wenn der laufende Auftrag seit FORTSCHRITT_FRIST nicht weiterkommt. Ein Import
+        der Tonausgabe, der hängt, zählt nicht dazu: Der Dienst arbeitet weiter, und ein neuer
+        hinge ebenso (_core_audio_verdacht). Nimmt
         keine Sperre, denn die des Players hält gerade der hängende Thread. Ein Auftrag, der auf
         die Sperre des Geräts oder das Ende der Pause wartet, steht nicht; bei einem gelieferten
         bestimmt der Aufrufer, wie schnell es geht (LIEFERN_TIMEOUT)."""
         jetzt = time.monotonic()
         if self.portaudio_haengt:
             return {"aufruf": "neustart", "seit_s": round(jetzt - self._portaudio_seit)}
-        if (beginn := self._ton_laden) and jetzt - beginn >= stillstand.LADEN_MELDEN:
-            return {"aufruf": stillstand.LADEN, "seit_s": round(jetzt - beginn)}
         aufrufe = getattr(self.player, "aufrufe", None)
         if isinstance(aufrufe, dict):
             for name, beginn in list(aufrufe.values()):
@@ -2467,22 +2616,20 @@ class Dienst:
 
     def _aufsicht(self) -> None:
         """Eigener Thread, solange der Dienst läuft: meldet einen Stillstand in der Zustandsdatei
-        (Symbol der App) und startet den Dienst ab AUFRUF_FRIST neu (_erholen). Beim Laden meldet
-        er nur (LADEN_MELDEN)."""
+        (Symbol der App) und startet den Dienst ab AUFRUF_FRIST neu (_erholen). Unter macOS fragt
+        er dazu, ob coreaudiod antwortet, sobald etwas dagegen spricht, und meldet nur."""
         gemeldet = False
+        core_audio = self.core_audio.haengt
         self._beaufsichtigt = True
         while not self.ende.wait(stillstand.RUNDE):
             stand = self._stillstand()
             steht = stand is not None
-            laden = steht and stand["aufruf"] == stillstand.LADEN
-            if steht != gemeldet:
-                gemeldet = steht
+            if self.plattform == "darwin":
+                self.core_audio.runde(self._core_audio_verdacht())
+            if steht != gemeldet or self.core_audio.haengt is not core_audio:
+                gemeldet, core_audio = steht, self.core_audio.haengt
                 self._zustand_melden()
-                if laden:
-                    log.error("Tonausgabe antwortet beim Laden seit %d s nicht, %d Auftrag/Aufträge "
-                              "warten; der Dienst lädt weiter, sobald Core Audio antwortet",
-                              stand["seit_s"], len(self._angenommen))
-            befund = self._stillstand(stillstand.AUFRUF_FRIST) if steht and not laden else None
+            befund = self._stillstand(stillstand.AUFRUF_FRIST) if steht else None
             if befund is not None:
                 self._erholen(befund)
 
@@ -3181,6 +3328,11 @@ class Dienst:
         verfallen lassen, die länger als MIKROFON_HOECHSTENS warten. Rückfragen
         (Stufe VORRANG) erst nach MIKROFON_HOECHSTENS_VORRANG, und nur die jüngste je Quelle:
         So leert sich die Warteschlange auch, wenn das Mikrofon dauerhaft belegt ist."""
+        self._wartende_aufraeumen()
+
+    def _wartende_aufraeumen(self, nur_lokale: bool = False) -> None:
+        """Regeln von _pause_aufraeumen. nur_lokale: ohne Player (_ohne_ton_aufraeumen), dort
+        laufen Lieferungen und verfallen nicht."""
         jetzt = time.monotonic()
         weg, verfallen = [], []
         with self.auftraege.mutex:
@@ -3189,6 +3341,8 @@ class Dienst:
                 if a.stufe == VORRANG and a.nummer > getattr(juengste.get(a.quelle), "nummer", 0):
                     juengste[a.quelle] = a
             for a in self.auftraege.queue:
+                if nur_lokale and a.ziel is not None:
+                    continue
                 if a.vorbei(self.runde) or (
                         a.quelle and a.eingang <= self._gestoppt.get(a.quelle, -1.0)):
                     weg.append(a)
@@ -3202,7 +3356,8 @@ class Dienst:
             for a in weg:
                 self.auftraege.queue.remove(a)
         for a in verfallen:
-            log.info("Auftrag nach %.0f s Pause verfallen: %.60s", jetzt - a.wartet_seit, a.text)
+            log.info("Auftrag nach %.0f s %s verfallen: %.60s", jetzt - a.wartet_seit,
+                     "ohne Tonausgabe" if nur_lokale else "Pause", a.text)
             # Vor _uebernehmen, das sonst gestoppt meldete; eine Endzeile je Auftrag
             self._ende(a, "verfallen")
         for a in weg:

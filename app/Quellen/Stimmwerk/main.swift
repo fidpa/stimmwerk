@@ -5,7 +5,8 @@
 // ~/Library/Caches/stimmwerk/sprechdienst.sock, den auch ein Klon und die Hooks nutzen. Gebaut
 // von app/bauen.sh mit xcrun swiftc, ohne Xcode-Projekt. Texte stehen in Texte.swift, Namen und
 // Pfade in Kennung.swift, das Symbol in Symbol.swift, das Menü in Menue.swift, das
-// Einrichtungsfenster in Einrichtung.swift, das Dämpfen anderer Töne in Daempfer.swift.
+// Einrichtungsfenster in Einrichtung.swift, das Dämpfen anderer Töne in Daempfer.swift,
+// der Neustart von Core Audio und die Mitteilung dazu in CoreAudio.swift.
 import AppKit
 
 final class AppDelegate: NSObject, NSApplicationDelegate {

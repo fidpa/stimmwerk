@@ -4494,9 +4494,33 @@ class Ausgabe(unittest.TestCase):
                 "zeit_ms": seit, "aufruf": "abbrechen", "mitschnitt": "/x/haenger-1.txt"}}),
             ("Dienst hing am 10.12. 09:38 und hat sich selbst neu gestartet, "
              "Mitschnitt /x/haenger-1.txt", False, True))
+        text, problem, _ = self.c._ausgabe_pruefen(
+            {**status, "ausgabe": {**ok, "gestoert": True, "seit_ms": seit,
+                                   "meldung": "Tonausgabe nicht ladbar: PortAudio fehlt"}})
+        self.assertTrue(problem)
+        self.assertTrue(text.startswith("Tonausgabe gestört seit 09:38 (Tonausgabe nicht ladbar"))
+        self.assertNotIn("0 lokale", text)
         self.assertEqual(self.c._ausgabe_pruefen({**status, "ausgabe": {**ok, "neustarts": 2}}),
                          ("Tonausgabe ok, PortAudio 2-mal neu gestartet (siehe Protokoll)",
                           False, False))
+
+    def test_haengendes_core_audio(self):
+        seit = int(time.mktime((2026, 12, 24, 1, 47, 0, 0, 0, -1)) * 1000)
+        status = {"ok": True, "zustand": "bereit",
+                  "ausgabe": {"gestoert": True, "fehler_in_folge": 2, "haengt": False},
+                  "core_audio": {"haengt": True, "seit_ms": seit}}
+        text, problem, _ = self.c._ausgabe_pruefen(status)
+        self.assertTrue(problem)
+        self.assertRegex(text, r"^Core Audio antwortet seit mindestens (24\.12\. )?01:47 nicht")
+        # Erst SIGTERM, dann -9; ein Neustart des Dienstes hilft nicht und steht nicht da
+        self.assertLess(text.index("sudo killall coreaudiod"),
+                        text.index("sudo killall -9 coreaudiod"))
+        self.assertNotIn("--beenden", text)
+        for haengt in (False, None):
+            status["core_audio"]["haengt"] = haengt
+            self.assertTrue(self.c._ausgabe_pruefen(status)[0].startswith("Tonausgabe gestört"))
+            self.assertIsNone(self.c._core_audio_zeile(status))
+        self.assertIsNone(self.c._core_audio_zeile([1]))
 
     def test_generationen_ruecken_auf(self):
         log = self.tmp / "wiedergabe.log"

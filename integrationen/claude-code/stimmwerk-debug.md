@@ -46,8 +46,8 @@ Von oben nach unten, die erste zutreffende Zeile gilt. Weitere Funde im Bericht 
 | Zeichen | Ursache | Was tun |
 |---|---|---|
 | `Rechnen` mit `FEHLER: Dienst mit Fehler` | Der Dienst kann nicht sprechen, der Text dahinter sagt, warum | Meldung nennen. Der nächste Auftrag startet ihn neu. Bei `No Metal device` startete er in einer Sandbox: Schritt 3b |
-| `Ausgabe` mit `Core Audio antwortet seit … nicht`, `"stillstand"` nennt `"laden"` | Core Audio hängt, der Dienst wartet beim Laden darauf | Nicht neu starten, das hilft nicht. `sudo killall coreaudiod` für den Nutzer nennen; danach spricht der Dienst von selbst weiter |
-| `Rechnen` mit `keine Antwort`, oder `"stillstand"` ist nicht `null`, oder `"haengt": true` | Der Dienst hängt | Schritt 3 |
+| `Ausgabe` mit `Core Audio antwortet seit … nicht`, `"core_audio"` nennt `"haengt": true` | Core Audio hängt; andere Geräte bekommen ihre Antworten weiter | Den Dienst nicht neu starten, das hilft nicht. Weiter mit „Core Audio hängt“ unter Schritt 4 |
+| `Rechnen` mit `keine Antwort`, oder `"stillstand"` ist nicht `null`, oder `"ausgabe"` nennt `"haengt": true` | Der Dienst hängt | Schritt 3 |
 | `Eingang` im Protokoll, aber seit über einer Minute keine Zeile `Auftrag` dazu, `"spricht": true` und das Mikrofon frei | Der Dienst hängt, ohne es zu melden (älterer Stand) | `--status` nach 10 s noch einmal; ist es unverändert, Schritt 3 |
 | `Ausgabe` mit `Tonausgabe gestört` | Das Ausgabegerät fehlt oder öffnet nicht | Gerät nennen; ist es wieder da, Schritt 3b |
 | `Stumm` nennt dieses Gerät | Global stumm geschaltet | Nicht aufheben, `/sprechen laut` nennen |
@@ -99,8 +99,19 @@ Laden dauert einige Sekunden:
 Scheitert das in einer Sandbox (`No Metal device`), den Befehl für das Terminal nennen. In der
 Ausgabe müssen `"abgebrochen": false` und `audio_s` über 0 stehen. Das belegt, dass der Ton am
 Gerät ankam, nicht, dass jemand ihn gehört hat. Bleibt der Dienst wieder hängen, nicht noch einmal
-neu starten: Dann dürfte Core Audio selbst hängen, und der Bericht nennt
-`sudo killall coreaudiod` als nächsten Schritt für den Nutzer.
+neu starten: Dann dürfte Core Audio selbst hängen.
+
+**Core Audio hängt.** Neu starten kann es nur der Nutzer, Claude führt keinen dieser Befehle aus. Der
+Bericht nennt sie in dieser Reihenfolge:
+
+1. Nachsehen, ob macOS auf eine Erlaubnis wartet, etwa für das Mikrofon. Core Audio kann auch darauf
+   warten.
+2. In der Mac-App im Menü „Core Audio neu starten …“, oder im Terminal `sudo killall coreaudiod`.
+   Beides kappt laufende Anrufe und Aufnahmen.
+3. Nur wenn die Meldung danach bleibt: `sudo killall -9 coreaudiod`.
+
+Danach spricht der Dienst von selbst weiter. Meldet er keinen Hänger mehr und es bleibt trotzdem
+still, SoundSource oder ein ähnliches Programm neu starten.
 
 ## 5. Berichten
 

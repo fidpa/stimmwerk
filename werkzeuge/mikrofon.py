@@ -20,6 +20,10 @@ Usage:
         Gerät, Prozesse mit Eingang und das Ergebnis; fragt die Prozesse immer, auch ohne
         laufendes Gerät. Exit 0, auch wenn das Mikrofon belegt ist; Exit 1, wenn die Abfrage hier
         nicht geht (kein macOS, macOS vor 14.2); Exit 2 bei falschem Aufruf.
+    python3 -I werkzeuge/mikrofon.py --probe [PID]
+        Ob Core Audio antwortet: fragt nur die Liste der Geräte, gesund in 0,3 bis 0,4 s. Exit 0
+        bei mindestens einem Gerät, sonst 1; ohne Frist, hängt coreaudiod, hängt auch der Aufruf.
+        Mit PID endet er mit Exit 1, sobald dieser Prozess nicht mehr sein Elternprozess ist.
 """
 
 # Ohne den Import scheitern die Annotationen mit X | None unter Python 3.9 (das System-Python von
@@ -32,6 +36,7 @@ import json
 import os
 import struct
 import sys
+import threading
 import time
 from typing import NamedTuple
 
@@ -45,6 +50,7 @@ IGNORIEREN_VORGABE = frozenset({"com.rogueamoeba.arkaudiod", "io.github.fidpa.st
 _COREAUDIO = "/System/Library/Frameworks/CoreAudio.framework/CoreAudio"
 _COREFOUNDATION = "/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation"
 _SYSTEM = 1  # kAudioObjectSystemObject
+ELTERN_RUNDE = 0.5  # Sekunden zwischen zwei Blicken der Probe auf ihren Elternprozess
 _UTF8 = 0x08000100  # kCFStringEncodingUTF8
 
 
@@ -195,6 +201,25 @@ def geraete() -> list[str] | None:
     return laufend
 
 
+def antwortet() -> bool:
+    """Nennt Core Audio mindestens ein Gerät? Kehrt nicht zurück, solange coreaudiod hängt; der
+    Sprechdienst fragt deshalb in einem eigenen Prozess (stillstand.CoreAudio)."""
+    try:
+        bib = _laden()
+    except OSError:
+        return False
+    return bib is not None and bool(_zahlen(_roh(bib[0], _SYSTEM, _GERAETE)))
+
+
+def _mit_eltern_enden(pid: int) -> None:
+    """Eigener Thread der Probe: beendet sie, sobald pid nicht mehr ihr Elternprozess ist. Der
+    Hauptthread kann in Core Audio hängen und merkt es selbst nicht, auch SIGKILL des Dienstes
+    lässt so keine Probe zurück."""
+    while os.getppid() == pid:
+        time.sleep(ELTERN_RUNDE)
+    os._exit(1)
+
+
 def geraet_laeuft() -> bool | None:
     """Läuft irgendein Gerät mit Eingangsstrom? None, wenn unbekannt."""
     liste = geraete()
@@ -269,7 +294,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--json", action="store_true", help="Ausgabe als JSON")
     parser.add_argument("--ignorieren", default="",
                         help="Bundle-IDs oder Programmnamen, durch Leerzeichen getrennt")
+    parser.add_argument("--probe", type=int, nargs="?", const=0, metavar="PID",
+                        help="nur prüfen, ob Core Audio antwortet; endet mit dem Elternprozess PID")
     args = parser.parse_args(argv)
+    if args.probe is not None:
+        if args.probe:
+            threading.Thread(target=_mit_eltern_enden, args=(args.probe,), daemon=True).start()
+        return 0 if antwortet() else 1
     ignorieren = set(args.ignorieren.split())
     beginn = time.perf_counter()
     laufend = geraete()

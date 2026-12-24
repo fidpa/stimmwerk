@@ -67,6 +67,8 @@ enum Kennung {
     static let symbolPruefen = "checkmark.circle"
     static let symbolEntfernen = "trash"
     static let symbolDienstBeenden = "power"
+    static let symbolCoreAudio = "arrow.clockwise"
+    static let symbolCoreAudioMelden = "bell"
     static let symbolAnmeldung = "person.crop.circle.badge.checkmark"
     static let symbolProtokoll = "doc.text"
     static let symbolUeber = "info.circle"
@@ -138,6 +140,11 @@ enum Kennung {
     /// Wahl projektDauerStandard (wie PROJEKT_STUMM_STANDARD im Hook-Skript)
     static let projektDauer = "projektDauer"
     static let projektDauerStandard = 60
+    /// UserDefaults: Mitteilung bei hängendem Core Audio an, und ob dieser Hänger gemeldet ist
+    static let coreAudioMelden = "coreAudioMelden"
+    static let coreAudioGemeldet = "coreAudioGemeldet"
+    /// Kennung der Mitteilung; eine neue ersetzt die alte
+    static let coreAudioMitteilung = "core-audio"
     /// Rechter Rand der Spalte im Menü „Projekte“ (bis wann stumm, wann zuletzt gesprochen)
     static let projektSpalte: CGFloat = 230
 }

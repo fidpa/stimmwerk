@@ -3726,7 +3726,8 @@ class Bundle(unittest.TestCase):
         tmp = tempfile.mkdtemp(prefix="ohnemodell")
         self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
         self.dienst.pfad = Path(tmp) / "s.sock"  # Zustandsdatei dorthin, nicht nach /tmp
-        with unittest.mock.patch.dict(sys.modules, {"mlx_audio.tts.audio_player": None}), \
+        module = {"mlx_audio": types.ModuleType("mlx_audio"), "mlx_audio.tts": None}
+        with unittest.mock.patch.dict(sys.modules, module), \
                 self.assertLogs("sprechdienst", "ERROR"):
             self.dienst._sprecher()
         self.assertEqual((self.dienst.zustand, self.dienst.atem), ("fehler", "ungeprüft"))

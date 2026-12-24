@@ -66,6 +66,8 @@ Schritt der Einrichtung ruft einen Befehl des Kerns auf und liest dessen JSON:
 | Menü „Gesprächsmodus“ > „Sprechmarke in Apps zeigen“ | `claude_sprechen.py marke an --json`, `marke aus --json`; eingetragen wird der Hook dazu in der Einrichtung („Sprechmarke in Apps zeigen können“, `eintragen --anzeige`) |
 | Menü „Gesprächsmodus“ > „Feste Ansagen“ | „Vorrätig halten“ `claude_sprechen.py vorrat an --json`, `vorrat aus --json`; „Letzte neu vertonen“ `vorrat letzte-neu --json`; „Alle neu vertonen“ `vorrat leeren --json` |
 | Menü „Verlauf“ | `claude_sprechen.py verlauf --json --anzahl 25`, ein Klick `nochmal --kennung …`, mit ⌥ `nochmal --ganz --kennung …` (die ganze Antwort; grau „nur Kurzfassung“, wo das Feld `ganz` falsch ist; ein Kern ohne das Feld zeigt keine Alternative), „Verlauf löschen …“ `verlauf --loeschen --json` |
+| „Core Audio neu starten …“, nur solange der Dienst es als hängend meldet | kein Befehl des Kerns: `osascript` mit dem Passwortdialog von macOS (`CoreAudio.swift`) |
+| Menü „Mitteilung, wenn Core Audio hängt“ | kein Befehl des Kerns: Mitteilungen von macOS (`CoreAudio.swift`) |
 | Menü „Prüfen“; beim Start Wahl des Kerns, Stimme und Tempo | `claude_sprechen.py pruefen --json` |
 
 **Welcher Kern spricht:** Zeigen die Hooks auf einen Klon (`hooks_kern` aus `pruefen --json`),
@@ -95,8 +97,9 @@ des Macs mit der App.
 Socket (Docstring von `werkzeuge/sprechdienst.py`); die App beobachtet diesen Ordner und
 `~/.cache/stimmwerk/stumm`, statt im Takt zu fragen. Die vier Pfeifen stehen als Umriss für
 „aus“, gefüllt für „bereit“, mit Punkt für „lädt“ oder „spricht“, mit Schrägstrich für „stumm“,
-mit Ausrufezeichen rechts oben, solange der Dienst seine Tonausgabe als gestört meldet; die
-Statuszeile nennt dann die Uhrzeit, ab der Antworten auf diesem Mac still bleiben.
+mit Ausrufezeichen rechts oben, solange der Dienst seine Tonausgabe als gestört oder Core Audio als
+hängend meldet; die Statuszeile nennt dann die Uhrzeit, ab der Antworten auf diesem Mac still
+bleiben, oder „Core Audio hängt, hier kommt kein Ton“.
 Hat der Stummschalter eine Frist (`/sprechen stumm 30m`), heißt der Menüeintrag etwa „Stumm bis
 17:30“. Zur Frist löscht niemand die Datei; die App liest sie dann einmal neu, mit einem Timer
 auf die Wanduhr, der den Ruhezustand übersteht, und nach dem Aufwachen. Eine abgelaufene Frist
@@ -111,6 +114,18 @@ mit einem Stand vor v0.34.0 kennt die Frist nicht und bleibt danach stumm, bis e
 dort spielt oder „Stumm“ es wieder laut schaltet. Zeigen die Hooks auf einen Klon, der die Dauer
 noch nicht kennt, meldet die App das, statt still nichts zu tun. Welche Geräte ssh nicht erreicht
 hat, zeigt das Menü nicht; das steht in `wiedergabe.log`.
+
+**Hängendes Core Audio:** Antwortet der Tondienst von macOS (coreaudiod) nicht, klingt auf dem Mac
+nichts mehr, und ein Neustart des Sprechdienstes hilft nicht. Der Dienst stellt das fest und
+schreibt es als `core_audio` in die Zustandsdatei. Dann steht unter der Statuszeile „Core Audio neu
+starten …“. Der Eintrag warnt zuerst, denn der Neustart kappt laufende Anrufe und Aufnahmen; danach
+fragt macOS nach dem Passwort. Die App sieht und speichert es nicht. Der Befehl ist ein fester Text:
+Er beendet coreaudiod mit SIGTERM, wartet bis zu 5 s und nimmt SIGKILL nur, wenn derselbe Prozess
+noch läuft; macOS startet ihn von selbst neu. Von sich aus startet die App coreaudiod nie neu.
+„Mitteilung, wenn Core Audio hängt“ ist ab Werk aus. Beim Einschalten fragt macOS nach der Erlaubnis;
+danach kommt je Hänger eine Mitteilung ohne Ton, solange die App läuft. Meldet ein Dienst, dass Core
+Audio wieder antwortet, verschwindet sie. Ob der Passwortdialog erscheint, während coreaudiod hängt,
+ist nicht erprobt; der Befehl fürs Terminal steht in `pruefen`.
 
 **Lautstärke:** Der Regler oben im Menü stellt nur die Stimme von Stimmwerk leiser, nicht die
 Lautstärke des Macs. Er schreibt über `lautstaerke` eine Zahl von 0 bis 100 nach

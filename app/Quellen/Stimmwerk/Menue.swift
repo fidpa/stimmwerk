@@ -58,6 +58,15 @@ final class Menue: NSObject, NSMenuDelegate {
                                                   #selector(kurzbefehleEinrichten),
                                                   Kennung.symbolEinrichten)
     private var kurzbefehleLaeuft = false
+    /// Nur sichtbar, solange der Dienst Core Audio als hängend meldet (CoreAudio.swift)
+    private lazy var coreAudioEintrag = eintrag(Texte.coreAudioNeustart,
+                                                #selector(coreAudioNeuStarten),
+                                                Kennung.symbolCoreAudio)
+    private var coreAudioLaeuft = false
+    private let mitteilung = CoreAudioMitteilung()
+    private lazy var mitteilungEintrag = eintrag(Texte.coreAudioMelden,
+                                                 #selector(mitteilungSchalten),
+                                                 Kennung.symbolCoreAudioMelden)
     private let stimmenMenue = NSMenu()
     private let tempoMenue = NSMenu()
     /// Einträge, deren Titel den geltenden Wert zeigt („Stimme: kollegin“)
@@ -93,7 +102,11 @@ final class Menue: NSObject, NSMenuDelegate {
                                               Kennung.symbolAnmeldung)
 
     func starten() {
-        zustand.geaendert = { [weak self] in self?.symbolSetzen() }
+        zustand.geaendert = { [weak self] in
+            self?.symbolSetzen()
+            self?.coreAudioAnzeigen()
+        }
+        mitteilung.geaendert = { [weak self] in self?.coreAudioAnzeigen() }
         zustand.beobachten()
         symbolSetzen()
         item.menu = menueBauen()
@@ -142,6 +155,8 @@ final class Menue: NSObject, NSMenuDelegate {
         statuszeile.isEnabled = false
         Menue.symbol(statuszeile, Kennung.symbolStatus)
         menue.addItem(statuszeile)
+        coreAudioEintrag.isHidden = true
+        menue.addItem(coreAudioEintrag)
         menue.addItem(.separator())
         menue.addItem(lautstaerkeEintrag())
         menue.addItem(stummEintrag)
@@ -172,6 +187,7 @@ final class Menue: NSObject, NSMenuDelegate {
         daempfungZeile = zeile
         menue.addItem(zeile)
         menue.addItem(kurzbefehleEintrag)
+        menue.addItem(mitteilungEintrag)
         let modusMenue = NSMenu()
         markeEintrag.toolTip = Texte.markeHilfe
         modusMenue.addItem(markeEintrag)
@@ -293,6 +309,19 @@ final class Menue: NSObject, NSMenuDelegate {
         }
     }
 
+    /// Eintrag zum Neustart und Schalter der Mitteilung; meldet den Hänger, wenn sie an ist
+    private func coreAudioAnzeigen() {
+        coreAudioEintrag.isHidden = zustand.coreAudioHaengt != true
+        coreAudioEintrag.isEnabled = !coreAudioLaeuft
+        coreAudioEintrag.action = coreAudioLaeuft ? nil : #selector(coreAudioNeuStarten)
+        let gesperrt = mitteilung.an && mitteilung.verweigert
+        mitteilungEintrag.state = mitteilung.an && !gesperrt ? .on : .off
+        mitteilungEintrag.title = gesperrt ? Texte.coreAudioMeldenAus : Texte.coreAudioMelden
+        mitteilungEintrag.toolTip = gesperrt ? Texte.coreAudioMeldenVerweigert
+            : Texte.coreAudioMeldenHilfe
+        mitteilung.abgleichen(zustand.coreAudioHaengt)
+    }
+
     /// Für das Ende der App: Wache beenden und den Tap auflösen
     func vorEnde() {
         daempfer.beendenVorEnde()
@@ -320,6 +349,8 @@ final class Menue: NSObject, NSMenuDelegate {
         // Der Schalter kann auch im Terminal gewechselt haben
         daempfer.abgleichen()
         daempfenAnzeigen()
+        coreAudioAnzeigen()
+        mitteilung.erlaubnisLesen()
         anmeldeEintrag.state = SMAppService.mainApp.status == .enabled ? .on : .off
         let wahltaste = NSEvent.modifierFlags.contains(.option)
         dienstBeendenEintrag.isHidden = !wahltaste
@@ -773,6 +804,11 @@ final class Menue: NSObject, NSMenuDelegate {
             lage = Texte.ausgabeGestoert(seit)
             hilfe = Texte.ausgabeGestoertHilfe
         }
+        // Hängt coreaudiod selbst, hilft „Dienst beenden“ nicht
+        if (status["core_audio"] as? [String: Any])?["haengt"] as? Bool == true {
+            lage = Texte.coreAudioStatus
+            hilfe = Texte.coreAudioStatusHilfe
+        }
         let version = status["version"] as? String ?? ""
         let ausApp = (status["kern"] as? String ?? "").contains(".app/Contents/Resources/")
         // Sichtbar nur der Zustand; Stand und Herkunft des Kerns für die Fehlersuche im Tooltip
@@ -940,6 +976,44 @@ final class Menue: NSObject, NSMenuDelegate {
                 self.melden(Texte.fehlerTitel,
                             lauf.rc == 2 ? Texte.daempfenKernZuAlt : lauf.meldung)
             }
+        }
+    }
+
+    /// coreaudiod auf Klick neu starten: erst die Warnung, dann der Passwortdialog von macOS. Ob
+    /// es half, sagt danach der Dienst; die App meldet nur Abbruch und Fehler
+    @objc private func coreAudioNeuStarten() {
+        guard !coreAudioLaeuft else { return }
+        let alarm = NSAlert()
+        alarm.alertStyle = .warning
+        alarm.messageText = Texte.coreAudioNeustartTitel
+        alarm.informativeText = Texte.coreAudioNeustartText
+        alarm.addButton(withTitle: Texte.neuStarten)
+        alarm.addButton(withTitle: Texte.abbrechen)
+        NSApp.activate(ignoringOtherApps: true)
+        guard alarm.runModal() == .alertFirstButtonReturn else { return }
+        // Während der Warnung kann es sich gelöst haben; dann kappte der Neustart nur den Ton
+        zustand.lesen()
+        guard zustand.coreAudioHaengt == true else { return }
+        coreAudioLaeuft = true
+        coreAudioAnzeigen()
+        Aufruf.starten(CoreAudioNeustart.prozess()) { lauf in
+            self.coreAudioLaeuft = false
+            self.coreAudioAnzeigen()
+            if lauf.rc == 0 { return }
+            if CoreAudioNeustart.abgebrochen(lauf) {
+                self.melden(Texte.coreAudioAbgebrochen, "")
+            } else if lauf.fehler.contains("(\(CoreAudioNeustart.nichtGefunden))") {
+                self.melden(Texte.fehlerTitel, Texte.coreAudioFehlt)
+            } else {
+                self.melden(Texte.fehlerTitel, "\(lauf.meldung)\n\n\(Texte.coreAudioVonHand)")
+            }
+        }
+    }
+
+    @objc private func mitteilungSchalten() {
+        mitteilung.schalten { grund in
+            self.coreAudioAnzeigen()
+            if let grund { self.melden(Texte.coreAudioMelden, grund) }
         }
     }
 

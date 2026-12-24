@@ -6,6 +6,35 @@ dokumentiert.
 Das Format orientiert sich an [Keep a Changelog](https://keepachangelog.com/de/1.1.0/),
 und dieses Projekt folgt [Semantic Versioning](https://semver.org/lang/de/).
 
+## [0.57.0] - 2026-12-24: Hängt Core Audio, liefert der Dienst weiter und meldet es
+
+### Hinzugefügt
+
+- **Hängt Core Audio, liefert der Sprechdienst weiter an andere Geräte.** Er lädt das Modell jetzt
+  getrennt von der Tonausgabe. Am 24.12.2026 hing coreaudiod von 01:47 bis 09:25 Uhr, und auch die
+  zehn Antworten für andere Geräte blieben stumm. Antworten auf dem Mac selbst warten bis zu 5
+  Minuten, Rückfragen bis zu 30; `--warten` endet mit Fehler.
+- **Der Dienst prüft, ob Core Audio antwortet, und meldet einen Hänger nach gut 45 Sekunden**, im
+  Protokoll, in `--status` (Feld `core_audio`), in `pruefen` und am Symbol der App. Die Meldung
+  bleibt, bis Core Audio wirklich wieder antwortet. `pruefen` nennt sie auch für einen entfernten
+  Rechner.
+- **Mac-App: „Core Audio neu starten …“**, sichtbar nur bei einem Hänger, mit Warnung und dem
+  Passwortdialog von macOS. Von selbst startet Stimmwerk Core Audio nie neu.
+- **Mac-App: „Mitteilung, wenn Core Audio hängt“**, ab Werk aus, eine Mitteilung je Hänger.
+- `werkzeuge/mikrofon.py --probe` prüft, ob Core Audio antwortet.
+
+Geprüft ist das mit einem künstlich blockierten Laden der Tonausgabe, noch nicht an einem echten
+Hänger von coreaudiod. Offen ist vor allem, ob der Passwortdialog dabei erscheint; den Befehl fürs
+Terminal nennt `pruefen`.
+
+### Geändert
+
+- **`--status` nennt einen Hänger beim Laden unter `core_audio` statt als `"stillstand": "laden"`**,
+  das es nur in 0.56.0 gab. `pruefen` versteht beides.
+- **Lässt sich die Tonausgabe nicht laden, etwa weil PortAudio fehlt, bleibt der Dienst für
+  Lieferungen bereit.** Bisher meldete er „Modell nicht ladbar“ und wies alles ab. Den Grund nennen
+  `--status` und `pruefen`, der nächste lokale Auftrag versucht es neu.
+
 ## [0.56.0] - 2026-12-24: Weniger stille Fehler in Hörfassung, Dienst und Mac-App
 
 ### Hinzugefügt
@@ -1980,6 +2009,7 @@ es die Referenz bei jedem Satz neu kodiert.
 - **Test der Hörfassung** mit einem selbst erzeugten Test-PDF und erwarteter Ausgabe von
   `hoerfassung.py` und `pruefen.py`, als eigener Job in der CI
 
+[0.57.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.57.0
 [0.56.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.56.0
 [0.55.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.55.0
 [0.54.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.54.0

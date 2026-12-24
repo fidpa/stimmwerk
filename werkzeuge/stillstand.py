@@ -15,6 +15,12 @@ auf.
 Im Prozess lässt sich ein Hänger nicht lösen (an einem davon gemessen): Ein Signal beendet den
 Aufruf nicht, ein zweiter Stream hängt ebenfalls, Pa_Terminate auch, und damit jedes Ende über
 sys.exit, weil sounddevice es dort aufruft. Es bleibt os._exit und ein neuer Prozess.
+
+Hängt nicht der Aufruf, sondern coreaudiod selbst (24.12.2026, von 01:47 bis 09:25 Uhr), hilft auch
+ein neuer Prozess nicht. Ob das so ist, fragt CoreAudio in einem eigenen Prozess (mikrofon.py
+--probe). Der Dienst meldet es und liefert weiter an andere Geräte; neu starten kann coreaudiod nur
+jemand mit Administratorrechten, und Stimmwerk tut es nie von selbst: Ob gerade jemand telefoniert
+oder aufnimmt, weiß nur coreaudiod.
 """
 
 import faulthandler
@@ -39,12 +45,16 @@ AUFRUF_FRIST = 10.0
 # So lange darf ein Auftrag, den der Dienst selbst spielt, ohne Fortschritt bleiben: kein Satz und
 # kein Block gerechnet, keiner an das Gerät gegeben
 FORTSCHRITT_FRIST = 60.0
-# Beim Laden: So lange darf der Import von sounddevice samt der Wahl des Ausgabegeräts dauern, bis
-# der Dienst es meldet. Pa_Initialize wartet dort ohne Frist auf coreaudiod. Neu gestartet wird
-# dann nicht: Am 24.12.2026 hing auch jeder neue Prozess an derselben Stelle, und der wartende lud
-# von selbst weiter, sobald coreaudiod neu gestartet war (nach 641 s)
-LADEN_MELDEN = 30.0
-LADEN = "laden"  # Name dieses Stillstands im Status
+# So lange wartet der Dienst nach dem Laden auf den Import der Tonausgabe, der auf coreaudiod warten
+# kann; danach bedient er Lieferungen ohne sie. Ab dann gilt coreaudiod auch als verdächtig. Von 431
+# Ladevorgängen dauerten 95 % höchstens 9,5 s, samt Modell
+TON_WARTEN = 10.0
+# Probe, ob coreaudiod antwortet: Eine Antwort bis PROBE_LANGSAM heißt gesund (gemessen 0,3 bis
+# 0,4 s, 3 bis 8 s kommen auch ohne Hänger vor), keine bis PROBE_FRIST heißt, es hängt. Einzelne
+# Aufrufe laufen in Core Audio nach 30 s ab, die Frist liegt dahinter
+PROBE_LANGSAM = 10.0
+PROBE_FRIST = 35.0
+PROBE_RUHE = 30.0  # Sekunden vom Ende einer Probe bis zur nächsten, solange der Verdacht bleibt
 RUNDE = 1.0  # Sekunden zwischen zwei Blicken der Aufsicht
 # Höchstens so viele Neustarts in NEUSTART_FENSTER Sekunden; danach startet erst der nächste Auftrag
 # wieder einen Dienst
@@ -61,6 +71,92 @@ MITSCHNITT_FRIST = 15.0
 AUFSICHT_WARTEN = MITSCHNITT_FRIST + 5.0
 TERM_WARTEN = 5.0  # Sekunden nach SIGTERM bis SIGKILL
 KILL_WARTEN = 3.0
+
+
+class CoreAudio:
+    """Ob coreaudiod antwortet, gefragt über eine Probe in einem eigenen Prozess. runde() läuft im
+    Takt der Aufsicht und wartet nie. haengt ist None (unbekannt), False (antwortet) oder True, und
+    True endet nur mit einer Probe, die rechtzeitig antwortet: Der Import der Tonausgabe kehrte am
+    24.12.2026 zweimal zurück, während coreaudiod weiter hing.
+
+    Es läuft höchstens eine Probe. Hängt sie, bleibt sie stehen, bis sie zurückkehrt; dann prüft
+    eine frische nach. Regelmäßig beendete Proben könnten den Hänger verschlimmern (JUCE, Issue
+    1686: ein getöteter Client verklemmte coreaudiod). Endet der Dienst, endet sie selbst."""
+
+    def __init__(self, befehl: list[str]):
+        self.befehl = befehl
+        self.haengt: bool | None = None
+        self.seit = 0.0  # Beginn des Hängers (monotonic)
+        self._probe: subprocess.Popen | None = None
+        self._beginn = 0.0  # Start der laufenden Probe
+        self._naechste = 0.0  # frühester Start der nächsten
+        self._spaete = 0  # Proben in Folge, die spät mit einem Fehler endeten
+        self._gescheitert = False  # sofortiger Fehler schon im Protokoll
+
+    def offen(self) -> bool:
+        """Hängt coreaudiod, oder ist eine Probe noch ohne Antwort?"""
+        return bool(self.haengt) or self._probe is not None
+
+    def gesund(self) -> None:
+        """coreaudiod hat geantwortet."""
+        if self.haengt:
+            log.warning("Core Audio antwortet wieder nach %d s", time.monotonic() - self.seit)
+        self.haengt, self.seit, self._spaete, self._gescheitert = False, 0.0, 0, False
+
+    def _urteil(self, seit: float) -> None:
+        if self.haengt:
+            return
+        self.haengt, self.seit = True, seit
+        log.error("Core Audio antwortet seit %d s nicht, hier klingt nichts; Lieferungen an andere "
+                  "Geräte laufen weiter. Neu starten: sudo killall coreaudiod",
+                  time.monotonic() - seit)
+
+    def runde(self, verdacht_seit: float) -> None:
+        """verdacht_seit: seit wann etwas auf einen Hänger deutet (monotonic), 0 ohne Verdacht."""
+        jetzt = time.monotonic()
+        if self._probe is not None:
+            rc, dauer = self._probe.poll(), jetzt - self._beginn
+            if rc is None:
+                if dauer >= PROBE_FRIST:
+                    self._urteil(min(self._beginn, verdacht_seit or self._beginn))
+                return
+            self._probe = None
+            self._auswerten(rc, dauer, verdacht_seit)
+        if (verdacht_seit or self.haengt or self._spaete) and jetzt >= self._naechste:
+            self._starten()
+
+    def _auswerten(self, rc: int, dauer: float, verdacht_seit: float) -> None:
+        if dauer >= PROBE_LANGSAM:
+            # Spät: gleich noch einmal. Auch ein Neustart von coreaudiod beendet eine wartende
+            # Probe mit einem Fehler, erst der zweite in Folge zählt
+            self._naechste = 0.0
+            self._spaete = self._spaete + 1 if rc else 0
+            if self._spaete >= 2:
+                self._urteil(min(self._beginn, verdacht_seit or self._beginn))
+            return
+        self._naechste = time.monotonic() + PROBE_RUHE
+        if rc == 0:
+            self.gesund()
+            return
+        self._unbekannt(f"Exit {rc}")
+
+    def _unbekannt(self, grund: str) -> None:
+        self._spaete = 0
+        if not self.haengt:
+            self.haengt = None
+        if not self._gescheitert:
+            self._gescheitert = True
+            log.warning("Ob Core Audio antwortet, ist unbekannt: Probe gescheitert (%s)", grund)
+
+    def _starten(self) -> None:
+        self._beginn = time.monotonic()
+        try:
+            self._probe = subprocess.Popen([*self.befehl, str(os.getpid())],
+                                           stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                           stderr=subprocess.DEVNULL)
+        except OSError as e:
+            self._naechste = self._beginn + PROBE_RUHE
+            self._unbekannt(str(e))
 
 
 def mitschnitt(ordner: Path) -> Path | None:
