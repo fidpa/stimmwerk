@@ -418,6 +418,13 @@ _fristen_stand: dict[str, tuple] = {}
 # "<8 Hex> <Epoch-ms des Aufrufs>", wie im Hook-Skript. Der Dienst schreibt je Auftrag eine Zeile
 # Eingang und eine Endzeile Auftrag ins Protokoll; ein Wert, der nicht passt, bleibt leer
 KETTE_VARIABLE = "SPRECHEN_KETTE"
+# Merkmal eines Aufrufs mit --liefern, der den Ton erst ganz einsammelt (claude_sprechen.py datei
+# auf einem Gerät ohne .venv): Fehlt das Ende, soll er scheitern. Ein Player dagegen spielt schon,
+# dort bleibt es bei Exit 0
+GANZ_VARIABLE = "SPRECHEN_GANZER_TON"  # wie im Hook-Skript
+# Steht hinter dem Ton eines vollständigen Auftrags, wenn die Anfrage schluss trägt. Am Ende der
+# Verbindung allein ist ein Abbruch (Stopp, Fehler beim Rechnen) nicht zu erkennen
+SCHLUSS = b"\x00stimmwerk-ende\x00"
 KETTE_MUSTER = re.compile(r"[0-9a-f]{8} \d{13}")
 # Erste Probe über diesem Betrag gilt als hörbar (-40 dBFS). Gemessen am 07.12.2026: Die Stille
 # vor der Stimme liegt bei höchstens 0,0002, der Einsatz steigt binnen 15 ms über 0,01
@@ -1612,6 +1619,7 @@ class Dienst:
         self.portaudio_haengt = False
         self._portaudio_seit = 0.0  # Beginn des Neustarts, der hing (monotonic)
         self._beaufsichtigt = False  # _aufsicht läuft
+        self._ton_laden = 0.0  # Beginn des Imports der Tonausgabe beim Laden (monotonic); 0: nicht
         # Aufsicht (_aufsicht, stillstand.py): letzter Fortschritt des Sprechers, angenommene
         # Aufträge ohne Endzeile (auch die, die vor der Warteschlange auf die Player-Sperre
         # warten), Zeitpunkt des letzten Stopps für alle, Zeiten der Neustarts (Epoch-s) und
@@ -1823,6 +1831,8 @@ class Dienst:
                 return {"ok": False, "fehler": str(e)}
             return {"ok": True, "getroffen": self._stoppen(quelle, sonst_aktuell)}
         if cmd == "beenden":
+            if anfrage.get("nur_fehler") is True and self.zustand != "fehler":
+                return {"ok": False, "fehler": "Der Dienst hat keinen Ladefehler"}
             # Begrenzt: Hängt die Tonausgabe, ist die Player-Sperre nicht zu bekommen
             _begrenzt(self._stoppen, BEENDEN_STOPP)
             self.ende.set()
@@ -1896,7 +1906,7 @@ class Dienst:
             self._abloesen(auftrag)
         if liefern:
             return self._liefern(auftrag, conn)
-        self.auftraege.put(auftrag)
+        self._einreihen(auftrag)
         if auftrag.beobachtet:
             threading.Thread(target=self._ergebnis_abwarten, name="ergebnis", daemon=True,
                              args=(auftrag, ErgebnisLeser(ergebnis_datei, ergebnis_id,
@@ -1908,11 +1918,21 @@ class Dienst:
             return {"ok": True, "auftrag": auftrag.ergebnis}
         return {"ok": True, "warteschlange": self.auftraege.qsize()}
 
+    def _einreihen(self, auftrag: Auftrag) -> None:
+        self.auftraege.put(auftrag)
+        if self.zustand == "fehler":
+            # Das Laden scheiterte seit der Prüfung in _bearbeiten: Der Sprecher ist beendet und
+            # hat die Schlange womöglich schon geleert, der Auftrag bliebe für immer darin
+            self._stoppen()
+
     def _liefern(self, auftrag: Auftrag, conn: socket.socket) -> None:
         """Kopfzeile senden, Auftrag einreihen und die Verbindung offen halten, bis der
         Sprecher den Ton gesendet hat. Danach schliesst _verbindung sie, und der Aufrufer
         erkennt am Dateiende, dass nichts mehr kommt."""
         kopf = {"ok": True, "format": "s16le", "rate": qwen.SAMPLE_RATE, "kanaele": 1}
+        schluss = auftrag.anfrage.get("schluss") is True
+        if schluss:
+            kopf["schluss"] = True  # ein älterer Dienst kennt das Feld nicht
         try:
             conn.sendall((json.dumps(kopf) + "\n").encode())
         except OSError:
@@ -1921,10 +1941,15 @@ class Dienst:
         # Ein Stueck Audio kann laenger dauern als die 10 s fuer Anfragen, und sendall
         # wartet, solange der Aufrufer nicht liest
         conn.settimeout(LIEFERN_TIMEOUT)
-        self.auftraege.put(auftrag)
+        self._einreihen(auftrag)
         while not auftrag.fertig.wait(1.0):
             if self.ende.is_set():
                 break
+        if schluss and auftrag.fertig.is_set() and not auftrag.ergebnis.get("abgebrochen"):
+            try:
+                conn.sendall(SCHLUSS)
+            except OSError:
+                pass  # der Aufrufer ist fort
         return None
 
     # Messpunkte der Kette: je Auftrag eine Zeile beim Eingang und genau eine am Ende, auch ohne
@@ -2095,7 +2120,10 @@ class Dienst:
                         # Das Ergebnis teilt sie mit dem Original, dort stand noch nicht
                         # abgebrochen; --warten meldete sonst eine fertige Antwort
                         wartend.ergebnis["abgebrochen"] = True
-                    # Nach einem Ladefehler leert dieser Stopp die Schlange
+                    # Nach einem Ladefehler leert dieser Stopp die Schlange; mit dem Grund, sonst
+                    # hielte --warten den Auftrag für gestoppt
+                    if self.zustand == "fehler":
+                        wartend.ergebnis["fehler"] = self.fehler
                     self._ende(wartend, "fehler" if self.zustand == "fehler" else "gestoppt")
                     wartend.fertig.set()
                 aktuell = self.aktuell
@@ -2270,10 +2298,13 @@ class Dienst:
             # Schwere Importe erst hier: Der Socket steht dann schon, und der Aufrufer
             # muss nicht auf das Laden warten. Unter Windows spielt der Dienst nicht selbst ab
             if not WINDOWS:
+                self._ton_laden = time.monotonic()
                 from mlx_audio.tts.audio_player import AudioPlayer
+                self._ton_laden = 0.0
 
             model = self.modell = qwen.modell_laden()
         except Exception as e:  # jeder Ladefehler soll beim Aufrufer ankommen
+            self._ton_laden = 0.0
             self.zustand, self.fehler = "fehler", f"Modell nicht ladbar: {e}"
             # atem.py lädt erst nach dem Modell; ob es da ist, weiß der Dienst hier nicht
             self.atem = "ungeprüft"
@@ -2289,7 +2320,9 @@ class Dienst:
         self.nach_laden = True
         self.ladezeit = time.monotonic() - start
         if not WINDOWS:
+            self._ton_laden = time.monotonic()
             ausgabe_waehlen()
+            self._ton_laden = 0.0
             self.player = mit_lautstaerke(AudioPlayer)(sample_rate=qwen.SAMPLE_RATE)
             self.player.neu_starten = self._portaudio_neu
             self.player.geoeffnet = self._ausgabe_geoeffnet
@@ -2407,7 +2440,8 @@ class Dienst:
     def _stillstand(self, frist: float = stillstand.AUFRUF_MELDEN) -> dict | None:
         """Ob der Dienst steht: {"aufruf", "seit_s"}, sonst None. aufruf nennt den Aufruf an die
         Tonausgabe, der seit frist Sekunden nicht zurückkam (starten, beenden, abbrechen),
-        "neustart", wenn der von PortAudio hing (er hat mit PORTAUDIO_FRIST schon gewartet), oder
+        "neustart", wenn der von PortAudio hing (er hat mit PORTAUDIO_FRIST schon gewartet),
+        "laden", wenn die Tonausgabe beim Laden seit LADEN_MELDEN nicht antwortet, oder
         "auftrag", wenn der laufende Auftrag seit FORTSCHRITT_FRIST nicht weiterkommt. Nimmt
         keine Sperre, denn die des Players hält gerade der hängende Thread. Ein Auftrag, der auf
         die Sperre des Geräts oder das Ende der Pause wartet, steht nicht; bei einem gelieferten
@@ -2415,6 +2449,8 @@ class Dienst:
         jetzt = time.monotonic()
         if self.portaudio_haengt:
             return {"aufruf": "neustart", "seit_s": round(jetzt - self._portaudio_seit)}
+        if (beginn := self._ton_laden) and jetzt - beginn >= stillstand.LADEN_MELDEN:
+            return {"aufruf": stillstand.LADEN, "seit_s": round(jetzt - beginn)}
         aufrufe = getattr(self.player, "aufrufe", None)
         if isinstance(aufrufe, dict):
             for name, beginn in list(aufrufe.values()):
@@ -2431,15 +2467,22 @@ class Dienst:
 
     def _aufsicht(self) -> None:
         """Eigener Thread, solange der Dienst läuft: meldet einen Stillstand in der Zustandsdatei
-        (Symbol der App) und startet den Dienst ab AUFRUF_FRIST neu (_erholen)."""
+        (Symbol der App) und startet den Dienst ab AUFRUF_FRIST neu (_erholen). Beim Laden meldet
+        er nur (LADEN_MELDEN)."""
         gemeldet = False
         self._beaufsichtigt = True
         while not self.ende.wait(stillstand.RUNDE):
-            steht = self._stillstand() is not None
+            stand = self._stillstand()
+            steht = stand is not None
+            laden = steht and stand["aufruf"] == stillstand.LADEN
             if steht != gemeldet:
                 gemeldet = steht
                 self._zustand_melden()
-            befund = self._stillstand(stillstand.AUFRUF_FRIST) if steht else None
+                if laden:
+                    log.error("Tonausgabe antwortet beim Laden seit %d s nicht, %d Auftrag/Aufträge "
+                              "warten; der Dienst lädt weiter, sobald Core Audio antwortet",
+                              stand["seit_s"], len(self._angenommen))
+            befund = self._stillstand(stillstand.AUFRUF_FRIST) if steht and not laden else None
             if befund is not None:
                 self._erholen(befund)
 
@@ -3943,11 +3986,13 @@ def senden(anfrage: dict, timeout: float | None = 10.0) -> dict:
         return json.loads(_zeile_lesen(s) or "{}")
 
 
-def empfangen(anfrage: dict, ausgabe, gezaehlt: list | None = None) -> int:
+def empfangen(anfrage: dict, ausgabe, gezaehlt: list | None = None,
+              kopfzeile: dict | None = None) -> int:
     """Auftrag mit liefern senden und den Ton nach ausgabe schreiben, bis der Dienst die
     Verbindung schliesst. Gedacht fuer einen Aufruf ueber ssh, dessen stdout ein Player auf
     einem anderen Geraet liest. gezaehlt bekommt die Bytes Ton angehängt, die ankamen: Null
-    heißt, der Dienst hat den Auftrag ohne Ton beendet (gestoppt, Projekt stumm)."""
+    heißt, der Dienst hat den Auftrag ohne Ton beendet (gestoppt, Projekt stumm). kopfzeile
+    bekommt die Felder der Kopfzeile."""
     with verbinden(None) as s:
         s.sendall(_anfrage_zeile({**anfrage, "liefern": True}))
         # Kopfzeile von Hand lesen: _zeile_lesen liest in grossen Stuecken und verschluckte
@@ -3963,6 +4008,8 @@ def empfangen(anfrage: dict, ausgabe, gezaehlt: list | None = None) -> int:
         if not antwort.get("ok"):
             log.error("%s", antwort.get("fehler", "unbekannter Fehler"))
             return 1
+        if kopfzeile is not None:
+            kopfzeile.update(antwort)
         try:
             # Was hinter der Kopfzeile schon mitkam, zuerst; dann lesen bis zum Ende. Meist
             # kommt die Kopfzeile allein, der erste Ton erst Sekunden spaeter
@@ -3989,17 +4036,34 @@ def empfangen(anfrage: dict, ausgabe, gezaehlt: list | None = None) -> int:
     return 0
 
 
+def ganz_holen(anfrage: dict) -> bytes | None:
+    """Den ganzen Ton eines Auftrags wie mit --liefern; None mit Meldung, wenn keiner kam oder
+    wenn er mitten im Text abbrach. Ein Dienst, der vor dem Update startete, sendet SCHLUSS nicht
+    und sagt das in der Kopfzeile; dann gilt wie früher das Ende der Verbindung."""
+    puffer, kopf = io.BytesIO(), {}
+    if empfangen({**anfrage, "schluss": True}, puffer, kopfzeile=kopf) != 0:
+        return None
+    ton = puffer.getvalue()
+    if kopf.get("schluss"):
+        if not ton.endswith(SCHLUSS):
+            log.error("Ton unvollständig: Der Auftrag wurde gestoppt oder scheiterte, siehe %s",
+                      DEFAULT_LOG)
+            return None
+        ton = ton[:-len(SCHLUSS)]
+    if not ton:
+        log.error("Kein Ton geliefert")
+        return None
+    return ton
+
+
 def datei_schreiben(anfrage: dict) -> Path | None:
     """Ton wie mit --liefern holen und als MP3 (über soundfile) in DATEI_ORDNER ablegen, kann
     libsndfile kein MP3, als WAV.
     Gedacht für Oberflächen, die eine Audiodatei in der Antwort abspielen, etwa auf dem
-    Handy. Dateien älter als DATEI_ALTER löscht dieser Aufruf; None, wenn kein Ton kam."""
-    puffer = io.BytesIO()
-    if empfangen(anfrage, puffer) != 0:
-        return None
-    pcm = puffer.getvalue()
-    if not pcm:
-        log.error("Kein Ton geliefert")
+    Handy. Dateien älter als DATEI_ALTER löscht dieser Aufruf; None, wenn kein oder nicht der
+    ganze Ton kam."""
+    pcm = ganz_holen(anfrage)
+    if pcm is None:
         return None
     DATEI_ORDNER.mkdir(parents=True, exist_ok=True)
     try:
@@ -4100,7 +4164,8 @@ def _dienst_prozess(logdatei, nachfolger_leerlauf: float | None = None) -> None:
     # Ohne Merkmal und Kennung des Auftrags, der den Dienst startet: Beide gelten je Auftrag
     # (Felder projekt, herkunft und kette)
     env = {k: v for k, v in os.environ.items()
-           if k not in (PROJEKT_VARIABLE, HERKUNFT_VARIABLE, KETTE_VARIABLE, ZWISCHEN_VARIABLE)}
+           if k not in (PROJEKT_VARIABLE, HERKUNFT_VARIABLE, KETTE_VARIABLE, ZWISCHEN_VARIABLE,
+                        GANZ_VARIABLE)}
     env["HF_HUB_VERBOSITY"] = "error"
     if nachfolger_leerlauf is not None:
         env[stillstand.NACHFOLGER] = "1"
@@ -4119,12 +4184,28 @@ def _dienst_prozess(logdatei, nachfolger_leerlauf: float | None = None) -> None:
                          creationflags=flags, env=env)
 
 
+def _nach_ladefehler_beenden(pfad: Path) -> bool:
+    """Ein Dienst, der sein Modell nicht laden konnte, weist jeden Auftrag ab. Er bleibt stehen,
+    damit Status, pruefen und App den Grund zeigen; der nächste Auftrag ersetzt ihn, denn die
+    Ursache (volle Grafikkarte, Start in einer Sandbox) kann weg sein. True, wenn er endete.
+    nur_fehler: Zwei Aufrufe zugleich dürfen nicht den Nachfolger des jeweils anderen beenden."""
+    try:
+        if senden({"cmd": "status"}, timeout=2.0).get("zustand") != "fehler":
+            return False
+        if not senden({"cmd": "beenden", "nur_fehler": True}, BEENDEN_ANTWORT).get("ok"):
+            return False
+    except (OSError, ValueError):
+        return False  # hängt oder endet gerade; der Auftrag selbst meldet es
+    log.warning("Dienst mit Ladefehler beendet, neuer Versuch")
+    return ende_abwarten(pfad)
+
+
 def dienst_starten(warten: bool = True, gestartet: list | None = None) -> bool:
     """Dienst im Hintergrund starten, falls er nicht läuft; True, sobald er erreichbar ist.
     Ohne warten kehrt der Aufruf gleich nach dem Start zurück (--vorstart). gestartet bekommt
     True angehängt, wenn dieser Aufruf ihn starten musste (Messpunkt der Kette)."""
     pfad = socket_pfad()
-    if _erreichbar(pfad):
+    if _erreichbar(pfad) and not _nach_ladefehler_beenden(pfad):
         return True
     if gestartet is not None:
         gestartet.append(True)
@@ -4377,6 +4458,13 @@ def main() -> int:
         kennung = fremden_auftrag_merken(text, args.stimme, args.quelle, args.ansage, herkunft)
         gezaehlt: list = []
         try:
+            if os.environ.get(GANZ_VARIABLE) == "1":
+                ton = ganz_holen(anfrage)
+                if ton is None:
+                    return 1
+                sys.stdout.buffer.write(ton)
+                sys.stdout.buffer.flush()
+                return 0
             rc = empfangen(anfrage, sys.stdout.buffer, gezaehlt)
         except (OSError, ValueError) as e:
             log.error("Dienst antwortet nicht: %s", e)
@@ -4414,7 +4502,11 @@ def main() -> int:
         log.error("%s", antwort.get("fehler", "unbekannter Fehler"))
         return 1
     if args.warten:
-        print(json.dumps(antwort.get("auftrag", {}), ensure_ascii=False))
+        ergebnis = antwort.get("auftrag") or {}
+        print(json.dumps(ergebnis, ensure_ascii=False))
+        if ergebnis.get("fehler"):
+            log.error("%s", ergebnis["fehler"])
+            return 1
     return 0
 
 

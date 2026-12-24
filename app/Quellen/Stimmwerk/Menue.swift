@@ -829,8 +829,8 @@ final class Menue: NSObject, NSMenuDelegate {
     /// Ergebnis von einstellen --json: der Wert, der danach für den Stop-Hook gilt (nil: nicht
     /// gesetzt), und ob er der gewählte ist. Ein Kern vor v0.28.0 liefert kein gilt; dann gilt
     /// der gewählte Wert, wenn nichts überstimmt, sonst bleibt der bisherige
-    private static func eingestellt(_ json: [String: Any], gewaehlt: String?,
-                                    bisher: String?) -> (gilt: String?, wirkt: Bool) {
+    static func eingestellt(_ json: [String: Any], gewaehlt: String?,
+                            bisher: String?) -> (gilt: String?, wirkt: Bool) {
         let quellen = json["ueberstimmt"] as? [String] ?? []
         let gilt = json.keys.contains("gilt") ? json["gilt"] as? String
             : (quellen.isEmpty ? gewaehlt : bisher)
@@ -1068,7 +1068,10 @@ final class Menue: NSObject, NSMenuDelegate {
                 let vorsatz = ["fehler": "FEHLER: ", "hinweis": "Hinweis: "][z["stufe"] as? String ?? ""]
                 return "\(z["bereich"] ?? ""): \(vorsatz ?? "")\(z["text"] ?? "")"
             }
-            let probleme = json["probleme"] as? Int ?? 0
+            // Ohne das Feld lief die Prüfung nicht, etwa weil der eingetragene Klon fort ist
+            guard let probleme = json["probleme"] as? Int else {
+                return self.melden(Texte.fehlerTitel, lauf.meldung)
+            }
             self.melden(Texte.pruefenTitel,
                         ([probleme == 0 ? Texte.pruefenAllesDa : Texte.pruefenProbleme(probleme)]
                          + zeilen).joined(separator: "\n"))
@@ -1079,9 +1082,13 @@ final class Menue: NSObject, NSMenuDelegate {
         let bundle = Kern.bundle
         Aufruf.starten(bundle.prozess(bundle.hookSkript, ["austragen", "--json"])) { lauf in
             let json = lauf.json
+            guard lauf.rc == 0 else {
+                let konflikte = json["konflikte"] as? [String] ?? []
+                return self.melden(Texte.fehlerTitel, konflikte.isEmpty
+                    ? lauf.meldung : konflikte.joined(separator: "\n"))
+            }
             guard json["aenderung"] as? Bool == true else {
-                return self.melden(Texte.entfernenTitel,
-                                   json.isEmpty ? lauf.meldung : Texte.entfernenNichts)
+                return self.melden(Texte.entfernenTitel, Texte.entfernenNichts)
             }
             let alarm = NSAlert()
             alarm.messageText = Texte.entfernenTitel

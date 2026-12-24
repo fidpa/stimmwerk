@@ -22,7 +22,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from beispiel_pdf import erzeuge
+from beispiel_pdf import erzeuge, erzeuge_seiten, gitter, scan
 
 REPO = Path(__file__).resolve().parent.parent
 ERWARTET = REPO / "tests" / "erwartet"
@@ -65,6 +65,316 @@ class Hoerfassung(unittest.TestCase):
 
     def test_pruefen(self) -> None:
         self._vergleiche(_werkzeug("pruefen.py", str(self.hoerfassung_pfad)), "pruefen.txt")
+
+
+def _absatz(marke: str) -> str:
+    return (f"<p>{marke} beginnt dieser Absatz. Er ist lang genug, damit die Seite als Seite mit "
+            "Text gilt, und er endet mit einem Punkt.</p>")
+
+
+class NichtsGehtVerloren(unittest.TestCase):
+    """Text, den die Hörfassung einmal ohne Meldung wegließ, je Fall mit eigenem PDF."""
+
+    def _lauf(self, seiten: list, **umgebung: str) -> tuple[str, str]:
+        """Hörfassung und Meldungen zu einem PDF aus diesen Seiten."""
+        with tempfile.TemporaryDirectory() as tmp:
+            pdf, ziel = Path(tmp) / "fall.pdf", Path(tmp) / "fall.txt"
+            erzeuge_seiten(pdf, seiten)
+            lauf = subprocess.run(
+                [sys.executable, str(REPO / "werkzeuge" / "hoerfassung.py"), str(pdf),
+                 "-o", str(ziel)],
+                capture_output=True, encoding="utf-8", check=False,
+                env={**os.environ, "PYTHONUTF8": "1", **umgebung})
+            self.assertEqual(lauf.returncode, 0, lauf.stderr)
+            return ziel.read_text(encoding="utf-8"), lauf.stderr
+
+    def _enthaelt(self, text: str, *stellen: str) -> None:
+        for stelle in stellen:
+            with self.subTest(stelle=stelle):
+                self.assertEqual(text.count(stelle), 1, text)
+
+    def test_glossar_im_inhaltsverzeichnis(self) -> None:
+        for punkte in (" ............ ", " "):
+            with self.subTest(punkte=punkte):
+                text, meldung = self._lauf([
+                    "<h1>Handbuch für den Betrieb</h1>" + _absatz("Vorab"),
+                    "<h1>Inhalt</h1>" + "".join(
+                        f"<p>{titel}{punkte}{seite}</p>"
+                        for titel, seite in (("Einleitung", 3), ("Betrieb", 4), ("Glossar", 5))),
+                    "<h1>Einleitung</h1>" + _absatz("Eingangs"),
+                    "<h1>Betrieb</h1>" + _absatz("Anschließend"),
+                    "<h1>Glossar</h1><p>Akte: eine Sammlung von Papieren.</p>"])
+                self._enthaelt(text, "Eingangs beginnt", "Anschließend beginnt")
+                self.assertNotIn("Sammlung von Papieren", text)
+                self.assertRegex(meldung,
+                                 r"Ausgelassen ab „Glossar“ \(PDF-Seite 5\): \d+ Wörter")
+
+    def test_satz_mit_glossar_am_anfang(self) -> None:
+        text, meldung = self._lauf([
+            "<h1>Leitfaden</h1>",
+            "<h1>1 Einleitung</h1>" + _absatz("Eingangs")
+            + "<p>Glossare helfen beim Lesen.</p>",
+            "<h1>2 Betrieb</h1>" + _absatz("Anschließend")])
+        self._enthaelt(text, "Glossare helfen beim Lesen.", "Kapitel 2: Betrieb.",
+                       "Anschließend beginnt")
+        self.assertNotIn("Ausgelassen ab", meldung)
+
+    def test_verzeichnis_vor_dem_text_ohne_kapitelnummern(self) -> None:
+        text, _ = self._lauf([
+            "<h1>Handbuch</h1>",
+            "<h1>Abkürzungsverzeichnis</h1><p>BGB: Bürgerliches Gesetzbuch</p>",
+            "<h1>Einleitung</h1>" + _absatz("Eingangs") * 3,
+            "<h1>Betrieb</h1>" + _absatz("Anschließend")])
+        self._enthaelt(text, "Anschließend beginnt")
+
+    def test_fussnote_ist_kein_erstes_kapitel(self) -> None:
+        def fussnoten(*zeilen: str):
+            def zeichnen(seite) -> None:  # ohne Strich, damit die Fußnoten im Text bleiben
+                for k, zeile in enumerate(zeilen):
+                    seite.insert_text((70, 735 + 30 * k), zeile, fontsize=9)
+            return zeichnen
+        # Ohne Punkt am Ende sieht eine Fußnote aus wie eine Überschrift
+        for name, auf_drei, auf_vier in (
+                ("je Seite eine", ["1 Vgl. Müller, Der Hafen."], ["2 Vgl. Schulze, Der Kai."]),
+                ("ohne Punkt", ["1 Müller, Der Hafen, Seite 14 f", "2 Schulze, Der Kai"], [])):
+            with self.subTest(name=name):
+                text, meldung = self._lauf([
+                    "<h1>Die Geschichte des Hafens</h1>", _absatz("Eingangs"),
+                    [_absatz("Mittendrin"), fussnoten(*auf_drei)],
+                    [_absatz("Schließlich"), fussnoten(*auf_vier)]])
+                self._enthaelt(text, "Eingangs beginnt", "Mittendrin beginnt",
+                               "Schließlich beginnt")
+                self.assertNotIn("Ausgelassen", meldung)
+
+    def test_satz_mit_eins_am_anfang(self) -> None:
+        text, _ = self._lauf([
+            "<h1>Die Halle</h1>", _absatz("Eingangs"),
+            "<p>1 Million Euro kostete die Halle, die Stadt zahlte die Hälfte.</p>"])
+        self._enthaelt(text, "Eingangs beginnt", "1 Million Euro")
+
+    def test_beginn_beim_ersten_kapitel_bleibt_und_wird_gemeldet(self) -> None:
+        for zweite in ("<h2>1.1 Anlass</h2>", "<h1>2 Wie geht es weiter?</h1>"):
+            with self.subTest(zweite=zweite):
+                text, meldung = self._lauf([
+                    "<h1>Leitfaden</h1>", "<h1>Vorwort</h1><p>Dank gilt allen Helfern.</p>",
+                    "<h1>1 Was ist ein Archiv?</h1>" + _absatz("Eingangs"),
+                    zweite + _absatz("Anschließend")])
+                self.assertNotIn("Helfern", text)
+                self._enthaelt(text, "1 Was ist ein Archiv?", "Anschließend beginnt")
+                self.assertRegex(meldung, r"Ausgelassen vor „1 Was ist ein Archiv\?“ "
+                                          r"\(PDF-Seite 3\): 6 Wörter")
+
+    def test_text_neben_einer_tabelle(self) -> None:
+        def tabelle(seite) -> None:
+            gitter(seite, [70, 170, 270], [300, 330, 360, 390])
+            for k, zeile in enumerate([("Ort", "Menge"), ("Kiel", "12"), ("Emden", "30")]):
+                for x, wort in zip((75, 175), zeile, strict=True):
+                    seite.insert_text((x, 320 + 30 * k), wort, fontsize=10)
+            seite.insert_text((300, 320), "Daneben steht ein Hinweis.", fontsize=10)
+            seite.insert_text((300, 440), "Darunter geht es weiter.", fontsize=10)
+        text, _ = self._lauf([[_absatz("Eingangs"), tabelle]])
+        self._enthaelt(text, "Eingangs beginnt", "Ort: Emden. Menge: 30.",
+                       "Daneben steht ein Hinweis.", "Darunter geht es weiter.")
+
+    def test_hinweiskasten_aus_einer_zeile(self) -> None:
+        def kasten(seite) -> None:
+            gitter(seite, [70, 170, 420], [300, 330, 360], verbunden=True)
+            seite.insert_text((75, 320), "Wichtig", fontsize=10)
+            seite.insert_text((175, 320), "Der Notausgang bleibt frei.", fontsize=10)
+            seite.insert_text((175, 350), "Das gilt auch nachts.", fontsize=10)
+        text, _ = self._lauf([[_absatz("Eingangs"), kasten]])
+        self._enthaelt(text, "Wichtig. Der Notausgang bleibt frei. Das gilt auch nachts.")
+
+    def test_zahlen_aus_einem_diagramm_entfallen(self) -> None:
+        def balken(seite) -> None:
+            gitter(seite, [70, 170, 420], [300, 330, 360], verbunden=True)
+            seite.insert_text((75, 320), "3,7 %", fontsize=10)
+            seite.insert_text((175, 320), "22,1 %", fontsize=10)
+            seite.insert_text((175, 350), "34,6 %", fontsize=10)
+        text, _ = self._lauf([[_absatz("Eingangs"), balken]])
+        self.assertNotIn("34,6", text)
+
+    def test_ueberschrift_vor_einem_satz_ueber_eine_abbildung(self) -> None:
+        text, _ = self._lauf([
+            _absatz("Eingangs") + "<h2>Ergebnisse der Befragung</h2>"
+            "<p>Abbildung 3 zeigt, dass die Zufriedenheit stieg.</p>"
+            "<h2>Input Layer</h2><p>Abbildung 4: Aufbau des Netzes</p>"
+            + _absatz("Danach") + "<h2>Hidden Layer</h2><p>Abbildung 5 Ablauf im Netz</p>"])
+        self._enthaelt(text, "Ergebnisse der Befragung. Abbildung 3 zeigt",
+                       "Abbildung 4: Aufbau", "Abbildung 5 Ablauf")
+        self.assertNotIn("Layer", text)
+
+    def _seiten_mit_rand(self, anzahl: int, rand, tiefe=lambda k: 752) -> str:
+        """Seiten mit einer Schlusszeile auf Höhe tiefe(k); rand(k) nennt weitere (x, y, Text)."""
+        def seite(k: int):
+            def zeichnen(blatt) -> None:
+                blatt.insert_text((70, tiefe(k)), f"Schlusszeile {k} gehört zum Text.", fontsize=11)
+                for x, y, text in rand(k):
+                    blatt.insert_text((x, y), text, fontsize=9)
+            return [_absatz(f"Seite{k}"), zeichnen]
+        return self._lauf([seite(k) for k in range(1, anzahl + 1)])[0]
+
+    def test_letzte_zeile_vor_fussnoten(self) -> None:
+        # Je Seite die nächste Nummer: Sie zählt mit wie eine Seitenzahl, steht aber vor Text.
+        # Auf Seiten ohne Fußnote reicht der Haupttext tiefer als sonst ihre Nummer
+        text = self._seiten_mit_rand(5, lambda k: [
+            (500, 50, f"Seite {k}"),
+            *([(70, 756, str(k + 3)), (95, 756, "Müller, Der Hafen.")] if k < 4 else [])],
+            tiefe=lambda k: 730 if k < 4 else 775)
+        self._enthaelt(text, *(f"Schlusszeile {k} gehört" for k in range(1, 6)))
+        self.assertNotIn("Seite 4", text)
+
+    def test_letzte_zeile_vor_zahlen_einer_tabelle(self) -> None:
+        werte = [40, 7, 95, 23, 61, 12, 88, 5, 34, 70, 19, 52]
+        text = self._seiten_mit_rand(12, lambda k: [(500, 756, str(werte[k - 1]))],
+                                     tiefe=lambda k: 775)
+        self._enthaelt(text, *(f"Schlusszeile {k} gehört" for k in range(1, 13)))
+
+    def _mit_strich(self, zeichnen) -> tuple[str, str]:
+        """Zwei Seiten Haupttext in 11 Punkt, auf die zweite zeichnet der Testfall."""
+        return self._lauf([_absatz("Eingangs"), [_absatz("Mittendrin"), zeichnen]])
+
+    def test_fussnoten_unter_gezeichnetem_strich_entfallen(self) -> None:
+        def fussnoten(seite, y: int = 690) -> None:
+            seite.insert_text((70, y + 15), "3", fontsize=5)
+            seite.insert_text((90, y + 17), "Vgl. Müller, Der Hafen, S. 14.", fontsize=8)
+            seite.insert_text((90, y + 29), "Dort auch zur Kaimauer.", fontsize=8)
+
+        def linie(seite) -> None:
+            seite.draw_line((70, 690), (180, 690))
+            fussnoten(seite)
+
+        def flaches_rechteck(seite) -> None:
+            seite.draw_rect((70, 690, 180, 690.7), fill=(0, 0, 0), width=0)
+            fussnoten(seite)
+        for strich in (linie, flaches_rechteck):
+            with self.subTest(strich=strich.__name__):
+                text, meldung = self._mit_strich(strich)
+                self._enthaelt(text, "Eingangs beginnt", "Mittendrin beginnt")
+                self.assertNotIn("Müller", text)
+                self.assertNotIn("Kaimauer", text)
+                self.assertIn("Ausgelassen als Fußnoten: 11 Wörter auf 1 Seite\n", meldung)
+
+    def test_andere_striche_beenden_die_seite_nicht(self) -> None:
+        def zeile(seite, x: int, y: int, text: str, groesse: int = 8) -> None:
+            seite.insert_text((x, y), text, fontsize=groesse)
+
+        def haupttext_darunter(seite) -> None:
+            seite.draw_line((70, 600), (180, 600))
+            zeile(seite, 70, 617, "3 Kisten standen am Kai.")
+            zeile(seite, 70, 650, "Bleibt im Text.", 11)
+
+        def zweite_spalte(seite) -> None:
+            seite.draw_line((70, 600), (180, 600))
+            zeile(seite, 70, 617, "3 Vgl. Müller.")
+            zeile(seite, 320, 640, "Bleibt im Text.", 11)
+
+        def keine_nummer(seite) -> None:
+            seite.draw_line((70, 600), (180, 600))
+            zeile(seite, 70, 617, "Bleibt im Text.")
+
+        def nummer_eingerueckt(seite) -> None:
+            seite.draw_line((70, 600), (180, 600))
+            zeile(seite, 90, 617, "3 Kisten. Bleibt im Text.")
+
+        def langer_strich(seite) -> None:
+            seite.draw_line((70, 600), (525, 600))
+            zeile(seite, 70, 617, "3 Kisten. Bleibt im Text.")
+
+        def tabellenlinie(seite) -> None:
+            for x in (70, 180):
+                seite.draw_line((x, 600), (x + 110, 600))
+            zeile(seite, 70, 617, "3 Kisten. Bleibt im Text.")
+
+        def tabelle_darunter(seite) -> None:
+            seite.draw_line((70, 600), (180, 600))
+            zeile(seite, 70, 617, "3 Kisten standen am Kai.")
+            gitter(seite, [70, 170, 300], [640, 660, 680])
+            for x, y, wort in ((75, 654, "Ort"), (175, 654, "Lage"), (75, 674, "Kai"),
+                               (175, 674, "Bleibt im Text.")):
+                zeile(seite, x, y, wort)
+        for fall in (haupttext_darunter, zweite_spalte, keine_nummer, nummer_eingerueckt,
+                     langer_strich, tabellenlinie, tabelle_darunter):
+            with self.subTest(fall=fall.__name__):
+                text, meldung = self._mit_strich(fall)
+                self._enthaelt(text, "Mittendrin beginnt", "Bleibt im Text.")
+                self.assertNotIn("Ausgelassen", meldung)
+
+    def test_wert_einer_seitenzahl(self) -> None:
+        sys.path.insert(0, str(REPO / "werkzeuge"))
+        import pdf_zu_text
+        for text, wert in (("12", 12), ("iv", 4), ("XIV", 14), ("xl", 40), ("viii", 8)):
+            with self.subTest(text=text):
+                self.assertEqual(pdf_zu_text._number_value(text), wert)
+
+    def test_seitenzahl_unten_entfaellt_mit_ihrer_fusszeile(self) -> None:
+        faelle = {
+            "arabisch": lambda k: [(290, 800, str(k + 6))],
+            "erst römisch": lambda k: [(290, 800, ["iv", "v", "vi"][k - 1] if k < 4
+                                        else str(k - 3))],
+            "zwei Buchseiten je Seite": lambda k: [(150, 800, str(2 * k)),
+                                                   (440, 800, str(2 * k + 1))]}
+        for name, zahlen in faelle.items():
+            with self.subTest(name=name):
+                text = self._seiten_mit_rand(
+                    12, lambda k, zahlen=zahlen: [*zahlen(k), (70, 815, f"Fußzeile {k}")])
+                self._enthaelt(text, "Schlusszeile 5 gehört")
+                self.assertNotIn("Fußzeile", text)
+                self.assertNotRegex(text, r"Text\. \d")
+
+    @unittest.skipIf(os.name == "nt", "die Attrappe für tesseract ist ein Shell-Skript")
+    def test_gescheiterte_texterkennung_wird_gemeldet(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            attrappe = Path(tmp) / "tesseract"
+            attrappe.write_text("#!/bin/sh\necho \"Failed loading language 'deu'\" >&2\nexit 1\n",
+                                encoding="utf-8")
+            attrappe.chmod(0o755)
+            text, meldung = self._lauf(
+                [_absatz("Eingangs")] + [lambda s: scan(s, _absatz("Gescannt"))] * 2,
+                PATH=f"{tmp}{os.pathsep}{os.environ['PATH']}")
+        self._enthaelt(text, "Eingangs beginnt")
+        self.assertIn("ohne Text bleiben die PDF-Seiten 2, 3.", meldung)
+        self.assertIn("tesseract-lang", meldung)
+        self.assertEqual(meldung.count("Failed loading language 'deu'"), 1, meldung)
+
+
+@unittest.skipUnless(os.name == "posix", "braucht resource und /dev/stdout")
+class GanzOderGarNicht(unittest.TestCase):
+    """vorlesen.sh nutzt eine vorhandene Hörfassung weiter, deshalb darf keine halbe entstehen."""
+
+    def _lauf(self, *args: str, hoechstens: int | None = None) -> subprocess.CompletedProcess:
+        def grenze() -> None:  # wie ein voller Datenträger: Schreiben scheitert mitten in der Datei
+            import resource
+            import signal
+            signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+            resource.setrlimit(resource.RLIMIT_FSIZE, (hoechstens, hoechstens))
+        return subprocess.run([sys.executable, "-B", str(REPO / "werkzeuge" / "hoerfassung.py"),
+                               *args], capture_output=True, encoding="utf-8", check=False,
+                              timeout=30, preexec_fn=grenze if hoechstens else None)
+
+    def test_abbruch_beim_schreiben(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            quelle, ziel = Path(tmp) / "buch.txt", Path(tmp) / "buch_hoerfassung.txt"
+            quelle.write_text("Der Satz füllt Platz. " * 4000, encoding="utf-8")
+            for vorher in (None, "von Hand korrigiert"):
+                with self.subTest(vorher=vorher):
+                    if vorher:
+                        ziel.write_text(vorher, encoding="utf-8")
+                    lauf = self._lauf(str(quelle), hoechstens=40960)
+                    self.assertEqual(lauf.returncode, 1, lauf.stderr)
+                    self.assertIn("Fehler (buch.txt)", lauf.stderr)
+                    self.assertEqual(ziel.read_text(encoding="utf-8") if ziel.exists() else None,
+                                     vorher)
+                    self.assertEqual(len(list(Path(tmp).iterdir())), 2 if vorher else 1)
+            self.assertEqual(self._lauf(str(quelle)).returncode, 0)
+            self.assertTrue(ziel.read_text(encoding="utf-8").endswith("Platz.\n"))
+
+    def test_ausgabe_nach_stdout(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            quelle = Path(tmp) / "buch.txt"
+            quelle.write_text("Ein Satz.", encoding="utf-8")
+            lauf = self._lauf(str(quelle), "-o", "/dev/stdout")
+            self.assertEqual((lauf.returncode, lauf.stdout), (0, "Ein Satz.\n"), lauf.stderr)
 
 
 class QwenSchreibweisen(unittest.TestCase):

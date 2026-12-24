@@ -112,8 +112,9 @@ Gerät, das rechnet. Ins Netz geht Stimmwerk für:
 
 - **Hooks:** `eintragen` zeigt zuerst nur, was sich in `~/.claude/settings.json` ändern würde, und
   schreibt erst mit `--anwenden`. Mit dem Prüfwert aus der Vorschau schreibt es nur, wenn die Datei
-  seitdem gleich geblieben ist, ohne Prüfwert ohne diese Kontrolle. Danach startet Claude Code das Hook-Skript in jeder Sitzung. Wer in den
-  Ordner von Stimmwerk schreiben darf, bestimmt also, was dort läuft.
+  seitdem gleich geblieben ist, ohne Prüfwert nur, wenn sie sich während des Aufrufs nicht ändert.
+  Danach startet Claude Code das Hook-Skript in jeder Sitzung. Wer in den Ordner von Stimmwerk
+  schreiben darf, bestimmt also, was dort läuft.
 - **Zugangsdaten:** Sieht eine Sprechmarke nach einem Schlüssel oder Passwort aus, spricht der
   Hook stattdessen einen festen Satz und nimmt die Antwort nicht in den Verlauf auf. Ebenso prüft
   er Zwischensätze und was er bei Rückfragen und Freigaben ansagt. Er erkennt nur verbreitete

@@ -220,6 +220,46 @@ class Erkennen(MitDienst):
         self.dienst.in_arbeit = None
         self.assertIsNone(self.dienst._stillstand())
 
+    def test_tonausgabe_haengt_beim_laden(self):
+        # Wie am 24.12.2026: Der Import des Players kehrt nicht zurück, weil Pa_Initialize auf
+        # coreaudiod wartet. Der Dienst meldet es, startet nicht neu und lädt danach weiter
+        frei = threading.Event()
+
+        class Haengt(types.ModuleType):
+            def __getattr__(self, name):
+                if name != "AudioPlayer":
+                    raise AttributeError(name)
+                frei.wait(10)
+                raise ImportError("Ende der Probe")
+
+        self.addCleanup(frei.set)
+        name = "mlx_audio.tts.audio_player"
+        module = {"mlx_audio": types.ModuleType("mlx_audio"),
+                  "mlx_audio.tts": types.ModuleType("mlx_audio.tts"), name: Haengt(name)}
+        erholt = []
+        with unittest.mock.patch.dict(sys.modules, module), \
+                unittest.mock.patch.object(self.s, "WINDOWS", False), \
+                unittest.mock.patch.object(self.st, "LADEN_MELDEN", 0.2), \
+                unittest.mock.patch.object(self.st, "AUFRUF_FRIST", 0.1), \
+                unittest.mock.patch.object(self.dienst, "_erholen", erholt.append), \
+                self.assertLogs("sprechdienst", "ERROR") as protokoll:
+            sprecher = threading.Thread(target=self.dienst._sprecher, daemon=True)
+            sprecher.start()
+            self.assertIsNone(self.dienst._stillstand())
+            threading.Thread(target=self.dienst._aufsicht, daemon=True).start()
+            self.assertTrue(_warten_bis(lambda: self.dienst.zustand_datei().exists()))
+            status = self.dienst._bearbeiten({"cmd": "status"})
+            self.assertEqual((status["zustand"], status["stillstand"]["aufruf"]),
+                             ("lädt", "laden"))
+            self.assertIn("ausgabe_gestoert", json.loads(
+                self.dienst.zustand_datei().read_text(encoding="utf-8")))
+            time.sleep(0.3)  # mehrere Runden der Aufsicht
+            frei.set()
+            sprecher.join(5)
+            self.assertIsNone(self.dienst._stillstand())
+        self.assertEqual(erholt, [])
+        self.assertEqual(sum("beim Laden" in z for z in protokoll.output), 1)
+
     def test_gelieferter_auftrag_steht_nie(self):
         self._laufend(ziel=object())
         self.assertIsNone(self.dienst._stillstand())

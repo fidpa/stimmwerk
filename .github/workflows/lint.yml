@@ -65,7 +65,10 @@ jobs:
       # Sperre, die Rücknahme aus seinem Puffer für den Vorrang und zwei Proben des Streamings
       # mit dem echten Player). Mehr heißt: Ein Test hat still eine Abhängigkeit verloren, und
       # die CI prüft weniger, als sie zeigt.
+      # shell: bash setzt pipefail. Ohne die Angabe zählte nur der Exit-Code von tee, und der Job
+      # bliebe mit gescheiterten Tests grün
       - name: Run tests
+        shell: bash
         run: |
           python -m unittest discover -s tests -v 2>&1 | tee ausgabe.txt
           uebersprungen="$(grep -oE 'skipped=[0-9]+' ausgabe.txt | cut -d= -f2 || true)"

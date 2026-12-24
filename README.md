@@ -44,8 +44,8 @@ Stimmwerk verbindet eine natürliche Stimme, die vollständig auf dem Mac läuft
 - **Windows ist experimentell und nur auf einer schwachen Karte geprüft.** Dort rechnet Stimmwerk über llama.cpp mit Vulkan, also auf Karten von NVIDIA, AMD und Intel. Geprüft ist nur eine Intel Arc A310 mit 4 GB: 0,83 Sekunden Ton je Sekunde Rechenzeit. Für Hörbücher reicht das, im Gesprächsmodus entstehen Pausen zwischen den Sätzen. Stärkere Karten sind ungeprüft; `einrichten.sh` misst den Wert auf der Karte des Nutzers und sagt, wofür sie reicht. Unter Windows spielt das Hook-Skript den Ton mit ffplay ab, wie im Fernbetrieb; `sprechen.sh` liefert dort nur (`--liefern`, `--datei`). Laufen der Sprechdienst und `vorlesen.sh` gleichzeitig, hält jeder ein Modell (je rund 2 GB Grafikspeicher). Auf der A310 lagerte Vulkan dann ohne Meldung in den Arbeitsspeicher aus, und das Rechnen dauerte doppelt so lange (0,43 statt 0,80); vor einem Hörbuch deshalb `./sprechen.sh --beenden`.
 - **Nur Deutsch geprüft.** Englische Zitate im deutschen Text liest die Stimme verständlich, ganze englische Texte sind nicht getestet. Einzelne englische Fachwörter klingen trotzdem falsch: „Bias“ kam in keiner der geprüften Schreibweisen richtig heraus, dort hilft nur das deutsche Wort (Tabelle unter [Hörfassung prüfen](#hörfassung-prüfen)).
 - **Etwas gleichförmig im Vortrag.** Lebhaftere Beschreibungen der Stimme und andere Einstellungen haben im Test nicht geholfen. Wer einen ausdrucksstarken Vortrag braucht, kommt um einen Cloud-Anbieter kaum herum.
-- **Die Hörfassung ist an gegliederten Sachtexten erprobt.** Hat das PDF eine nummerierte Gliederung („1 Einleitung“), beginnt die Hörfassung beim ersten Kapitel und lässt vom Deckblatt nur die Titelzeilen stehen. Bei anderen PDFs, etwa Romanen, die Hörfassung besonders genau ansehen.
-- **Gescannte PDFs** ohne Textebene brauchen eine Texterkennung (`brew install tesseract tesseract-lang`). Danach erkennt `pdf_zu_text.py` Seiten ohne Text selbst, auf Deutsch. Mit echten Scans ist das nicht getestet.
+- **Die Hörfassung ist an gegliederten Sachtexten erprobt.** Hat das PDF eine nummerierte Gliederung („1 Einleitung“), beginnt die Hörfassung beim ersten Kapitel und lässt vom Deckblatt nur die Titelzeilen stehen. Was sie davor und ab dem Glossar oder Literaturverzeichnis auslässt, meldet sie mit Seite und Wortzahl, bei Fußnoten mit der Zahl der Seiten und Wörter. Bei anderen PDFs, etwa Romanen, die Hörfassung besonders genau ansehen. Fußnoten entfallen nur unter einem Fußnotenstrich und, wenn er gezeichnet ist, nur in kleinerer Schrift als der Text darüber; sonst liest die Stimme sie mit. **Zweispaltige PDFs eignen sich nicht:** Die Zeilen beider Spalten geraten ineinander.
+- **Gescannte PDFs** ohne Textebene brauchen eine Texterkennung (`brew install tesseract tesseract-lang`). Danach erkennt `pdf_zu_text.py` Seiten ohne Text selbst, auf Deutsch. Scheitert die Erkennung, nennt eine Meldung die Seiten, die deshalb fehlen. Geprüft ist das nur an drei gescannten Seiten aus Drucksachen des Bundestags; einzelne Zeichen las Tesseract dort falsch („ı5. September“ statt „15. September“).
 
 ### Wofür Stimmwerk nicht gedacht ist
 
@@ -210,7 +210,7 @@ Der erste Aufruf startet im Hintergrund einen Dienst (`werkzeuge/sprechdienst.py
 echo "Das ist ein Satz vom Mac." | ssh mac '~/stimmwerk/sprechen.sh --liefern -' | aplay -q -t raw -f S16_LE -r 24000 -c 1
 ```
 
-**Als Datei:** Mit `--datei` legt der Dienst die Sprache als MP3 (64 kbit/s, über soundfile, ohne ffmpeg) unter `~/Library/Caches/stimmwerk/dateien/` ab (unter Linux `~/.cache/stimmwerk/dateien/`) und gibt den Pfad aus, etwa zum Einbetten in eine Chat-Oberfläche. Dateien älter als sieben Tage löscht der nächste Aufruf. Auf einem Gerät ohne eigene `.venv` holt `sprechen.sh --datei` den Ton über ssh von einem Rechner, der rechnen kann (`integrationen/claude-code/README.md`, „Ohne MLX“).
+**Als Datei:** Mit `--datei` legt der Dienst die Sprache als MP3 (64 kbit/s, über soundfile, ohne ffmpeg) unter `~/Library/Caches/stimmwerk/dateien/` ab (unter Linux `~/.cache/stimmwerk/dateien/`) und gibt den Pfad aus, etwa zum Einbetten in eine Chat-Oberfläche. Bricht der Auftrag vorher ab, durch einen Stopp, `/sprechen stumm` oder einen Fehler beim Rechnen, endet der Aufruf mit Exit 1 und ohne Datei. Dateien älter als sieben Tage löscht der nächste Aufruf. Auf einem Gerät ohne eigene `.venv` holt `sprechen.sh --datei` den Ton über ssh von einem Rechner, der rechnen kann (`integrationen/claude-code/README.md`, „Ohne MLX“).
 
 **Claude Code:** Fertig angebunden ist der Dienst an Claude Code. Mit `/sprechen` hängt Claude jeder Antwort eine kurze, für das Ohr geschriebene Fassung an, und zwei Hooks geben sie an `sprechen.sh`. Ein dritter sagt an, wenn ein Fehler der API Claude anhält, etwa am Nutzungslimit, mit der Uhrzeit, ab der es weitergeht. Optional sind ein Hook, der den Modus in jeder Sitzung von Anfang an einschaltet, drei, die Rückfragen samt Optionen und Freigaben sofort ansagen, und einer, der die Marke in Apps wie T3 Code als Zeile unter der Antwort zeigt. `claude_sprechen.py pruefen` meldet, ob auf einem Gerät alles dafür da ist. Hook-Skript, Command und Einrichtung: [integrationen/claude-code/](integrationen/claude-code/README.md). Dieselben Hooks laufen auch in der Codex CLI von OpenAI; dort heißt der Befehl `$sprechen`, und eingerichtet wird von Hand ([In Codex](integrationen/claude-code/README.md#in-codex)).
 
@@ -303,7 +303,7 @@ integrationen/claude-code/  Gesprächsmodus für Claude Code: Hook-Skript, /spre
 app/                        Mac-App für die Menüleiste: Bau, Signatur, Hülle in Swift, App-Icon
 bilder/                     Bildschirmfotos für dieses README
 SECURITY.md                 Sicherheitslücke melden, Sicherheitsmodell und seine Grenzen
-tests/                      Test-PDF und erwartete Hörfassung; Sprechdienst, Vorrat, Laute, hängender Dienst, Hook-Skript, Auswertung der Wartezeiten, modelle.py, Webseite und Atemerkennung ohne Modell
+tests/                      Test-PDF und erwartete Hörfassung; vorlesen.sh, Sprechdienst, Vorrat, Laute, hängender Dienst, Hook-Skript, Auswertung der Wartezeiten, modelle.py, Webseite und Atemerkennung ohne Modell
 ```
 
 ## Wie geprüft wurde
@@ -415,6 +415,10 @@ Will der Nutzer Antworten gesprochen hören statt ein Hörbuch zu erzeugen, gilt
 | Meldung | Bedeutung, Abhilfe |
 |---------|--------------------|
 | `Umgebung fehlt, zuerst ./einrichten.sh ausführen` | `.venv` fehlt; einrichten |
+| `Die bisherige Umgebung bleibt in Kraft.` | Ein erneutes `einrichten.sh` scheiterte, die Meldung davor nennt den Grund; Stimmwerk läuft mit den alten Paketen weiter |
+| `… und … ergäben beide ….mp3; einzeln mit -o aufrufen` | Zwei Eingaben haben denselben Namen und nur eine andere Endung. Einzeln mit eigenem Ziel aufrufen: `./vorlesen.sh -o anderer-name.mp3 kapitel.md` |
+| `Tesseract OCR scheiterte, ohne Text bleiben die PDF-Seiten …` | Diese Seiten fehlen in der Hörfassung. Meist fehlen die deutschen Sprachdaten: `brew install tesseract-lang`, dann die Hörfassung löschen und neu erzeugen |
+| `Ausgelassen vor …`, `Ausgelassen ab …`, `Ausgelassen als Fußnoten …` | Kein Fehler: was die Hörfassung absichtlich weglässt. Ist die Wortzahl unerwartet hoch, die Hörfassung gegen das PDF lesen |
 | `ffmpeg fehlt` / `pandoc fehlt` | `brew install ffmpeg` beziehungsweise `pandoc`, unter Linux `sudo apt install` |
 | `cudaMallocAsync … out of memory` (Linux) | Die Grafikkarte ist voll, meist hält der Sprechdienst noch das Modell. `./sprechen.sh --beenden`, dann `vorlesen.sh` erneut |
 | `Stimme '…' fehlt` | Name aus `vorlesen.sh -l` nehmen |

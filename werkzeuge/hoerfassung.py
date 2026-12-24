@@ -65,10 +65,15 @@ die beide Modelle an derselben Stelle machen, liegen im Audio.
 Alle Ersatzschreibungen sind mit `espeak-ng -v de -q -x "Wort"` geprueft, die
 wichtigsten zusaetzlich per Synthese und Ruecktranskription (Whisper).
 
-Version: 1.4.0
-Date: 2026-12-16
+Version: 1.5.0
+Date: 2026-12-24
 
 Changelog:
+    v1.5.0 (2026-12-24): Fußnote oder Satz mit „1 …“ gilt nicht mehr als erstes Kapitel, ein
+                         Eintrag „Glossar“ im Inhaltsverzeichnis beendet den Text nicht mehr;
+                         was vor und nach dem Hauptteil und an Fußnoten entfällt, steht auf
+                         stderr. Kästen aus einer Tabellenzeile und Überschriften vor
+                         „Abbildung 3 zeigt …“ bleiben. Die Datei entsteht ganz oder gar nicht
     v1.4.0 (2026-12-16): nur --engine qwen: „KI“ allein und vor einem Ergänzungsstrich als
                          „Ka-I“, „Mail“ und „Web“ vorn im Kompositum mit Bindestrich
                          („Mail-Entwurf“, „Web-Suche“), Endungen wie in „E-Mails“ ausgenommen
@@ -88,6 +93,7 @@ Changelog:
 """
 
 import argparse
+import os
 import re
 import subprocess
 import sys
@@ -446,8 +452,11 @@ _URL_RE = re.compile(r"(?:https?://|www\.)\S+")
 _FOOTREF_RE = re.compile(r"\[\d{1,4}(?:\s*[,–-]\s*\d{1,4})*\]")
 _HEADING_RE = re.compile(r"^(\d{1,2}(?:\.\d{1,2})*)\s+([A-ZÄÖÜ„\"].*)$")
 _BACK_MATTER_RE = re.compile(
-    r"^(Glossar.*|Literaturverzeichnis|Abkürzungsverzeichnis|Quellenverzeichnis|"
+    r"^(Glossar(?:[ :][^.!?]{1,60})?|Literaturverzeichnis|Abkürzungsverzeichnis|Quellenverzeichnis|"
     r"Stichwortverzeichnis|Rechtsprechungsverzeichnis)$")
+# Bildunterschrift: Doppelpunkt oder ein Titel nach der Nummer. "Abbildung 3 zeigt, dass …" ist
+# Fließtext, die Überschrift davor muss bleiben.
+_CAPTION_RE = re.compile(r"^(Abbildung|Tabelle) \d+(:\s|\s+[^a-zäöüß\s])")
 
 
 def _spell_if_listed(word: str) -> str:
@@ -713,6 +722,12 @@ def _join_hyphenated(left: str, right: str) -> str:
 
 
 def _table_text(header: list[str], rows: list[list[str]]) -> str:
+    if not rows:
+        # Hinweiskasten: nur eine Zeile, die Tabellenerkennung hält sie für den Kopf. Ohne ein
+        # Wort sind es Zahlen aus einem Diagramm, die entfallen.
+        if not any(re.search(r"[^\W\d_]{3,}", c) for c in header):
+            return ""
+        return " ".join(_terminate(speakable(c)) for c in header if c)
     sentences = []
     for row in rows:
         parts = []
@@ -792,32 +807,88 @@ def _drop_english_quotes(line: str) -> str:
 
 # --- Dokument ------------------------------------------------------------------
 
+def _toc_line(p: str) -> bool:
+    return bool(re.search(r"(\.{2,}|…)\s*[\dIVXivx]+$|\s\d+$", p))
+
+
+def _chapter_title(p: str, num: str) -> bool:
+    """Überschrift "<num> Titel", kein Eintrag im Inhaltsverzeichnis und kein ganzer Satz."""
+    return (re.match(rf"^{re.escape(num)}\s+[A-ZÄÖÜ]", p) is not None and len(p) < 220
+            and not re.search(r"[.!]$", p) and not _toc_line(p))
+
+
+def _main_part(flat: list[tuple[int, str]]) -> tuple[int | None, int]:
+    """
+    Grenzen des Hauptteils in den Absätzen (Seite, Text): Beginn oder None, Ende.
+
+    Er beginnt mit "1 Titel", wenn danach "1.1 Titel" folgt oder, nach etwas Text, "2 Titel".
+    Sonst kann "1 …" auch eine Fußnote oder ein Satz sein ("1 Million Euro …"; zwei Fußnoten
+    stehen direkt untereinander), und der Text bleibt ganz. Er endet mit
+    dem Glossar oder einem Verzeichnis. Ohne nummerierte Kapitel zählt ein Verzeichnis im ersten
+    Viertel nicht: Dort steht es vor dem Text, und mit ihm entfiele das ganze Buch.
+    """
+    start = next((k for k, (pi, p) in enumerate(flat)
+                  if pi > 0 and _chapter_title(p, "1")
+                  and (any(_chapter_title(q, "1.1") for _, q in flat[k + 1:])
+                       or any(_chapter_title(q, "2") for _, q in flat[k + 2:]))),
+                 None)
+    total = sum(len(p) for _, p in flat)
+    seen = 0
+    for k, (_, p) in enumerate(flat):
+        if (k > (start or 0) and _BACK_MATTER_RE.match(p) and not _toc_line(p)
+                and (start is not None or 4 * seen >= total)):
+            return start, k
+        seen += len(p)
+    return start, len(flat)
+
+
+def _report_skipped(flat: list[tuple[int, str]], start: int, end: int, labels: list[str]) -> None:
+    """Auf stderr nennen, was vor und nach dem Hauptteil entfällt, mit den Wörtern im Original."""
+    def words(part: list[tuple[int, str]]) -> int:
+        return sum(len(p.split()) for _, p in part)
+
+    def place(k: int) -> str:
+        pi, p = flat[k]
+        return f"„{p[:60]}“" + (f" ({labels[pi]})" if labels else "")
+
+    if start:
+        print(f"Ausgelassen vor {place(start)}: {words(flat[:start])} Wörter, "
+              "vom Deckblatt bleibt der Titel", file=sys.stderr)
+    if end < len(flat):
+        print(f"Ausgelassen ab {place(end)}: {words(flat[end:])} Wörter", file=sys.stderr)
+
+
 def convert(source: str) -> str:
     """Text aus `pdf_zu_text.py --clean --page-markers` in die Hoerfassung umsetzen."""
-    has_markers = re.search(r"^\[(?:PDF-)?Seite [^\]]+\]\s*$", source, flags=re.M) is not None
+    labels = re.findall(r"^\[((?:PDF-)?Seite [^\]]+)\]\s*$", source, flags=re.M)
+    has_markers = bool(labels)
     pages = re.split(r"^\[(?:PDF-)?Seite [^\]]+\]\s*$", source, flags=re.M)
     pages = [[p.strip() for p in pg.split("\n\n") if p.strip()] for pg in pages]
-    if has_markers and not pages[0]:
-        pages = pages[1:]
+    if has_markers:
+        if pages[0]:
+            labels.insert(0, "vor der ersten Seitenmarke")
+        else:
+            pages = pages[1:]
 
     # Fussnoten abschneiden (ab dem Fussnotenstrich)
     bodies = []
+    footnote_pages = footnote_words = 0
     for pg in pages:
         cut = next((k for k, p in enumerate(pg) if re.match(r"^_{5,}$", p)), len(pg))
         bodies.append(pg[:cut])
-
-    def toc_line(p: str) -> bool:
-        return bool(re.search(r"(\.{2,}|…)\s*[\dIVXivx]+$|\s\d+$", p))
+        if cut < len(pg):
+            footnote_pages += 1
+            footnote_words += sum(len(p.split()) for p in pg[cut + 1:])
+    if footnote_pages:
+        print(f"Ausgelassen als Fußnoten: {footnote_words} Wörter auf {footnote_pages} "
+              f"{'Seite' if footnote_pages == 1 else 'Seiten'}", file=sys.stderr)
 
     flat = [(pi, p) for pi, pg in enumerate(bodies) for p in pg]
-    # Hauptteil beginnt mit Kapitel "1 Titel" (nicht der Eintrag im Inhaltsverzeichnis);
-    # ohne Seitenmarker oder Gliederung: ganzer Text, kein Deckblatt
-    start = next((k for k, (pi, p) in enumerate(flat)
-                  if pi > 0 and re.match(r"^1\s+[A-ZÄÖÜ]", p) and not toc_line(p)), None)
+    # Ohne Seitenmarker oder Gliederung: ganzer Text, kein Deckblatt
+    start, end = _main_part(flat)
     cover = bodies[0] if has_markers and start is not None else []
     start = start or 0
-    end = next((k for k, (_, p) in enumerate(flat) if k > start and _BACK_MATTER_RE.match(p)),
-               len(flat))
+    _report_skipped(flat, start, end, labels)
     body = flat[start:end]
 
     # Absaetze, Tabellen, Randnotizen ueber Seitengrenzen zusammenfuehren
@@ -836,7 +907,7 @@ def convert(source: str) -> str:
             else:
                 items.append({"kind": "table", "header": header, "rows": rows, "page": pi})
             continue
-        if re.match(r"^(Abbildung|Tabelle) \d+:?\s", p):
+        if _CAPTION_RE.match(p):
             # Beschriftungen aus der Grafik selbst ("Deep", "Input Layer"): kurze Absaetze
             # ohne Satzzeichen direkt vor der Bildunterschrift entfallen
             while (items and items[-1]["kind"] == "para" and items[-1]["page"] == pi
@@ -914,6 +985,22 @@ def _source_text(path: Path) -> str:
         return out.read_text(encoding="utf-8")
 
 
+def _write_whole(target: Path, text: str) -> None:
+    """
+    Ganz oder gar nicht schreiben: vorlesen.sh nutzt eine vorhandene Hörfassung unbesehen weiter,
+    eine halbe ergäbe ein Hörbuch, das mitten im Text endet.
+    """
+    if target.exists() and not target.is_file():  # /dev/stdout: nichts zum Umbenennen
+        target.write_text(text, encoding="utf-8")
+        return
+    part = target.with_name(f"{target.name}.{os.getpid()}.tmp")
+    try:
+        part.write_text(text, encoding="utf-8")
+        os.replace(part, target)
+    finally:
+        part.unlink(missing_ok=True)
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(
         description="Text (PDF oder pdf_zu_text --clean) fuer vorlesen.sh aufbereiten",
@@ -932,7 +1019,7 @@ Beispiele:
                     help="Ausgabedatei (nur bei genau einer Eingabe; Default <name>_hoerfassung.txt)")
     ap.add_argument("--engine", choices=["piper", "qwen"], default="qwen",
                     help="Ziel-Sprachausgabe (Default qwen); piper mit espeak-Lautschrift")
-    ap.add_argument("--version", action="version", version="%(prog)s 1.4.0")
+    ap.add_argument("--version", action="version", version="%(prog)s 1.5.0")
     args = ap.parse_args()
     global _ENGINE
     _ENGINE = args.engine
@@ -946,15 +1033,15 @@ Beispiele:
             print(f"Fehler: Datei nicht gefunden: {source}", file=sys.stderr)
             rc = 1
             continue
+        suffix = "_tts.txt" if args.engine == "piper" else "_hoerfassung.txt"
+        target = args.output or source.with_name(source.stem + suffix)
         try:
             out = convert(_source_text(source))
+            _write_whole(target, out)
         except (subprocess.CalledProcessError, OSError, UnicodeDecodeError) as e:
             print(f"Fehler ({source.name}): {e}", file=sys.stderr)
             rc = 1
             continue
-        suffix = "_tts.txt" if args.engine == "piper" else "_hoerfassung.txt"
-        target = args.output or source.with_name(source.stem + suffix)
-        target.write_text(out, encoding="utf-8")
         print(f"{target}: {len(out.splitlines())} Zeilen, {len(out.split())} Wörter",
               file=sys.stderr)
     return rc

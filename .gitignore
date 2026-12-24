@@ -1,5 +1,7 @@
 # Python-Umgebung, von einrichten.sh angelegt
 .venv/
+.venv.alt/
+.venv.weg/
 __pycache__/
 *.pyc
 

@@ -48,7 +48,9 @@ neu; Hugging Face setzt eine Datei nicht fort.
 Der Befehl zeigt, was er in `~/.claude/settings.json` eintragen und wohin er `sprechen.md`
 verlinken würde (unter Windows kopieren, siehe „Unter Windows“), und nennt einen Prüfwert.
 Ändern tut er nichts. Geschrieben wird erst mit `--anwenden <Prüfwert>` und denselben Optionen,
-und nur, wenn Datei und Link noch so sind wie beim Zeigen; Claude Code schreibt die Datei zwischendurch selbst. Vor dem Schreiben legt er eine
+und nur, wenn Datei und Link noch so sind wie beim Zeigen; Claude Code schreibt die Datei
+zwischendurch selbst. Das prüft der Befehl direkt vor dem Schreiben noch einmal, auch ohne
+Prüfwert, und bricht bei einer Abweichung ab. Vor dem Schreiben legt er eine
 Sicherung `settings.json.stimmwerk-<Datum>-<Uhrzeit>` daneben (Rechte 600, die letzten fünf
 bleiben). Ist `settings.json` ein Symlink, etwa aus einem Repo mit Dotfiles, schreibt er dessen
 Ziel, und der Link bleibt. Laufende Sitzungen übernehmen geänderte Hooks meist sofort
@@ -228,13 +230,14 @@ Anzahl. Ist die Ansage länger als 400 Zeichen, spricht er „Claude hat eine Fr
 mitgibt, bis 150 Zeichen. Den Befehl, einen Pfad oder eine Adresse spricht er nie.
 
 **Zugangsdaten.** Sieht der Text einer Ansage oder einer Sprechmarke nach Zugangsdaten aus
-(Schlüssel wie `sk-…` oder `ghp_…`, `Bearer` mit Wert, ein privater Schlüssel, `Passwort:` mit
-einem Wert samt Ziffer, lange Hex- oder Base64-Ketten), spricht der Hook stattdessen den festen
+(Schlüssel wie `sk-…` oder `ghp_…`, `Bearer` mit Wert, ein privater Schlüssel, ein Name wie
+`Passwort:` oder `DB_PASSWORD=` mit einem Wert ab acht Zeichen samt Ziffer, lange Hex- oder
+Base64-Ketten), spricht der Hook stattdessen den festen
 Satz: „Claude hat eine Frage an dich.“, bei einer Freigabe den Satz ohne Beschreibung, bei einer
 Antwort „Fertig, die Antwort steht im Text.“ Eine solche Marke kommt nicht in den Verlauf, in
 `wiedergabe.log` steht eine Zeile dazu; nach `/sprechen ganz` ersetzt der Satz so die ganze lange
-Fassung. `nochmal --ganz` prüft je Absatz und lässt nur den Absatz aus, der verdächtig aussieht
-(„Ein Absatz ist ausgelassen.“). Die Muster sind eine Liste bekannter Formen; was keinem
+Fassung. `nochmal --ganz` prüft je Absatz, Überschrift, Liste und Tabelle, auch was in Backticks
+steht, und lässt nur aus, was verdächtig aussieht („Ein Absatz ist ausgelassen.“). Die Muster sind eine Liste bekannter Formen; was keinem
 davon gleicht, spricht der Hook.
 
 Alle drei sprechen nur, wenn die Sitzung im Gesprächsmodus ist. Das lesen sie aus der Datei des
@@ -559,6 +562,9 @@ in der Umgebung des Dienstes ohne Nutzer. Zeilen, die nicht gelten (unbekannter 
 Anführungszeichen, `export` davor), meldet der Hook auf stderr und `pruefen` als Fehler; die
 übrigen gelten weiter. Ein Tempo, das keine Zahl von 0.5 bis 2.0 ist (etwa `1,0` mit Komma),
 lehnt der Sprechdienst ab, und jede Antwort bliebe stumm; `pruefen` meldet es im Bereich `Tempo`.
+Ebenso meldet es eine `SPRECHEN_STIMME`, die es nicht gibt, ein `SPRECHEN_LAUTER` außerhalb von 0
+bis 15 und ein `SPRECHEN_LEERLAUF`, das keine Zahl ist; dort gilt bis dahin die Vorgabe.
+`einstellen` nimmt solche Werte nicht an.
 
 Die Datei liest keine Shell: `~` und `$HOME` bleiben stehen, wie sie geschrieben sind. Für
 `SPRECHEN_ENTFERNT_REPO` ist das richtig, `~/` meint dort das Home auf dem Mac. Einen eigenen
@@ -575,7 +581,7 @@ Player in `SPRECHEN_PLAYER` mit vollem Pfad angeben, `~/bin/player` fände der H
 | `SPRECHEN_ZWISCHENDURCH` | leer | `0`: kein Zwischensatz vor längerer Arbeit, auch ohne die Regel dazu beim Sitzungsbeginn, siehe „Zwischensatz“ unten |
 | `SPRECHEN_AUS` | leer | `1`: alle Hooks tun nichts, für Dienste ohne Nutzer: kein Modus von Anfang an, kein Ton, kein Stoppwort |
 | `SPRECHEN_ENTFERNT`, `SPRECHEN_ENTFERNT_REPO`, `SPRECHEN_PLAYER` | leer | Fernbetrieb, siehe unten |
-| `SPRECHEN_GERAETE`, `SPRECHEN_LEERLAUF` | leer, `1800` | Gerätewahl, siehe unten |
+| `SPRECHEN_GERAETE`, `SPRECHEN_LEERLAUF` | leer, `1800` | Gerätewahl, der Leerlauf in Sekunden, siehe unten |
 | `SPRECHDIENST_LEERLAUF` | `1200` | Sekunden ohne Auftrag, nach denen der Sprechdienst endet, mindestens 60 |
 | `SPRECHEN_STUMM_DAUER` | leer | Frist für ein `stumm` ohne Dauer, etwa `2h`, auch für den Menüeintrag „Stumm“ und `taste-stumm` ohne Dauer; gilt nur in dieser Datei, siehe „Stumm mit Frist“ oben |
 | `SPRECHEN_MIKROFON_IGNORIEREN` | leer | Bundle-IDs oder Programmnamen, die bei der Pause bei belegtem Mikrofon nicht zählen, durch Leerzeichen getrennt; gilt nur in dieser Datei, siehe „Pause bei belegtem Mikrofon“ unten |
@@ -1294,9 +1300,11 @@ Dienst auf einem anderen Gerät schreibt sein eigenes Protokoll ohne die Kennung
 | „Fertig, die Antwort steht im Text.“, obwohl eine Marke dasteht | Die Marke steht in Backticks, in einem Codeblock, in einem Zitat oder mitten im Text und gilt als Beispiel; oder ein Codeblock davor ist nicht geschlossen | Zeile `Sprechmarke nur als Beispiel` in `wiedergabe.log`; die Marke gehört allein auf die letzte Zeile |
 | Ein Bot oder ein zeitgesteuerter Lauf spricht, oder seine Antworten enden mit `<!-- sprechen: … -->` | Der Dienst lädt die Einstellungen des Nutzers, und der SessionStart-Hook schaltet den Modus ein | `SPRECHEN_AUS=1` in der Umgebung des Dienstes, etwa `Environment=` in seiner systemd-Unit; danach den Dienst neu starten |
 | Kein Ton, `./sprechen.sh --status` meldet `"zustand": "aus"` | Hooks fehlen oder greifen nicht | Hook-Einträge prüfen; Protokoll `~/Library/Logs/stimmwerk/sprechdienst.log` |
-| `Modell nicht ladbar: … No Metal device available` | Der Dienst wurde aus einer Sandbox gestartet | `./sprechen.sh --beenden` im Terminal; den nächsten Start übernimmt der Hook |
-| `Modell nicht ladbar: … no CUDA-capable device is detected` (Linux) | Karte nicht sichtbar, etwa in einer Sandbox, in einem Container ohne Grafikkarte oder mit leerem `CUDA_VISIBLE_DEVICES` | `nvidia-smi` im selben Kontext prüfen, Dienst im Terminal starten |
-| `… out of memory` (Linux) | Die Grafikkarte ist voll, etwa weil `vorlesen.sh` und der Dienst gleichzeitig rechnen | `./sprechen.sh --beenden`, dann erneut |
+| `Modell nicht ladbar: … No Metal device available` | Der Dienst wurde aus einer Sandbox gestartet | Nichts weiter: Der nächste Auftrag ersetzt den Dienst. Kommt er wieder aus der Sandbox, den Dienst einmal im Terminal starten |
+| `Modell nicht ladbar: … no CUDA-capable device is detected` (Linux) | Karte nicht sichtbar, etwa in einer Sandbox, in einem Container ohne Grafikkarte oder mit leerem `CUDA_VISIBLE_DEVICES` | `nvidia-smi` im selben Kontext prüfen; der nächste Auftrag startet den Dienst neu |
+| `… out of memory` (Linux) | Die Grafikkarte ist voll, etwa weil `vorlesen.sh` und der Dienst gleichzeitig rechnen | Platz schaffen, dann erneut. Scheiterte das Laden, startet der nächste Auftrag den Dienst neu; scheitert ein laufender Dienst, vorher `./sprechen.sh --beenden` |
+| Nach dem Start bleibt alles still, `pruefen` meldet „Core Audio antwortet seit … nicht“, `--status` nennt `"zustand": "lädt"` | Core Audio hängt schon, wenn der Dienst die Tonausgabe lädt. Am 24.12.2026 wartete er so 641 s | Der Dienst wartet und spricht weiter, sobald Core Audio antwortet; ein Neustart des Dienstes hilft nicht. Bleibt es dabei: `sudo killall coreaudiod` |
+| Kein Ton, in `wiedergabe.log` steht `Antwort ohne Ton, sprechen.sh: …` | Der Dienst nahm die Antwort nicht an | Der Grund steht dahinter, etwa eine unbekannte Stimme; `pruefen` nennt falsche Einstellungen |
 | Kein Ton, obwohl der Dienst läuft | Die Antwort trägt keine Sprechmarke | `/sprechen` erneut aufrufen |
 | Ausgabe bricht mitten im Satz ab | Stoppwort, oder `SPRECHEN_UNTERBRECHEN=1` und eine neue Eingabe oder der Bericht eines Hintergrund-Agenten in derselben Sitzung | gewollt beim Stoppwort; sonst `SPRECHEN_UNTERBRECHEN` entfernen |
 | Die Stimme hängt dem Text hinterher | Mehrere Eingaben kurz hintereinander, die Antworten stehen in der Reihe | „Psst“ leert die Reihe der Sitzung |

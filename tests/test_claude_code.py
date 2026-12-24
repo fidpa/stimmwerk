@@ -220,6 +220,11 @@ class Marke(unittest.TestCase):
 HOERBAR_FAELLE = [
     ("marke-weg", "Hallo.\n\n<!-- sprechen: Kurz. -->", "Hallo."),
     ("marke-offen", "Hallo.\n<!-- sprechen: ohne Ende", "Hallo."),
+    ("kommentar-nur-erwaehnt",
+     "Er beginnt mit `<!--`.\n\nWarnung: Vorher sichern.\n\n<!-- sprechen: Fertig. -->",
+     "Er beginnt mit.\n\nWarnung: Vorher sichern."),
+    ("kommentar-im-codeblock", "```html\n<!-- offen\n```\n\nWarnung: Vorher sichern.",
+     "Ein Codeblock steht im Text.\n\nWarnung: Vorher sichern."),
     ("codebloecke-ein-satz", "Vorher:\n\n```bash\nls -la\n```\n\n~~~\nx\n~~~\nNachher",
      "Vorher:\n\nEin Codeblock steht im Text.\n\nNachher."),
     ("codeblock-offen", "Text\n```\nohne Ende", "Text.\n\nEin Codeblock steht im Text."),
@@ -257,6 +262,23 @@ HOERBAR_FAELLE = [
      "Normal.\n\nEin Absatz ist ausgelassen.\n\nWeiter."),
     ("zugangsdaten-tabelle", "| a | b |\n|---|---|\n| Passwort: geheim123 | x |",
      "Ein Absatz ist ausgelassen."),
+    # Die Prüfung sieht, was in Backticks steht, und auch Überschriften
+    ("zugangsdaten-inline-code", "Der Token ist `ghp_abcdefghijklmnopqrstuvwxyz0123`.\n\nWeiter.",
+     "Ein Absatz ist ausgelassen.\n\nWeiter."),
+    ("zugangsdaten-inline-code-passwort", "Das Passwort: `hunter2024x`.",
+     "Ein Absatz ist ausgelassen."),
+    ("zugangsdaten-maskiert", "Nimm ghp\\_abcdefghijklmnopqrstuvwxyz0123.",
+     "Ein Absatz ist ausgelassen."),
+    ("zugangsdaten-fett", "**Passwort:** hunter2024x", "Ein Absatz ist ausgelassen."),
+    ("zugangsdaten-ueberschrift", "## Passwort: hunter2024x\n\nWeiter.",
+     "Ein Absatz ist ausgelassen.\n\nWeiter."),
+    ("zugangsdaten-liste", "- erster\n- Passwort: `hunter2024x`", "Ein Absatz ist ausgelassen."),
+    ("zugangsdaten-tabelle-inline-code",
+     "| Name | Wert |\n|---|---|\n| Passwort | `hunter2024x` |", "Ein Absatz ist ausgelassen."),
+    # Was _inline_code ohnehin weglässt, nimmt den Absatz nicht mit
+    ("commit-und-langer-pfad-bleiben",
+     "Commit `0123456789abcdef0123456789abcdef01234567` ändert "
+     "`/opt/Projekte/Stimmwerk2/integrationen/Menue.swift`.", "Commit ändert Menue."),
     ("abkuerzungen", "Das geht z. B. so, d. h. gut, usw. Danach etc.",
      "Das geht zum Beispiel so, das heißt gut, und so weiter. Danach et cetera."),
     ("nur-code", "```\nx\n```", "Ein Codeblock steht im Text."),
@@ -292,6 +314,10 @@ class Zugangsdaten(unittest.TestCase):
                      "-----BEGIN OPENSSH PRIVATE KEY-----", "Authorization: Bearer abc.def-123456789",
                      "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0In0.sig",
                      "api_key=abc12345def", "Passwort: Sommer2026!", "TOKEN = 'x9y8z7w6v5'",
+                     "DB_PASSWORD=hunter2024x", "OPENAI_API_KEY=" + "abcd1234efgh",
+                     "SECRET_KEY=" + "abcd1234efgh", "clientSecret: " + "abcd1234efgh",
+                     "Datenbankpasswort: Sommer2026!", '{"password": "hunter2024x"}',
+                     "sk_" + "live_abcdefghijklmnop1234", "AIza" + "B1c2D3e4F" * 3 + "g5H6i7J8",
                      "Prüfsumme 0123456789abcdef0123456789abcdef",
                      "Kette QWxhZGRpbjpvcGVuIHNlc2FtZQ9xYmNkZWZnaGlqa2xtbm9w"):
             self.assertTrue(geheimnis_verdacht(text), text)
@@ -428,6 +454,15 @@ class Vorgaben(unittest.TestCase):
         self.assertEqual(len(grenzen), 2, grenzen)
         for unten, oben in grenzen:
             self.assertEqual((float(unten), float(oben)), TEMPO_BEREICH)
+
+    def test_werte_wie_im_dienst(self):
+        # Hook-Skript und Dienst stehen getrennt; laufen diese Werte auseinander, meldet pruefen
+        # „alles da“, oder datei hält einen halben Ton für den ganzen
+        from claude_sprechen import GANZ_VARIABLE, LAUTER_BEREICH
+        dienst = (SKRIPT.parent.parent.parent / "werkzeuge" / "sprechdienst.py").read_text(
+            encoding="utf-8")
+        self.assertIn(f"\nMAX_LAUTER = {LAUTER_BEREICH[1]:.1f}", dienst)
+        self.assertIn(f'\nGANZ_VARIABLE = "{GANZ_VARIABLE}"', dienst)
 
     def test_stumm_dauern_der_app(self):
         # Das Menü „Stumm für“ der App ruft taste-stumm mit Minuten; jede Dauer muss der Parser
@@ -594,7 +629,7 @@ class ErgebnisDesAufrufs(unittest.TestCase):
             gerechnet.append(args)
             raise RuntimeError("Halt nach dem Aufbau des Befehls")
 
-        with mock.patch.object(c, "aufrufen", side_effect=lambda a, t: gerufen.append(a) or 0), \
+        with mock.patch.object(c, "aufrufen", side_effect=lambda a, t, *_: gerufen.append(a) or 0), \
                 mock.patch.object(c, "rechen_befehl", side_effect=rechen_befehl), \
                 mock.patch.object(c, "zustand_ordner", return_value=self.tmp), \
                 mock.patch.object(c, "stumm_seit", return_value=None), \
@@ -890,7 +925,7 @@ class Hook(unittest.TestCase):
         self.assertTrue(args[4])  # vorrang, für den Zweig hier in abspielen
         gerufen = []
         with mock.patch.object(claude_sprechen, "aufrufen",
-                               side_effect=lambda a, t: gerufen.append(a) or 0), \
+                               side_effect=lambda a, t, *_: gerufen.append(a) or 0), \
                 mock.patch.object(claude_sprechen, "geraete", return_value=["hier"]), \
                 mock.patch.object(claude_sprechen, "geraet_waehlen", return_value="hier"), \
                 mock.patch.object(claude_sprechen, "zustand_ordner", return_value=self.tmp), \
@@ -942,7 +977,7 @@ class Hook(unittest.TestCase):
         self.assertEqual(args[6], 123)  # für den Zweig hier in abspielen
         gerufen = []
 
-        def aufrufen(a, t):
+        def aufrufen(a, t, *_):
             gerufen.append(a)
             return 0
 
@@ -1015,7 +1050,7 @@ class Hook(unittest.TestCase):
         fest = ["--fest", "Teil."]
         gerufen = []
         with mock.patch.object(claude_sprechen, "aufrufen",
-                               side_effect=lambda a, t: gerufen.append(a) or 0), \
+                               side_effect=lambda a, t, *_: gerufen.append(a) or 0), \
                 mock.patch.object(claude_sprechen, "geraete", return_value=[]), \
                 mock.patch.object(claude_sprechen, "stumm_seit", return_value=None), \
                 mock.patch.dict(os.environ, {}, clear=False):
@@ -1024,7 +1059,7 @@ class Hook(unittest.TestCase):
         self.assertEqual(gerufen[0][-3:], [*fest, "-"])
         gerufen.clear()
         with mock.patch.object(claude_sprechen, "aufrufen",
-                               side_effect=lambda a, t: gerufen.append(a) or 0), \
+                               side_effect=lambda a, t, *_: gerufen.append(a) or 0), \
                 mock.patch.object(claude_sprechen, "geraete", return_value=["hier"]), \
                 mock.patch.object(claude_sprechen, "geraet_waehlen", return_value="hier"), \
                 mock.patch.object(claude_sprechen, "zustand_ordner", return_value=self.tmp), \
@@ -1972,6 +2007,11 @@ class DateiOhneMlx(unittest.TestCase):
         self.assertIn("echt", aufruf)
         self.assertNotIn("praefix", aufruf)
 
+    def test_verlangt_den_ganzen_ton(self):
+        # Das Merkmal geht als env über ssh; ein Abbruch dort endet damit mit Exit 1
+        self.assertEqual(self._lauf("Hallo.").returncode, 0)
+        self.assertIn("env SPRECHEN_GANZER_TON=1 ", self.protokoll.read_text(encoding="utf-8"))
+
     def test_text_von_stdin_und_leerer_text(self):
         lauf = subprocess.run([sys.executable, str(SKRIPT), "datei", "-"], input="Von stdin.",
                               text=True, capture_output=True, timeout=20, env=self.env)
@@ -2735,6 +2775,32 @@ class Einstellungsdatei(unittest.TestCase):
                               text=True, capture_output=True, timeout=30,
                               env={"HOME": str(self.tmp), "PATH": "/usr/bin:/bin",
                                    "STIMMWERK_DIR": str(self.tmp), **(env or {})})
+
+    def _wiedergabe(self) -> str:
+        return "".join(p.read_text(encoding="utf-8") for p in self.tmp.rglob("wiedergabe.log"))
+
+    def test_gescheiterte_uebergabe_steht_im_protokoll(self):
+        # stderr eines Hooks im Hintergrund zeigt Claude Code nicht
+        ruhe = {"XDG_RUNTIME_DIR": str(self.tmp / "run")}
+        self._stop(ruhe)
+        self.assertIn('"uebergabe_ms"', self._wiedergabe())
+        self.assertNotIn("ohne Ton", self._wiedergabe())
+        (self.tmp / "sprechen.sh").write_text('echo "Dienst nicht erreichbar" >&2; exit 1\n',
+                                              encoding="utf-8")
+        for datei in self.tmp.rglob("wiedergabe.log"):
+            datei.unlink()
+        self.assertEqual(self._stop(ruhe).returncode, 0)
+        self.assertIn("Antwort ohne Ton, sprechen.sh: Dienst nicht erreichbar",
+                      self._wiedergabe())
+        self.assertNotIn("Kette:", self._wiedergabe())  # sähe aus wie eine Übergabe
+
+    def test_zeitlimit_ohne_befehlszeile_im_protokoll(self):
+        import claude_sprechen as c
+        gemeldet: list[str] = []
+        ablauf = subprocess.TimeoutExpired(["sprechen.sh", "--ansage", "Geheimes Projekt"], 30)
+        with mock.patch.object(c.subprocess, "run", side_effect=ablauf):
+            self.assertEqual(c.aufrufen(["-"], "Text", gemeldet.append), 1)
+        self.assertEqual(gemeldet, [f"sprechen.sh nach {c.TIMEOUT} s nicht fertig"])
 
     def test_datei_setzt_vorgaben_und_die_umgebung_gilt_davor(self):
         self.datei.write_text("# Stimme dieses Geräts\nSPRECHEN_STIMME=dozent\n"
@@ -3907,6 +3973,16 @@ class Geraetewahl(unittest.TestCase):
         self.assertIn("Gerätewahl sofort verfehlt: buero 0 s, gewählt hier 5 s",
                       "\n".join(zeilen))
 
+    def test_ungueltiges_sprechen_leerlauf_wird_gemeldet(self):
+        import claude_sprechen as c
+        for wert in ("2h", "nan", "-5", ""):
+            with mock.patch.dict(os.environ, {"SPRECHEN_LEERLAUF": wert}), \
+                    self.assertLogs(c.log, "ERROR") as protokoll:
+                self.assertEqual(c.leerlauf_grenze(), c.LEERLAUF_MAX, wert)
+            self.assertIn("SPRECHEN_LEERLAUF", protokoll.output[0])
+        with mock.patch.dict(os.environ, {"SPRECHEN_LEERLAUF": "7200"}):
+            self.assertEqual(c.leerlauf_grenze(), 7200)
+
     def test_sprechen_leerlauf_begrenzt_auch_den_kurzschluss(self):
         import claude_sprechen
         geraet, _, _ = self._waehlen(IOREG_NS="7000000000", LEERLAUF_buero="5000",
@@ -5014,6 +5090,35 @@ class Einrichtung(unittest.TestCase):
                 self.assertIn("keine Zahl", ergebnis["fehler"])
                 self.assertEqual(conf.read_text(encoding="utf-8"), "SPRECHEN_TEMPO=2.0\n")
 
+    def test_einstellen_prueft_lauter_und_leerlauf(self):
+        for name, gut, falsch in (
+                ("SPRECHEN_LAUTER", ("0", "8", "15"), ("laut", "-1", "15.5", "nan")),
+                ("SPRECHEN_LEERLAUF", ("0", "7200"), ("2h", "-1", "nan", "inf"))):
+            for wert in gut:
+                self.assertEqual(self._json("einstellen", f"{name}={wert}")[0], 0, wert)
+            for wert in falsch:
+                rc, ergebnis = self._json("einstellen", f"{name}={wert}")
+                self.assertEqual(rc, 1, wert)
+                self.assertIn("keine Zahl", ergebnis["fehler"])
+
+    def test_pruefen_meldet_werte_die_nicht_gelten(self):
+        # Von Hand eingetragen oder eine Stimme, die es nicht mehr gibt: Mit den ersten beiden
+        # scheitert jede Antwort, mit dem dritten gilt still die Vorgabe
+        self._schreiben({"env": {"SPRECHEN_STIMME": "niemand", "SPRECHEN_LAUTER": "laut",
+                                 "SPRECHEN_LEERLAUF": "2h"}})
+        fehler = {z["bereich"]: z["text"] for z in
+                  json.loads(self._lauf("pruefen", "--json").stdout)["zeilen"]
+                  if z["stufe"] == "fehler"}
+        self.assertIn("niemand gibt es nicht", fehler.get("Stimme", ""))
+        self.assertIn("'laut' ist keine Zahl", fehler.get("Lauter", ""))
+        self.assertIn("'2h' ist keine Zahl", fehler.get("Leerlauf", ""))
+        self._schreiben({"env": {"SPRECHEN_STIMME": "kollege", "SPRECHEN_LAUTER": "8",
+                                 "SPRECHEN_LEERLAUF": "7200"}})
+        fehler = {z["bereich"] for z in
+                  json.loads(self._lauf("pruefen", "--json").stdout)["zeilen"]
+                  if z["stufe"] == "fehler"}
+        self.assertFalse(fehler & {"Stimme", "Lauter", "Leerlauf"}, fehler)
+
     def test_einstellen_prueft_die_stumm_dauer(self):
         # Gilt nur aus der Datei: env in settings.json überstimmt sie nicht
         conf = self.tmp / "xdg" / "stimmwerk" / "sprechen.conf"
@@ -5097,6 +5202,100 @@ class Einrichtung(unittest.TestCase):
             self.assertEqual(self._json("austragen", "--anwenden")[0], 0)
         self.assertEqual(len(list(self.config.glob("settings.json.stimmwerk-*"))),
                          claude_sprechen.SICHERUNGEN)
+
+    def _im_prozess(self, *argumente: str) -> tuple[int, dict]:
+        """Wie _json, aber im Testprozess, damit ein Test zwischen die Schritte kommt."""
+        import claude_sprechen
+        aus = io.StringIO()
+        with mock.patch.dict(os.environ, self.env, clear=True), \
+                mock.patch.object(sys, "stdout", aus):
+            befehl, *rest = [*argumente, "--json"]
+            rc = (claude_sprechen.einstellen(rest) if befehl == "einstellen"
+                  else claude_sprechen.einrichten(befehl, rest))
+        return rc, json.loads(aus.getvalue())
+
+    def test_schreibt_claude_code_dazwischen_bleibt_dessen_fassung(self):
+        import claude_sprechen
+        fremd = '{"permissions": {"allow": ["Bash(ls)"]}}'
+        echt = os.chmod
+        for vorher in ('{"env": {}}', None):
+            for befehl in ("eintragen",) if vorher is None else ("eintragen", "austragen"):
+                with self.subTest(vorher=vorher, befehl=befehl):
+                    shutil.rmtree(self.config)
+                    self.config.mkdir()
+                    if vorher is not None:
+                        self._schreiben(vorher)
+                    if befehl == "austragen":
+                        self.assertEqual(self._json("eintragen", "--anwenden")[0], 0)
+                    sicherungen = sorted(self.config.glob("settings.json.stimmwerk-*"))
+
+                    def chmod(*args, **kw):  # der letzte Schritt vor dem Ersetzen
+                        echt(*args, **kw)
+                        self._schreiben(fremd)
+
+                    with mock.patch.object(claude_sprechen.os, "chmod", chmod):
+                        rc, ergebnis = self._im_prozess(befehl, "--anwenden")
+                    self.assertEqual(rc, 1)
+                    self.assertIn("anders als beim Plan", ergebnis["fehler"])
+                    self.assertFalse(ergebnis["angewendet"])
+                    self.assertEqual(self.settings.read_text(encoding="utf-8"), fremd)
+                    # Keine überzählige Sicherung und keine Zwischendatei
+                    self.assertEqual(sorted(self.config.glob("settings.json.stimmwerk-*")),
+                                     sicherungen)
+                    self.assertEqual(list(self.config.glob(".settings.json*")), [])
+        # Der nächste Lauf nimmt die neue Fassung und ergänzt sie
+        self.assertEqual(self._json("eintragen", "--anwenden")[0], 0)
+        daten = json.loads(self.settings.read_text(encoding="utf-8"))
+        self.assertEqual(daten["permissions"], {"allow": ["Bash(ls)"]})
+        self.assertIn("Stop", daten["hooks"])
+
+    def test_gleichzeitige_einrichtungen_verlieren_nichts(self):
+        aufrufe = (["--ansage-warten"], ["--anzeige"], ["--immer-an"])
+        for _ in range(3):
+            shutil.rmtree(self.config)
+            self.config.mkdir()
+            laeufe = [subprocess.Popen([sys.executable, str(SKRIPT), "eintragen", *optionen,
+                                        "--anwenden"], stdout=subprocess.PIPE, text=True,
+                                       stderr=subprocess.STDOUT, env=self.env)
+                      for optionen in aufrufe]
+            ausgaben = [p.communicate(timeout=30)[0] for p in laeufe]
+            self.assertEqual([p.returncode for p in laeufe], [0] * 3, ausgaben)
+            hooks = json.loads(self.settings.read_text(encoding="utf-8"))["hooks"]
+            self.assertLessEqual({"Notification", "PermissionRequest", "PreToolUse",
+                                  "MessageDisplay", "SessionStart", "Stop"}, set(hooks))
+
+    def test_gleichzeitiges_einstellen_verliert_keine_zeile(self):
+        import claude_sprechen
+        werte = {"SPRECHEN_TEMPO": "1.1", "SPRECHEN_LAUTER": "3", "SPRECHEN_LEERLAUF": "7200",
+                 "SPRECHEN_STUMM_DAUER": "2h", "SPRECHEN_ANSAGE": "0"}
+        self.assertLessEqual(set(werte), set(claude_sprechen.KONFIG_NAMEN))
+        datei = self.tmp / "xdg" / "stimmwerk" / "sprechen.conf"
+        for _ in range(3):
+            datei.unlink(missing_ok=True)
+            laeufe = [subprocess.Popen([sys.executable, str(SKRIPT), "einstellen", f"{n}={w}"],
+                                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                       text=True, env=self.env) for n, w in werte.items()]
+            ausgaben = [p.communicate(timeout=30)[0] for p in laeufe]
+            self.assertEqual([p.returncode for p in laeufe], [0] * len(werte), ausgaben)
+            self.assertEqual(sorted(datei.read_text(encoding="utf-8").splitlines()),
+                             sorted(f"{n}={w}" for n, w in werte.items()))
+
+    def test_haengende_sperre_haelt_nicht_ewig_auf(self):
+        import claude_sprechen
+        self._schreiben({"env": {}})
+        for sperre, argumente in (
+                (claude_sprechen.EINRICHTEN_SPERRE, ("eintragen", "--anwenden")),
+                (claude_sprechen.EINSTELLEN_SPERRE, ("einstellen", "SPRECHEN_TEMPO=1.1"))):
+            with self.subTest(sperre=sperre), \
+                    mock.patch.object(claude_sprechen, "SPERRE_WARTEN", 0.2):
+                with mock.patch.dict(os.environ, self.env, clear=True):
+                    halter = claude_sprechen._allein(sperre)
+                with halter:
+                    rc, ergebnis = self._im_prozess(*argumente)
+                self.assertEqual(rc, 1)
+                self.assertIn("gesperrt", ergebnis["fehler"])
+                self.assertEqual(self._im_prozess(*argumente)[0], 0)  # danach wieder frei
+        self.assertEqual(self._json("eintragen")[0], 0)
 
     def test_schutz_endet_auch_ohne_skript_still(self):
         # Python bleibt, der Klon ist verschoben: ohne Schutz Exit 2, und Claude Code verwürfe
@@ -5250,7 +5449,8 @@ class Einrichtung(unittest.TestCase):
                                app / "integrationen" / "claude-code" / "claude_sprechen.py"), \
                 mock.patch.object(claude_sprechen, "REPO", app), \
                 mock.patch.object(claude_sprechen, "im_bundle", return_value=True), \
-                mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": str(self.config)}), \
+                mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": str(self.config),
+                                             "HOME": str(self.tmp)}), \
                 mock.patch("sys.stdout", new_callable=io.StringIO) as aus:
             rc = claude_sprechen.einrichten("eintragen", ["--anwenden", "--json"])
         self.assertEqual(rc, 1)

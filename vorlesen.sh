@@ -33,6 +33,7 @@ readonly EIGENE_STIMMEN
 readonly STANDARD_TEMPO="1.20"
 
 TMP_DIR=""
+TEIL=""  # MP3 im Entstehen, neben ihrem Ziel
 # Modelle sind öffentlich; ohne das mahnt Hugging Face bei jedem Lauf einen Token an
 export HF_HUB_VERBOSITY=error
 
@@ -41,6 +42,7 @@ fehler() { echo "$(date '+%H:%M:%S') FEHLER: $*" >&2; }
 
 aufraeumen() {
     [[ -n "${TMP_DIR}" && -d "${TMP_DIR}" ]] && rm -rf "${TMP_DIR}"
+    [[ -n "${TEIL}" ]] && rm -f "${TEIL}"
 }
 trap aufraeumen EXIT
 trap 'exit 130' INT TERM
@@ -77,6 +79,34 @@ stimmen_liste() {
         [ -e "${f}" ] || continue
         basename "${f}" .wav
     done | sort -u
+}
+
+# Eingabe -> Pfad ohne Endung, gleich für alle Eingaben, die dieselbe MP3 ergäben
+ziel_kennung() {
+    local ordner pfad klein
+    ordner="$(cd "$(dirname "$1")" 2>/dev/null && pwd -P)"
+    pfad="${ordner}/$(basename "$1")"
+    # Das Dateisystem von macOS und Windows unterscheidet Groß- und Kleinbuchstaben meist nicht
+    klein="$(printf '%s' "${pfad}" | tr '[:upper:]' '[:lower:]')"
+    [[ "${pfad}" -ef "${klein}" ]] && pfad="${klein}"
+    printf '%s' "${pfad%.*}"
+}
+
+# Bricht vor dem ersten Rechnen ab, wenn zwei Eingaben dieselbe MP3 ergäben
+ziele_pruefen() {
+    local src kennung i
+    local -a gesehen=() quellen=()
+    for src in "$@"; do
+        kennung="$(ziel_kennung "${src}")"
+        for ((i = 0; i < ${#gesehen[@]}; i++)); do
+            [[ "${gesehen[i]}" == "${kennung}" ]] || continue
+            [[ "${quellen[i]}" -ef "${src}" ]] && continue  # doppelt genannt, dasselbe Ergebnis
+            fehler "${quellen[i]} und ${src} ergäben beide ${src%.*}.mp3; einzeln mit -o aufrufen"
+            return 1
+        done
+        gesehen+=("${kennung}")
+        quellen+=("${src}")
+    done
 }
 
 # Eingabe -> Textdatei für qwen.py; Pfad auf stdout
@@ -123,8 +153,13 @@ vertonen() {
 
     local -a filter=()
     [[ "${tempo}" != "1" && "${tempo}" != "1.0" && "${tempo}" != "1.00" ]] && filter=(-af "atempo=${tempo}")
-    ffmpeg -v error -y -i "${TMP_DIR}/audio.wav" "${filter[@]+"${filter[@]}"}" -codec:a libmp3lame -q:a 2 "${ziel}" \
-        || { fehler "MP3 scheiterte: ${src}"; return 1; }
+    # Erst daneben schreiben, dann umbenennen: Bricht ffmpeg ab, bleibt eine vorhandene MP3 heil.
+    # Die Endung bleibt am Schluss, daran erkennt ffmpeg das Format
+    TEIL="${ziel%.*}.teil-$$.${ziel##*.}"
+    ffmpeg -v error -y -i "${TMP_DIR}/audio.wav" "${filter[@]+"${filter[@]}"}" -codec:a libmp3lame -q:a 2 "${TEIL}" \
+        && mv -f "${TEIL}" "${ziel}" \
+        || { fehler "MP3 scheiterte: ${src}"; rm -f "${TEIL}"; TEIL=""; return 1; }
+    TEIL=""
     # Erst nach der fertigen MP3, damit keine neue Zeitdatei neben einer alten MP3 liegt
     if [[ -n "${zeiten}" ]]; then
         "${PY}" "${ORDNER}/werkzeuge/zeiten.py" --stimme "${stimme}" --tempo "${tempo}" \
@@ -159,6 +194,8 @@ main() {
     command -v ffmpeg >/dev/null 2>&1 || { fehler "ffmpeg fehlt (brew install ffmpeg, unter Linux apt install ffmpeg)"; exit 1; }
     [[ -f "${ORDNER}/stimmen/${stimme}.wav" || -f "${EIGENE_STIMMEN}/${stimme}.wav" ]] || { fehler "Stimme '${stimme}' fehlt; vorhanden: $(stimmen_liste | tr '\n' ' ')"; exit 1; }
     awk -v t="${tempo}" 'BEGIN { exit !(t+0 >= 0.5 && t+0 <= 2.0) }' || { fehler "Tempo ${tempo} liegt nicht zwischen 0.5 und 2.0"; exit 1; }
+
+    ziele_pruefen "${eingaben[@]}" || exit 1
 
     # Ausdrücklich unter TMPDIR: macOS-mktemp legt -t unter /var/folders an und übergeht
     # TMPDIR, was in einer Sandbox mit eigenem Temp-Verzeichnis scheitert

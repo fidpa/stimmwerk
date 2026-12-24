@@ -21,17 +21,52 @@ ORDNER="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 [[ "$(uname -s)" == MINGW* ]] && ORDNER="$(cygpath -m "${ORDNER}")"
 readonly ORDNER
 readonly VENV="${ORDNER}/.venv"
+readonly VENV_ALT="${VENV}.alt"  # die bisherige Umgebung, solange die neue entsteht
 readonly TREIBER_MIN=580
 readonly RECHEN_MIN=75  # Rechenfähigkeit 7.5 mal 10, Untergrenze von MLX über CUDA
 readonly FREI_MIN=6000  # MiB auf der Karte, gemessen 7,2 GB in der Spitze (Hörbuch, 30.11.2026)
 readonly GLIBC_MIN=235  # glibc 2.35 mal 100: Die Pakete mlx und mlx-cuda-13 sind manylinux_2_35
 
 ANGELEGT=0
-# Eine halbe .venv hielten sprechen.sh und das Hook-Skript für gültig; deshalb weg damit
 fehler() {
     echo "FEHLER: $*" >&2
-    [[ "${ANGELEGT}" == 1 ]] && rm -rf "${VENV}"
     exit 1
+}
+
+# Beim Ende, auch nach Strg+C: Eine halbe .venv hielten sprechen.sh und das Hook-Skript für gültig,
+# deshalb weg damit. Gab es vorher eine, gilt sie wieder
+aufraeumen() {
+    [[ "${ANGELEGT}" == 1 ]] || return 0
+    rm -rf "${VENV}"
+    if [[ -e "${VENV_ALT}" || -L "${VENV_ALT}" ]]; then
+        mv "${VENV_ALT}" "${VENV}" && echo "Die bisherige Umgebung bleibt in Kraft." >&2
+    fi
+}
+trap aufraeumen EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+# Vor dem Anlegen: Die bisherige .venv wartet unter VENV_ALT, bis die neue geprüft ist. Liegt dort
+# schon eine, wurde ein früherer Lauf hart beendet, und die .venv daneben ist halb
+platz_machen() {
+    if [[ -e "${VENV_ALT}" || -L "${VENV_ALT}" ]]; then
+        rm -rf "${VENV}" || fehler "${VENV} nicht ersetzbar"
+    elif [[ -e "${VENV}" || -L "${VENV}" ]]; then
+        mv "${VENV}" "${VENV_ALT}" \
+            || fehler "${VENV} nicht ersetzbar, benutzt sie noch ein Programm?"
+    fi
+    ANGELEGT=1
+}
+
+# Die neue Umgebung ist geprüft und bleibt, auch wenn danach noch etwas scheitert
+uebernehmen() {
+    ANGELEGT=0
+    # Erst umbenennen: Endet der Lauf mitten im Löschen, hielte der nächste den Rest sonst für die
+    # gute alte Umgebung
+    if [[ -e "${VENV_ALT}" || -L "${VENV_ALT}" ]]; then
+        rm -rf "${VENV}.weg"
+        mv "${VENV_ALT}" "${VENV}.weg" && rm -rf "${VENV}.weg"
+    fi
 }
 
 [[ $# -eq 0 ]] || { echo "Aufruf: $0 (ohne Argumente)" >&2; exit 2; }
@@ -126,11 +161,8 @@ readonly VENV_PY
 
 if command -v uv >/dev/null 2>&1; then
     echo "Lege ${VENV} mit uv an ..."
-    # Ein erneuter Aufruf (Update) ersetzt die .venv. Neuere uv verlangen dafür --clear und
-    # brechen sonst ab, ältere kennen die Option nicht; die Variable verstehen die neuen, die
-    # alten übergehen sie und ersetzen ohnehin
-    UV_VENV_CLEAR=1 uv venv -q --python 3.12 "${VENV}" || fehler "uv venv scheiterte"
-    ANGELEGT=1
+    platz_machen
+    uv venv -q --python 3.12 "${VENV}" || fehler "uv venv scheiterte"
     uv pip install -q --python "${VENV_PY}" -r "${PAKETE}" || fehler "Installation scheiterte"
 else
     py=()
@@ -154,8 +186,8 @@ else
     fi
     [[ ${#py[@]} -gt 0 ]] || fehler "Python fehlt: ${PY_HINWEIS}"
     echo "Lege ${VENV} mit ${py[*]} an ..."
+    platz_machen
     "${py[@]}" -m venv "${VENV}" || fehler "venv scheiterte (unter Linux fehlt oft das Paket ${py[*]}-venv)"
-    ANGELEGT=1
     "${VENV_PY}" -m pip install -q --upgrade pip \
         && "${VENV_PY}" -m pip install -q -r "${PAKETE}" \
         || fehler "Installation scheiterte"
@@ -168,12 +200,13 @@ if [[ "${SYSTEM}" == MINGW* ]]; then
     "${VENV_PY}" "${ORDNER}/werkzeuge/qwen_gguf.py" geraete \
         || fehler "Ohne Vulkan-Grafikkarte rechnet Stimmwerk unter Windows nicht selbst. Der Fernbetrieb über einen Mac oder Linux-Rechner geht weiter (integrationen/claude-code/README.md, Abschnitt Unter Windows)."
     # Ab hier bleibt die .venv auch bei einem Fehler: Nur der Download fehlt dann
-    ANGELEGT=0
+    uebernehmen
     "${VENV_PY}" "${ORDNER}/werkzeuge/modelle.py" laden \
         || fehler "Modelldateien nicht geladen. Nachholen: ${VENV_PY} ${ORDNER}/werkzeuge/modelle.py laden"
     "${VENV_PY}" "${ORDNER}/werkzeuge/qwen_gguf.py" probe || fehler "Probe gescheitert, siehe oben"
     echo "Fertig. Test: ${ORDNER}/sprechen.sh --datei 'Das ist ein Test.'"
     exit 0
 fi
+uebernehmen
 echo "Fertig. Test: echo 'Das ist ein Test.' > /tmp/test.txt && ${ORDNER}/vorlesen.sh /tmp/test.txt"
 echo "Der erste Aufruf lädt die Sprachmodelle (rund 3 GB) und dauert deshalb einige Minuten."

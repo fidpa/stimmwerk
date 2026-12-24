@@ -11,6 +11,7 @@ Usage:
 """
 
 import importlib.util
+import io
 import json
 import os
 import shutil
@@ -19,6 +20,7 @@ import sys
 import tempfile
 import threading
 import time
+import types
 import unittest
 import unittest.mock
 from pathlib import Path
@@ -282,6 +284,21 @@ class StoppJeQuelle(unittest.TestCase):
 MLX_AUDIO = ABHAENGIG and all(importlib.util.find_spec(m) for m in ("mlx_audio", "sounddevice"))
 
 
+def echter_player() -> type:
+    """Der AudioPlayer von mlx-audio, ohne Core Audio zu berühren. Dessen Modul importiert
+    sounddevice, und das ruft dabei Pa_Initialize auf: Hängt coreaudiod, kehrt der Import nie
+    zurück, und jeder Lauf der Suite meldet dort einen weiteren Client an, neben dem Dienst, der
+    gerade spricht. Die Attrappe hat kein OutputStream, ein Zugriff auf ein Gerät fällt so auf."""
+    import mlx_audio.tts  # noqa: F401  (vor dem Ersatz: patch.dict nähme das Paket sonst mit)
+
+    sd = types.ModuleType("sounddevice")
+    sd.CallbackStop = type("CallbackStop", (Exception,), {})
+    name = "mlx_audio.tts.audio_player"
+    with unittest.mock.patch.dict(sys.modules, {"sounddevice": sd}):
+        sys.modules.pop(name, None)
+        return importlib.import_module(name).AudioPlayer
+
+
 @unittest.skipUnless(MLX_AUDIO, "mlx-audio fehlt (nur in der .venv auf dem Mac)")
 class PlayerNurUnterSperre(unittest.TestCase):
     """Der echte AudioPlayer von mlx-audio, nur ohne Geraet: Wer den Stream startet oder
@@ -291,12 +308,11 @@ class PlayerNurUnterSperre(unittest.TestCase):
     def test_kurzer_auftrag_startet_den_stream_unter_der_sperre(self):
         import numpy as np
         import sprechdienst
-        from mlx_audio.tts.audio_player import AudioPlayer
 
         dienst = sprechdienst.Dienst(Path(tempfile.gettempdir()) / "unbenutzt.sock", 60)
         ohne_sperre: list[str] = []
 
-        class OhneGeraet(AudioPlayer):
+        class OhneGeraet(echter_player()):
             def start_stream(self):
                 if not dienst._player_sperre.locked():
                     ohne_sperre.append("start_stream")
@@ -2625,9 +2641,8 @@ class VorrangMitEchtemPlayer(unittest.TestCase):
     def _fall(self, gespielt: int) -> tuple:
         import numpy as np
         import sprechdienst
-        from mlx_audio.tts.audio_player import AudioPlayer
 
-        class OhneGeraet(AudioPlayer):
+        class OhneGeraet(echter_player()):
             def start_stream(self):
                 self.playing = True
 
@@ -2658,9 +2673,8 @@ class VorrangMitEchtemPlayer(unittest.TestCase):
         zurück, erkannt am Ausschnitt (base) seines Tons im Puffer."""
         import numpy as np
         import sprechdienst
-        from mlx_audio.tts.audio_player import AudioPlayer
 
-        class OhneGeraet(AudioPlayer):
+        class OhneGeraet(echter_player()):
             def start_stream(self):
                 self.playing = True
 
@@ -3096,7 +3110,7 @@ class Datei(unittest.TestCase):
         self.patches = [
             unittest.mock.patch.object(sprechdienst, "DATEI_ORDNER", self.ordner),
             unittest.mock.patch.object(sprechdienst, "empfangen",
-                                       lambda anfrage, aus: aus.write(self.ton) and 0),
+                                       lambda anfrage, aus, **_: aus.write(self.ton) and 0),
         ]
         for p in self.patches:
             p.start()
@@ -3144,6 +3158,181 @@ class Datei(unittest.TestCase):
         self.assertFalse(alt.exists())
         if os.name == "posix":
             self.assertEqual(self.ordner.stat().st_mode & 0o777, 0o700)
+
+
+@unittest.skipUnless(ABHAENGIG and os.name == "posix", "braucht numpy, soundfile und Unix-Sockets")
+class GanzerTon(unittest.TestCase):
+    """Aufrufe über main gegen einen echten Dienst im selben Prozess: Bricht ein Auftrag mitten im
+    Text ab, endet der Aufruf mit Exit 1 statt mit einer halben Datei. Modell, Atem-Modell und
+    Player sind ersetzt."""
+
+    TEXT = " ".join(f"Das ist der Satz Nummer {n}, lang genug für ein Stück."
+                    for n in ("eins", "zwei", "drei", "vier", "fünf"))
+
+    def setUp(self):
+        import numpy as np
+        import sprechdienst
+        self.np, self.s = np, sprechdienst
+        self.ordner = Path(tempfile.mkdtemp(prefix="ganz"))
+        self.addCleanup(shutil.rmtree, self.ordner, True)
+
+        class Player:
+            def __init__(self, **_):
+                pass
+
+            def flush(self):
+                pass
+
+        def modul(name, **inhalt):
+            m = types.ModuleType(name)
+            m.__dict__.update(inhalt)
+            return m
+
+        self.stuecke = 0
+        self.beim_stueck = lambda nr: None
+        self.ladeversuche = 0
+        self.ladefehler: list[str] = []
+        qwen = sprechdienst.qwen
+        for patch in (
+                unittest.mock.patch.dict(sys.modules, {
+                    "mlx_audio": modul("mlx_audio"), "mlx_audio.tts": modul("mlx_audio.tts"),
+                    "mlx_audio.tts.audio_player": modul("mlx_audio.tts.audio_player",
+                                                        AudioPlayer=Player),
+                    "atem": modul("atem", attenuate=None, load=lambda: None)}),
+                unittest.mock.patch.dict(os.environ, {
+                    "SPRECHDIENST_SOCKET": str(self.ordner / "s.sock")}),
+                unittest.mock.patch.object(sprechdienst, "LOG_ORDNER", self.ordner),
+                unittest.mock.patch.object(sprechdienst, "DEFAULT_LOG", self.ordner / "s.log"),
+                unittest.mock.patch.object(sprechdienst, "DATEI_ORDNER", self.ordner / "dateien"),
+                unittest.mock.patch.object(sprechdienst, "VORRAT_ORDNER", self.ordner / "vorrat"),
+                # Daneben liegen auch Stummschalter, Solo und Lautstärke dieses Rechners
+                unittest.mock.patch.object(sprechdienst, "LETZTE_PCM", self.ordner / "letzte.pcm"),
+                unittest.mock.patch.object(sprechdienst, "ausgabe_waehlen", lambda: None),
+                unittest.mock.patch.object(sprechdienst, "fremden_auftrag_merken", lambda *_: ""),
+                unittest.mock.patch.object(sprechdienst.Dienst, "_mikrofon_laden", lambda _: None),
+                unittest.mock.patch.object(sprechdienst, "_dienst_prozess", self._starten),
+                unittest.mock.patch.object(qwen, "modell_laden", self._modell),
+                unittest.mock.patch.object(qwen, "referenz_laden", lambda *_: ("G", "g")),
+                unittest.mock.patch.object(qwen, "haltungen_laden", lambda *_: {}),
+                unittest.mock.patch.object(qwen, "synthesize_chunk", self._stueck)):
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.dienste: list = []
+        self.addCleanup(self._beenden)
+
+    def _beenden(self):
+        for dienst, thread in self.dienste:
+            dienst.ende.set()
+            thread.join(5)
+
+    def _starten(self, *_):
+        dienst = self.s.Dienst(self.s.socket_pfad(), 60)
+        thread = threading.Thread(target=dienst.laufen, daemon=True)
+        self.dienste.append((dienst, thread))
+        thread.start()
+
+    def _modell(self):
+        self.ladeversuche += 1
+        if self.ladefehler:
+            # Erst, wenn ein Auftrag wartet: Er soll den Grund im Ergebnis tragen
+            ende = time.monotonic() + 5
+            while self.dienste[-1][0].auftraege.empty() and time.monotonic() < ende:
+                time.sleep(0.01)
+            raise RuntimeError(self.ladefehler.pop())
+        return object()
+
+    def _stueck(self, *_, **__):
+        self.stuecke += 1
+        self.beim_stueck(self.stuecke)
+        return self.np.full(2400, 0.2, self.np.float32)
+
+    def _main(self, *argumente) -> tuple[int, bytes]:
+        aus = io.TextIOWrapper(io.BytesIO(), encoding="utf-8")
+        with unittest.mock.patch.object(sys, "argv", ["sprechdienst.py", *argumente]), \
+                unittest.mock.patch.object(sys, "stdout", aus), \
+                unittest.mock.patch.object(sys, "stderr", io.StringIO()):
+            rc = self.s.main()
+        aus.flush()
+        return rc, aus.buffer.getvalue()
+
+    def _fehler_beim_ersten(self, _nr):
+        raise RuntimeError("out of memory")
+
+    def _fehler_beim_dritten(self, nr):
+        if nr == 3:
+            raise RuntimeError("out of memory")
+
+    def _stopp_beim_dritten(self, nr):
+        if nr == 3:
+            self.s.senden({"cmd": "stopp"})
+
+    def test_datei_nur_mit_dem_ganzen_ton(self):
+        rc, aus = self._main("--datei", self.TEXT)
+        self.assertEqual(rc, 0)
+        self.assertTrue(Path(aus.decode().strip()).is_file())
+        for abbruch in (self._fehler_beim_dritten, self._stopp_beim_dritten):
+            with self.subTest(abbruch=abbruch.__name__):
+                self.stuecke, self.beim_stueck = 0, abbruch
+                self.assertEqual(self._main("--datei", self.TEXT), (1, b""))
+                self.assertEqual(len(list((self.ordner / "dateien").iterdir())), 1)
+
+    def test_liefern_fuer_eine_datei_auf_einem_anderen_geraet(self):
+        rc, ganz = self._main("--liefern", self.TEXT)
+        self.assertEqual(rc, 0)
+        with unittest.mock.patch.dict(os.environ, {self.s.GANZ_VARIABLE: "1"}):
+            self.stuecke = 0
+            # Derselbe Ton, ohne das Ende dahinter
+            self.assertEqual(self._main("--liefern", self.TEXT), (0, ganz))
+            self.stuecke, self.beim_stueck = 0, self._fehler_beim_dritten
+            self.assertEqual(self._main("--liefern", self.TEXT), (1, b""))
+        # Ein Player hat den Anfang schon gespielt: wie bisher Exit 0
+        self.stuecke = 0
+        rc, teil = self._main("--liefern", self.TEXT)
+        self.assertEqual(rc, 0)
+        self.assertTrue(0 < len(teil) < len(ganz))
+
+    def test_aelterer_dienst_ohne_schluss(self):
+        def empfangen(_anfrage, ausgabe, kopfzeile=None, **__):
+            kopfzeile.update({"ok": True})
+            ausgabe.write(b"\x00\x10")
+            return 0
+
+        with unittest.mock.patch.object(self.s, "empfangen", empfangen):
+            self.assertEqual(self.s.ganz_holen({}), b"\x00\x10")
+
+    def test_warten_endet_nach_einem_fehler_mit_1(self):
+        self.beim_stueck = self._fehler_beim_ersten
+        rc, aus = self._main("--warten", self.TEXT)
+        self.assertEqual((rc, json.loads(aus)["fehler"]), (1, "out of memory"))
+
+    def test_auftrag_waehrend_das_laden_scheitert(self):
+        # Zwischen der Prüfung und dem Einreihen: Niemand leerte die Schlange mehr, --warten kehrte
+        # nie zurück
+        dienst = self.s.Dienst(self.ordner / "t.sock", 60)
+
+        def scheitert(*_):
+            dienst.zustand, dienst.fehler = "fehler", "Karte voll"
+
+        antworten: list = []
+        with unittest.mock.patch.object(dienst, "_eingang_melden", scheitert):
+            thread = threading.Thread(daemon=True, target=lambda: antworten.append(
+                dienst._bearbeiten({"cmd": "sprich", "text": "Satz.", "warten": True})))
+            thread.start()
+            thread.join(3)
+        self.assertEqual([a["auftrag"].get("fehler") for a in antworten], ["Karte voll"])
+
+    def test_nach_einem_ladefehler_laedt_der_naechste_auftrag_neu(self):
+        self.ladefehler = ["Karte voll"]
+        rc, aus = self._main("--warten", "Der erste Satz.")
+        self.assertEqual(rc, 1)
+        self.assertIn("Karte voll", json.loads(aus)["fehler"])
+        # Der Grund bleibt sichtbar, bis der nächste Auftrag kommt
+        self.assertEqual(self.s.senden({"cmd": "status"})["zustand"], "fehler")
+        self.assertEqual(self._main("--datei", self.TEXT)[0], 0)
+        self.assertEqual((self.ladeversuche, len(self.dienste)), (2, 2))
+        # Ein zweiter Aufruf, der den Fehler noch gesehen hatte, trifft den neuen Dienst nicht
+        self.assertFalse(self.s.senden({"cmd": "beenden", "nur_fehler": True})["ok"])
+        self.assertFalse(self.dienste[1][0].ende.is_set())
 
 
 @unittest.skipUnless(ABHAENGIG, "numpy und soundfile fehlen")
@@ -4176,9 +4365,8 @@ class StromMitEchtemPlayer(unittest.TestCase):
     def _fall(self, gespielt: int):
         import numpy as np
         import sprechdienst
-        from mlx_audio.tts.audio_player import AudioPlayer
 
-        class OhneGeraet(AudioPlayer):
+        class OhneGeraet(echter_player()):
             def start_stream(self):
                 self.playing = True
 

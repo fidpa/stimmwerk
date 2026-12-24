@@ -18,10 +18,14 @@ Usage:
     pdf_zu_text.py input.pdf --clean          # Layout bereinigen (Fliesstext)
     pdf_zu_text.py input.pdf --clean --page-markers  # dazu [Seite N] je Seite
 
-Version: 1.3.0
-Date: 2026-10-07
+Version: 1.3.1
+Date: 2026-12-24
 
 Changelog:
+    v1.3.1 (2026-12-24): --clean behält Text neben einer Tabelle und die letzten Zeilen einer
+        Seite mit Fußnoten (deren Nummern galten als Seitenzahlen); scheitert Tesseract, nennt
+        eine Meldung auch mit -q die Seiten ohne Text und den Grund; ein als Linie
+        gezeichneter Fußnotenstrich zählt wie einer aus Unterstrichen
     v1.3.0 (2026-10-07): Bereinigungsmodus --clean, Seitenmarker
         - --clean rekonstruiert Fliesstext aus den Zeilen-Koordinaten:
           Kopf-/Fusszeilen (an Seitenzahlen verankert) entfernt, Zeilen zu
@@ -179,8 +183,9 @@ def _pages_tesseract(
         return None
 
     if shutil.which("tesseract") is None:
-        print("Tesseract OCR: tesseract nicht gefunden. Installation: brew install tesseract "
-              "(Linux: apt install tesseract-ocr-deu)", file=sys.stderr)
+        print("Tesseract OCR: tesseract nicht gefunden. Installation: "
+              "brew install tesseract tesseract-lang (Linux: apt install tesseract-ocr-deu)",
+              file=sys.stderr)
         return None
 
     try:
@@ -199,6 +204,8 @@ def _pages_tesseract(
                   file=sys.stderr)
 
         out = []
+        failed: list[int] = []
+        reason = ""
         mat = fitz.Matrix(OCR_ZOOM, OCR_ZOOM)
 
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -216,10 +223,15 @@ def _pages_tesseract(
                 txt_base = os.path.join(tmpdir, f"page_{page_num:04d}")
                 pix.save(img_path)
 
-                subprocess.run(
+                run = subprocess.run(
                     ["tesseract", img_path, txt_base, "-l", lang, "--psm", "1"],
-                    capture_output=True,
+                    capture_output=True, encoding="utf-8", errors="replace", check=False,
                 )
+                if run.returncode != 0:
+                    failed.append(page_num + 1)
+                    reason = run.stderr.strip() or f"Exit-Code {run.returncode}"
+                    out.append("")
+                    continue
 
                 txt_file = txt_base + ".txt"
                 text = ""
@@ -228,6 +240,12 @@ def _pages_tesseract(
                 out.append(text)
 
         pdf.close()
+
+        if failed:  # auch mit -q: Diese Seiten fehlen im Ergebnis
+            print(f"Tesseract OCR scheiterte, ohne Text bleiben die PDF-Seiten "
+                  f"{', '.join(map(str, failed))}. Fehlen die Sprachdaten für „{lang}“: "
+                  "brew install tesseract-lang (Linux: apt install tesseract-ocr-deu). "
+                  f"Meldung von Tesseract:\n{reason}", file=sys.stderr)
 
         if not quiet and page_indices:
             done = sum(1 for t in out if t.strip())
@@ -270,12 +288,15 @@ _PAGE_NUMBER_RE = re.compile(
     r"^(?:Seite\s+|Page\s+)?(\d{1,4}|[ivxlcdm]{1,7})(?:\s*(?:/|von|of)\s*\d{1,4})?$",
     re.IGNORECASE,
 )
+_ROMAN_DIGITS = {"i": 1, "v": 5, "x": 10, "l": 50, "c": 100, "d": 500, "m": 1000}
 _SUPERSCRIPT_REF_RE = re.compile(r"^\d{1,4}(?:\s*[,–-]\s*\d{1,4})*$")
 _NUMBERING_RE = re.compile(r"^(?:\d{1,3}(?:\.\d{1,3})*\.?|[a-zA-Z]\)|\(?[ivxIVX]{1,5}[.)])$")
 _DOT_LEADER_RE = re.compile(r"(?:\s*\.){4,}\s*")
 _FOOTNOTE_RULE_RE = re.compile(r"^_{5,}$")
 _TOC_END_RE = re.compile(r" \.\.\. \S{1,8}$")  # "Kapitel ... 12" / "... IV"
 _FOOTNOTE_START_RE = re.compile(r"^(\d{1,4})\s+(?=\S)")
+# Nummer am Anfang einer Fussnote, allein in ihrer Zeile oder vor dem Text; hochgestellt als [n]
+_FOOTNOTE_NUMBER_RE = re.compile(r"^(?:\[\d{1,4}\]|\d{1,4}(?=\s|$))")
 _URL_TAIL_RE = re.compile(r"(?:https?://|www\.)\S*$")
 
 # Aufzaehlungszeichen, die als eigenes Text-Fragment vor dem Eintrag stehen.
@@ -498,6 +519,44 @@ def _table_markdown(table: Any) -> str | None:
     return "\n".join(out)
 
 
+def _number_value(text: str) -> int:
+    """Wert einer Seitenzahl aus _PAGE_NUMBER_RE, arabisch oder römisch."""
+    if text.isdigit():
+        return int(text)
+    digits = [_ROMAN_DIGITS[c] for c in text.lower()]
+    return sum(-d if d < after else d for d, after in itertools.zip_longest(digits, digits[1:],
+                                                                            fillvalue=0))
+
+
+def _labels_text(ln: dict[str, Any], lines: list[dict[str, Any]]) -> bool:
+    """True, wenn rechts dicht neben der Zahl Text steht: Fußnotennummer, Achse, Aufzählung."""
+    middle = (ln["y0"] + ln["y1"]) / 2
+    return any(0 <= other["x0"] - ln["x1"] + 1 < 36 and other["y0"] < middle < other["y1"]
+               for other in lines if other is not ln)
+
+
+def _counting_up(
+    found: list[tuple[int, dict[str, Any], str]], total: int
+) -> list[tuple[int, dict[str, Any], str]]:
+    """
+    Aus Zahlen am Seitenrand (Seite, Zeile, Zahl) nur die, die mit den Seiten mitzählen.
+
+    Eine Seitenzahl wächst je PDF-Seite um eins, bei zwei Buchseiten je PDF-Seite um zwei. Das
+    muss auf mindestens drei Seiten aufgehen (zwei bei kurzen PDFs), sonst ist es ein Wert aus
+    einer Tabelle oder einem Diagramm. Mehrere Zählungen sind erlaubt, etwa iv und danach 1.
+    """
+    def series(page: int, number: str) -> list[tuple[int, int]]:
+        return [(step, _number_value(number) - step * page) for step in (1, 2)]
+
+    pages_of: dict[tuple[int, int], set[int]] = collections.defaultdict(set)
+    for page, _, number in found:
+        for key in series(page, number):
+            pages_of[key].add(page)
+    enough = 3 if total >= 10 else 2
+    return [(page, ln, number) for page, ln, number in found
+            if any(len(pages_of[key]) >= enough for key in series(page, number))]
+
+
 def _detect_running_heads(
     pages_lines: list[list[dict[str, Any]]], heights: list[float]
 ) -> tuple[float | None, float | None, list[str | None]]:
@@ -509,27 +568,34 @@ def _detect_running_heads(
     typischen Lage als Kopf- (bzw. Fuss-)zeile verworfen. So verschwinden auch
     Kolumnentitel, die nur auf einer Seite vorkommen.
 
+    Andere Zahlen am Rand dürfen kein Anker sein, sonst entfallen die letzten Textzeilen jeder
+    Seite. Unten zählt eine Zahl dicht vor Text deshalb nicht: Dort stehen Fußnoten. Oben steht
+    die Seitenzahl oft dicht vor dem Kolumnentitel.
+
     Returns (top_cut, bottom_cut, gedruckte_seitenzahl_je_seite).
     """
-    top_y, bottom_y = [], []
-    numbers: list[str | None] = []
-    for lines, h in zip(pages_lines, heights, strict=True):
-        found = None
+    top, bottom = [], []
+    for page, (lines, h) in enumerate(zip(pages_lines, heights, strict=True)):
         for ln in lines:
             m = _PAGE_NUMBER_RE.match(ln["text"].strip())
             if not m:
                 continue
             if ln["y1"] < 0.12 * h:
-                top_y.append(ln["y1"])
-                found = found or m.group(1)
-            elif ln["y0"] > 0.88 * h:
-                bottom_y.append(ln["y0"])
-                found = found or m.group(1)
-        numbers.append(found)
+                top.append((page, ln, m.group(1)))
+            elif ln["y0"] > 0.88 * h and not _labels_text(ln, lines):
+                bottom.append((page, ln, m.group(1)))
+    top = _counting_up(top, len(pages_lines))
+    bottom = _counting_up(bottom, len(pages_lines))
+
+    numbers: list[str | None] = [None] * len(pages_lines)
+    for page, _, number in top + bottom:
+        numbers[page] = numbers[page] or number
 
     need = max(2, int(0.3 * len(pages_lines)))
-    top_cut = statistics.median(top_y) + 3 if len(top_y) >= need else None
-    bottom_cut = statistics.median(bottom_y) - 3 if len(bottom_y) >= need else None
+    top_cut = (statistics.median(ln["y1"] for _, ln, _ in top) + 3
+               if len({page for page, _, _ in top}) >= need else None)
+    bottom_cut = (statistics.median(ln["y0"] for _, ln, _ in bottom) - 3
+                  if len({page for page, _, _ in bottom}) >= need else None)
     return top_cut, bottom_cut, numbers
 
 
@@ -630,6 +696,55 @@ def _paragraphs(
             paras[-1] = _join_lines(paras[-1], text, prev_full=True)
         prev = r
     return list(zip(tops, paras, strict=True))
+
+
+def _horizontal_strokes(page: Any) -> list[tuple[float, float, float]]:
+    """Waagerechte Striche einer Seite als (x0, x1, y), gezeichnet als Linie oder flaches Rechteck."""
+    strokes = []
+    for drawing in page.get_drawings():
+        for item in drawing["items"]:
+            if item[0] == "l":
+                (xa, ya), (xb, yb) = item[1], item[2]
+            elif item[0] == "re":
+                xa, ya, xb, yb = item[1]
+            else:
+                continue
+            if abs(yb - ya) < 2 and xa != xb:
+                strokes.append((min(xa, xb), max(xa, xb), (ya + yb) / 2))
+    return strokes
+
+
+def _drawn_footnote_rule(
+    page: Any, lines: list[dict[str, Any]], tables: list[tuple[Any, str]]
+) -> tuple[float, float, float] | None:
+    """
+    Gezeichneter Fussnotenstrich als (x0, x1, y), sonst None.
+
+    Alles unter ihm entfällt in der Hörfassung. Deshalb zählt ein Strich nur, wenn jedes Merkmal
+    passt: kurz und allein auf seiner Höhe (sonst Tabellenlinie), darunter an seiner linken Kante
+    eine Fußnotennummer (sonst unterstrichener Text) und darunter nur Schrift, die kleiner ist als
+    die über ihm (sonst Haupttext, auch der einer zweiten Spalte), und keine Tabelle.
+    """
+    strokes = _horizontal_strokes(page)
+    for x0, x1, y in sorted(strokes, key=lambda s: s[2]):
+        if not 30 <= x1 - x0 <= 0.4 * page.rect.width:
+            continue
+        if any(abs(other_y - y) < 2 and (a < x0 - 2 or b > x1 + 2) for a, b, other_y in strokes):
+            continue
+        above, below = [], []
+        for ln in lines:
+            (below if (ln["y0"] + ln["y1"]) / 2 > y else above).append(ln)
+        if not above or not below or any(rect.y1 > y for rect, _ in tables):
+            continue
+        sizes: collections.Counter[float] = collections.Counter()
+        for ln in above:
+            sizes[ln["size"]] += len(ln["text"].strip())
+        if max(ln["size"] for ln in below) > sizes.most_common(1)[0][0] - 0.5:
+            continue
+        if any(abs(ln["x0"] - x0) <= 3 and _FOOTNOTE_NUMBER_RE.match(ln["text"].strip())
+               for ln in below):
+            return x0, x1, y
+    return None
 
 
 def _text_column(pages_lines: list[list[dict[str, Any]]]) -> tuple[float, float]:
@@ -774,6 +889,7 @@ def _pages_clean(
             flow, notes = _split_margin_notes([ln for ln in lines if not in_table(ln)],
                                               columns[i % 2])
             note_spans = [(y0, y1) for y0, y1, _ in notes]
+            rule = _drawn_footnote_rule(page, flow, tables)
 
             # Fliesstext abschnittsweise zwischen den Tabellen setzen
             items: list[tuple[float, str]] = []
@@ -781,10 +897,21 @@ def _pages_clean(
             for rect, md in [*sorted(tables, key=lambda t: t[0].y0), (None, None)]:
                 y_end = rect.y0 if rect is not None else float("inf")
                 chunk = [ln for ln in flow if cursor <= (ln["y0"] + ln["y1"]) / 2 < y_end]
-                items += _paragraphs(_rows(chunk), note_spans)
+                if rule is not None and cursor <= rule[2] < y_end:
+                    # wie ein Strich aus Unterstrichen, den _paragraphs und hoerfassung.py kennen
+                    x0, x1, y = rule
+                    stroke = {"x0": x0, "x1": x1, "y0": y, "y1": y, "text": "_" * 20,
+                              "sup": False, "size": 0.0, "blocks": set(), "bullet": False}
+                    rows = [*_rows([ln for ln in chunk if (ln["y0"] + ln["y1"]) / 2 <= y]), stroke,
+                            *_rows([ln for ln in chunk if (ln["y0"] + ln["y1"]) / 2 > y])]
+                else:
+                    rows = _rows(chunk)
+                items += _paragraphs(rows, note_spans)
                 if rect is not None and md is not None:
                     items.append((rect.y0, md))
-                    cursor = rect.y1
+                    # Oberkante, nicht Unterkante: Zeilen neben der Tabelle gehören zum
+                    # nächsten Abschnitt, die in der Tabelle hat in_table schon entfernt
+                    cursor = rect.y0
 
             # Randnotiz vor den Absatz, neben dessen Anfang oder Mitte sie steht
             for y, _, note in sorted(notes, reverse=True):
@@ -876,7 +1003,7 @@ def extract_text(
 
     raise RuntimeError(
         "Alle PDF-Extraktoren fehlgeschlagen. "
-        "Ist die Datei lesbar? Bei gescannten PDFs: brew install tesseract "
+        "Ist die Datei lesbar? Bei gescannten PDFs: brew install tesseract tesseract-lang "
         "(Linux: apt install tesseract-ocr-deu)"
     )
 
@@ -1020,7 +1147,7 @@ Beispiele:
                              "(mit --clean: gedruckte Seitenzahl)")
     parser.add_argument("-q", "--quiet", action="store_true",
                         help="Keine Status-Meldungen ausgeben")
-    parser.add_argument("--version", action="version", version="%(prog)s 1.3.0")
+    parser.add_argument("--version", action="version", version="%(prog)s 1.3.1")
 
     args = parser.parse_args()
 

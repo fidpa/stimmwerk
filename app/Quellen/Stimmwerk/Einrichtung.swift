@@ -30,6 +30,10 @@ final class EinrichtungsModell: ObservableObject {
     // Hörprobe
     @Published var stimme = Kennung.standardStimme
     @Published var probeLaeuft = false
+    @Published var probeFehler = ""
+    /// Stimme nicht gespeichert oder überstimmt. Eigenes Feld, weil der Schritt danach schon den
+    /// Plan holt und meldung leert
+    @Published var stimmeHinweis = ""
     var stimmen: [String] { kern.stimmen }
 
     // Gesprächsmodus
@@ -94,14 +98,29 @@ final class EinrichtungsModell: ObservableObject {
 
     func probe() {
         probeLaeuft = true
+        probeFehler = ""
         let p = kern.sprechen(["--warten", "-v", stimme, "-t", Kennung.probeTempo,
                                "--lauter", Kennung.probeLauter, Texte.probeSatz])
-        Aufruf.starten(p) { _ in self.probeLaeuft = false }
+        Aufruf.starten(p) { lauf in
+            self.probeLaeuft = false
+            if lauf.rc != 0 { self.probeFehler = lauf.meldung }
+        }
     }
 
     func stimmeSpeichern() {
+        let name = stimme
+        stimmeHinweis = ""
         Aufruf.starten(kern.prozess(kern.hookSkript,
-                                    ["einstellen", "SPRECHEN_STIMME=\(stimme)", "--json"])) { _ in }
+                                    ["einstellen", "SPRECHEN_STIMME=\(name)", "--json"])) { lauf in
+            guard lauf.rc == 0 else {
+                self.stimmeHinweis = Texte.stimmeNichtGespeichert(lauf.meldung)
+                return
+            }
+            let quellen = lauf.json["ueberstimmt"] as? [String] ?? []
+            if !Menue.eingestellt(lauf.json, gewaehlt: name, bisher: nil).wirkt && !quellen.isEmpty {
+                self.stimmeHinweis = Texte.ueberstimmtText(Texte.dieStimme, quellen)
+            }
+        }
     }
 
     private var optionen: [String] {
@@ -110,9 +129,10 @@ final class EinrichtungsModell: ObservableObject {
     }
 
     /// Plan holen, ohne zu schreiben; bei einer anderen Installation auch den Plan mit
-    /// --umstellen, damit der Nutzer sieht, was das ändert
-    func planHolen() {
-        meldung = ""
+    /// --umstellen, damit der Nutzer sieht, was das ändert. nachFehler lässt die Meldung eines
+    /// gescheiterten Eintragens stehen
+    func planHolen(nachFehler: Bool = false) {
+        if !nachFehler { meldung = "" }
         Aufruf.starten(kern.prozess(kern.hookSkript, ["eintragen"] + optionen + ["--json"])) { lauf in
             let json = lauf.json
             self.pruefwert = json["pruefwert"] as? String ?? ""
@@ -121,7 +141,7 @@ final class EinrichtungsModell: ObservableObject {
             self.konflikt = konflikte.contains { $0.contains("andere Installation") }
             if !self.konflikt && !konflikte.isEmpty {
                 self.meldung = konflikte.joined(separator: "\n")
-            } else if json.isEmpty {
+            } else if konflikte.isEmpty && lauf.rc != 0 {
                 self.meldung = lauf.meldung
             }
             if self.konflikt {
@@ -158,7 +178,7 @@ final class EinrichtungsModell: ObservableObject {
             } else {
                 let konflikte = json["konflikte"] as? [String] ?? []
                 self.meldung = konflikte.isEmpty ? lauf.meldung : konflikte.joined(separator: "\n")
-                self.planHolen()
+                self.planHolen(nachFehler: true)
             }
         }
     }
@@ -286,6 +306,9 @@ struct EinrichtungsAnsicht: View {
                 Button(Texte.probeSprechen) { modell.probe() }.disabled(modell.probeLaeuft)
                 if modell.probeLaeuft { Text(Texte.probeLaeuft).foregroundColor(.secondary) }
             }
+            if !modell.probeFehler.isEmpty {
+                zeile(false, modell.probeFehler)
+            }
         }
     }
 
@@ -309,8 +332,14 @@ struct EinrichtungsAnsicht: View {
                     }
                 }
             }
+            if !modell.stimmeHinweis.isEmpty {
+                zeile(false, modell.stimmeHinweis)
+            }
             if !modell.meldung.isEmpty {
                 zeile(false, modell.meldung)
+                if modell.plan.isEmpty && !modell.konflikt {
+                    Button(Texte.erneut) { modell.planHolen() }
+                }
             }
             if modell.konflikt {
                 Text(Texte.andereInstallation).fixedSize(horizontal: false, vertical: true)

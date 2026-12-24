@@ -45,7 +45,8 @@ Von oben nach unten, die erste zutreffende Zeile gilt. Weitere Funde im Bericht 
 
 | Zeichen | Ursache | Was tun |
 |---|---|---|
-| `Rechnen` mit `FEHLER: Dienst mit Fehler` | Der Dienst kann nicht sprechen, der Text dahinter sagt, warum | Meldung nennen. Bei `No Metal device` startete er in einer Sandbox: Schritt 3b |
+| `Rechnen` mit `FEHLER: Dienst mit Fehler` | Der Dienst kann nicht sprechen, der Text dahinter sagt, warum | Meldung nennen. Der nächste Auftrag startet ihn neu. Bei `No Metal device` startete er in einer Sandbox: Schritt 3b |
+| `Ausgabe` mit `Core Audio antwortet seit … nicht`, `"stillstand"` nennt `"laden"` | Core Audio hängt, der Dienst wartet beim Laden darauf | Nicht neu starten, das hilft nicht. `sudo killall coreaudiod` für den Nutzer nennen; danach spricht der Dienst von selbst weiter |
 | `Rechnen` mit `keine Antwort`, oder `"stillstand"` ist nicht `null`, oder `"haengt": true` | Der Dienst hängt | Schritt 3 |
 | `Eingang` im Protokoll, aber seit über einer Minute keine Zeile `Auftrag` dazu, `"spricht": true` und das Mikrofon frei | Der Dienst hängt, ohne es zu melden (älterer Stand) | `--status` nach 10 s noch einmal; ist es unverändert, Schritt 3 |
 | `Ausgabe` mit `Tonausgabe gestört` | Das Ausgabegerät fehlt oder öffnet nicht | Gerät nennen; ist es wieder da, Schritt 3b |

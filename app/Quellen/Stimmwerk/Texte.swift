@@ -302,6 +302,9 @@ enum Texte {
     static let probeText = "Wähle eine Stimme und hör sie dir an. Die erste Probe dauert einige "
         + "Sekunden länger, weil das Modell lädt."
     static let probeLaeuft = "Spricht …"
+    static func stimmeNichtGespeichert(_ grund: String) -> String {
+        "Die Stimme ist nicht gespeichert: \(grund)"
+    }
 
     static let zustimmung = "Stimmwerk liest Claudes Antworten vor. Dafür trägt es sich in die "
         + "Einstellungen von Claude Code ein. Deine anderen Einträge bleiben."

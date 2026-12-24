@@ -74,6 +74,7 @@ class Einrichten(unittest.TestCase):
         attrappe(self.bin, "uv", f'''echo "uv $*" >> "{self.log}"
 if [ "$1" = venv ]; then
   for a; do ziel="$a"; done
+  [ -e "$ziel" ] && exit 2  # wie uv ohne --clear
   mkdir -p "$ziel/Scripts"
   cat > "$ziel/Scripts/python.exe" <<'PY'
 #!/bin/sh
@@ -101,9 +102,15 @@ exit 0''')
         self.assertEqual(r.returncode, 0, r.stderr)
         log = self.log.read_text(encoding="utf-8")
         self.assertIn("requirements-windows.txt", log)
-        self.assertIn("UV_VENV_CLEAR", (REPO / "einrichten.sh").read_text(encoding="utf-8"))
         befehle = [z.split()[-1] for z in self.aufrufe()]
         self.assertEqual(befehle, ["llama", "geraete", "laden", "probe"])
+        # Update: beendet erst den Dienst, dann ersetzt es die .venv
+        self.log.unlink()
+        r = self.lauf()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        befehle = [z.split()[-1] for z in self.aufrufe()]
+        self.assertEqual(befehle, ["--beenden", "llama", "geraete", "laden", "probe"])
+        self.assertEqual([p.name for p in self.repo.glob(".venv*")], [".venv"])
 
     def test_ohne_vulkan_karte_fernbetrieb_und_keine_venv(self):
         self.scheitern("qwen_gguf.py", "geraete")

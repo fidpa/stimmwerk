@@ -39,6 +39,12 @@ AUFRUF_FRIST = 10.0
 # So lange darf ein Auftrag, den der Dienst selbst spielt, ohne Fortschritt bleiben: kein Satz und
 # kein Block gerechnet, keiner an das Gerät gegeben
 FORTSCHRITT_FRIST = 60.0
+# Beim Laden: So lange darf der Import von sounddevice samt der Wahl des Ausgabegeräts dauern, bis
+# der Dienst es meldet. Pa_Initialize wartet dort ohne Frist auf coreaudiod. Neu gestartet wird
+# dann nicht: Am 24.12.2026 hing auch jeder neue Prozess an derselben Stelle, und der wartende lud
+# von selbst weiter, sobald coreaudiod neu gestartet war (nach 641 s)
+LADEN_MELDEN = 30.0
+LADEN = "laden"  # Name dieses Stillstands im Status
 RUNDE = 1.0  # Sekunden zwischen zwei Blicken der Aufsicht
 # Höchstens so viele Neustarts in NEUSTART_FENSTER Sekunden; danach startet erst der nächste Auftrag
 # wieder einen Dienst

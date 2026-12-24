@@ -104,6 +104,41 @@ def erzeuge(ziel: Path) -> None:
     pdf.close()
 
 
+def erzeuge_seiten(ziel: Path, seiten: list) -> None:
+    """
+    PDF aus einzelnen Seiten für einen Testfall: je Seite HTML, eine Funktion, die auf die
+    fitz.Page zeichnet, oder eine Liste aus beidem.
+    """
+    pdf = fitz.open()
+    for inhalt in seiten:
+        seite = pdf.new_page(width=BREITE, height=HOEHE)
+        for teil in inhalt if isinstance(inhalt, list) else [inhalt]:
+            if callable(teil):
+                teil(seite)
+            else:
+                seite.insert_htmlbox(SATZSPIEGEL, teil, css=CSS)
+    pdf.save(ziel, garbage=4, deflate=True)
+    pdf.close()
+
+
+def gitter(seite: fitz.Page, spalten: list[int], zeilen: list[int],
+           verbunden: bool = False) -> None:
+    """Tabellenlinien an diesen x- und y-Werten; verbunden: erste Spalte über alle Zeilen."""
+    for x in spalten:
+        seite.draw_line((x, zeilen[0]), (x, zeilen[-1]))
+    for y in zeilen:
+        innen = verbunden and y not in (zeilen[0], zeilen[-1])
+        seite.draw_line((spalten[1] if innen else spalten[0], y), (spalten[-1], y))
+
+
+def scan(seite: fitz.Page, html: str) -> None:
+    """Text nur als Bild auf die Seite, wie aus einem Scanner, ohne Textebene."""
+    with fitz.open() as vorlage:
+        blatt = vorlage.new_page(width=BREITE, height=HOEHE)
+        blatt.insert_htmlbox(SATZSPIEGEL, html, css=CSS)
+        seite.insert_image(seite.rect, pixmap=blatt.get_pixmap(dpi=200, colorspace=fitz.csGRAY))
+
+
 if __name__ == "__main__":
     if len(sys.argv) != 2:
         print(__doc__)

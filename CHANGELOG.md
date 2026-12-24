@@ -6,6 +6,88 @@ dokumentiert.
 Das Format orientiert sich an [Keep a Changelog](https://keepachangelog.com/de/1.1.0/),
 und dieses Projekt folgt [Semantic Versioning](https://semver.org/lang/de/).
 
+## [0.56.0] - 2026-12-24: Weniger stille Fehler in Hörfassung, Dienst und Mac-App
+
+### Hinzugefügt
+
+- **`pruefen` meldet drei weitere Werte, mit denen die Stimme still bleibt oder anders spricht als
+  eingestellt**: eine `SPRECHEN_STIMME`, die es nicht gibt, ein `SPRECHEN_LAUTER` außerhalb von 0
+  bis 15 und ein `SPRECHEN_LEERLAUF`, das keine Zahl von Sekunden ist. `einstellen` lehnt die
+  letzten beiden jetzt ab. `SPRECHEN_LEERLAUF=2h` galt bisher still als 1800 Sekunden.
+- **Der Sprechdienst meldet, wenn Core Audio schon beim Laden nicht antwortet**, ab 30 Sekunden, im
+  Protokoll, in `--status`, in `pruefen` und am Symbol der App. Am 24.12.2026 wartete er so 641
+  Sekunden und meldete nur „lädt“. Neu startet er dann nicht: Er lädt weiter, sobald Core Audio
+  antwortet.
+
+### Geändert
+
+- **Nach einem gescheiterten Laden des Modells startet der nächste Auftrag den Dienst neu.** Bisher
+  wies der Dienst jeden Auftrag ab, bis er nach dem Leerlauf endete, auch wenn die Ursache weg war.
+- **`sprechen.sh --warten` endet mit Exit 1, wenn der Auftrag an einem Fehler scheiterte.** Der
+  Fehler stand bisher nur in der JSON-Ausgabe.
+- **Die Hörfassung meldet, was sie vor dem ersten Kapitel und ab dem Glossar oder einem Verzeichnis
+  auslässt**, mit Seite und Wortzahl (`hoerfassung.py` 1.5.0), ebenso den Umfang der Fußnoten.
+  Beim ersten Kapitel beginnt sie nur noch, wenn danach „1.1 …“ oder „2 …“ folgt, sonst liest sie
+  den ganzen Text.
+
+### Behoben
+
+- **Die Hörfassung verliert keinen Text mehr an sieben Stellen, an denen er bisher ohne Meldung
+  wegfiel** (`hoerfassung.py` 1.5.0, `pdf_zu_text.py` 1.3.1):
+  - Eine Fußnote „1 Vgl. …“ oder ein Satz wie „1 Million Euro …“ galt als erstes Kapitel, und alles
+    davor fehlte. So war es bei allen drei geprüften Gutachten der Wissenschaftlichen Dienste des
+    Bundestags.
+  - Ein Eintrag „Glossar“ im Inhaltsverzeichnis oder ein Absatz, der mit „Glossare …“ beginnt,
+    beendete den Text. Ohne Kapitelnummern tat das auch ein Abkürzungsverzeichnis vor dem Text.
+  - Text neben einer Tabelle fehlte.
+  - Hinweiskästen, die als Tabelle mit einer Zeile ankommen, fehlten.
+  - Eine Überschrift ohne Nummer fehlte vor einem Satz wie „Abbildung 3 zeigt …“.
+  - Scheiterte Tesseract, etwa ohne deutsche Sprachdaten, fehlten die gescannten Seiten. Jetzt
+    nennt eine Meldung die Seiten und den Grund, und die Hinweise zur Installation nennen auch
+    `tesseract-lang`.
+  - Die letzten Zeilen einer Seite fehlten in PDFs mit vielen Fußnoten, weil deren Nummern als
+    Seitenzahlen galten. Als Seitenzahl zählt jetzt nur noch, was mit den Seiten mitzählt.
+- **Fußnoten entfallen auch, wenn der Fußnotenstrich als Linie gezeichnet ist** (`pdf_zu_text.py`
+  1.3.1). Bisher erkannte die Hörfassung nur einen Strich aus Unterstrichen und las die übrigen
+  Fußnoten mitten im Text vor. Ein Strich zählt nur, wenn darunter eine Fußnotennummer und nichts
+  als kleinere Schrift steht, damit kein Haupttext wegfällt.
+- **Einstellungen gehen nicht mehr verloren, wenn zwei Programme gleichzeitig schreiben.** Zwei
+  Aufrufe von `eintragen`, `austragen` oder `einstellen`, etwa aus der App und einer Sitzung, laufen
+  jetzt nacheinander; bisher fehlten danach Hooks oder Zeilen, und beide meldeten Erfolg. Ändert
+  Claude Code die `settings.json` währenddessen, bricht `eintragen` ab und lässt dessen Fassung
+  stehen. Hält ein anderer Aufruf die Sperre länger als 10 Sekunden, endet der Befehl mit einer
+  Meldung.
+- **Beim Vertonen geht keine fertige MP3 mehr verloren** (`vorlesen.sh`). Bricht ffmpeg oder der
+  Lauf ab, bleibt die alte MP3 heil; bisher lag danach eine kürzere unter ihrem Namen. Ergäben zwei
+  Eingaben wie `kapitel.txt` und `kapitel.md` dieselbe MP3, endet der Aufruf vor dem Rechnen mit
+  einer Meldung; bisher überschrieb die zweite die erste.
+- **Eine Hörfassung entsteht ganz oder gar nicht** (`hoerfassung.py` 1.5.0). War beim Schreiben der
+  Datenträger voll, nahm der nächste Aufruf von `vorlesen.sh` die halbe Datei für fertig.
+- **`sprechen.sh --datei` und `/sprechen datei` legen keine halbe Aufnahme mehr ab.** Stoppte
+  jemand die Ausgabe, oder scheiterte das Rechnen mitten im Text, meldete der Aufruf die
+  angefangene Datei als Erfolg. Rechnet ein anderer Rechner, braucht auch er diese Fassung.
+- **Ein erneutes `einrichten.sh` behält die alte Umgebung, bis die neue geprüft ist.** Ohne Netz
+  war sie bisher gelöscht, nach Strg+C blieb eine halbe liegen. Unter Windows ist das nur mit
+  Attrappen geprüft.
+- **Nimmt der Dienst eine Antwort nicht an, steht der Grund in `wiedergabe.log`.** Ohne
+  Fernbetrieb und Gerätewahl sah die Zeile dort bisher aus wie eine geglückte Übergabe.
+- **Die Mac-App zeigt Fehler, die sie bisher verschwieg.** „Prüfen“ meldete „Alles da.“, auch wenn
+  die Prüfung nicht lief. „Entfernen“ behauptete bei einer kaputten `settings.json`, es gebe keinen
+  Eintrag. Die Einrichtung sagte nichts, wenn Hörprobe, Eintragen oder Speichern der Stimme
+  scheiterten.
+- **`nochmal --ganz` liest nach einem erwähnten `<!--` weiter.** Bisher fiel der Rest der Antwort
+  ohne Hinweis weg.
+- **Der Filter für Zugangsdaten erkennt Namen wie `DB_PASSWORD=` und `OPENAI_API_KEY=`.** Bisher
+  musste das Wort allein stehen, der Hook sprach einen solchen Wert in einer Sprechmarke oder einer
+  Freigabe also mit. Dazu kommen `"password": "…"` in JSON und Schlüssel von Stripe und Google.
+- **`nochmal --ganz` lässt auch Zugangsdaten in Backticks, Überschriften und nach fett gesetzten
+  Namen aus.** Bisher las es etwa „Das Passwort: `…`“ samt Wert vor. In 6207 echten Antworten
+  entfallen dadurch 5 Blöcke mehr als bisher (456 statt 451).
+- **Die CI wird rot, wenn unter Linux ein Test scheitert.** Bisher zählte dort nur der Exit-Code
+  von `tee`.
+- **Die Tests des Sprechdienstes öffnen PortAudio nicht mehr.** Hing Core Audio, blieb die Suite
+  ohne Zeitgrenze stehen.
+
 ## [0.55.0] - 2026-12-24: Ein hängender Dienst startet sich selbst neu
 
 ### Hinzugefügt
@@ -1898,6 +1980,7 @@ es die Referenz bei jedem Satz neu kodiert.
 - **Test der Hörfassung** mit einem selbst erzeugten Test-PDF und erwarteter Ausgabe von
   `hoerfassung.py` und `pruefen.py`, als eigener Job in der CI
 
+[0.56.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.56.0
 [0.55.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.55.0
 [0.54.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.54.0
 [0.53.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.53.0

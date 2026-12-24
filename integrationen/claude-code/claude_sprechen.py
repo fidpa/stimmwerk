@@ -112,7 +112,8 @@ steht in README.md daneben; hier nur das Nötigste zum Lesen des Codes:
   „geschützt“). Einträge anderer Installationen ändert nur --umstellen, und darin nur
   Python und Skript; andere Hooks, Präfixe und Felder bleiben. Ein Befehl, der mehr aufruft als
   dieses Skript, bleibt unberührt und ist ein Konflikt. Vor dem Schreiben entsteht eine
-  Sicherung; ein Symlink settings.json bleibt ein Symlink.
+  Sicherung; ein Symlink settings.json bleibt ein Symlink. Zwei Aufrufe laufen nacheinander
+  (EINRICHTEN_SPERRE), und schreibt Claude Code dazwischen, bricht der Aufruf ab.
 - einstellen schreibt eine Zeile in die Einstellungsdatei und meldet, wenn settings.json den
   Wert überstimmt, mit --json auch den Wert, der für den Stop-Hook gilt (gilt). Eine Stimme,
   die es nicht gibt, ein Tempo außerhalb von TEMPO_BEREICH und eine Stumm-Dauer, die
@@ -260,8 +261,10 @@ import subprocess
 import sys
 import threading
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
+from typing import IO
 
 # Unter Windows spielt dieses Gerät, was ein anderer Rechner über ssh liefert (SPRECHEN_ENTFERNT)
 # oder der Dienst hier nach einrichten.sh. Die Hook-Einträge sind Befehle für Git Bash, Python von
@@ -422,14 +425,17 @@ SUBAGENT_FENSTER = 256 * 1024  # Bytes vom Ende; der Aufruf ist dort der jüngst
 # ganz und spricht den Ersatzsatz; schwärzen klänge nach einem Fehler. Schlüsselwörter zählen nur
 # mit einem Wert, der eine Ziffer enthält, damit „Token: abgelaufen“ durchgeht
 GEHEIMNIS = re.compile("|".join((
-    r"\b(?:sk|pk|rk)-[A-Za-z0-9_-]{16,}",  # OpenAI, Anthropic (sk-ant-…), Stripe
+    r"\b(?:sk|pk|rk)-[A-Za-z0-9_-]{16,}",  # OpenAI, Anthropic (sk-ant-…)
+    r"\b[spr]k_(?:live|test)_[A-Za-z0-9]{16,}", r"\bAIza[0-9A-Za-z_-]{35}",  # Stripe, Google
     r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}", r"\bgithub_pat_[A-Za-z0-9_]{20,}",
     r"\bglpat-[A-Za-z0-9_-]{16,}", r"\bxox[abprs]-[A-Za-z0-9-]{10,}", r"\bAKIA[0-9A-Z]{16}\b",
     r"-----BEGIN [A-Z ]*PRIVATE KEY-----",
     r"\bBearer\s+[A-Za-z0-9._~+/=-]{16,}",
     r"\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}",  # JWT
-    r"(?i:\b(?:api[_-]?key|access[_-]?key|token|secret|passw(?:or)?d|passwort|kennwort)\b"
-    r"\s*[:=]\s*[\"']?(?=[^\s\"']*\d)[^\s\"']{8,})",
+    # Ohne \b davor: DB_PASSWORD=, clientSecret=, Datenbankpasswort:. Das Anführungszeichen steht
+    # in JSON zwischen Name und Doppelpunkt
+    r"(?i:(?:api[_-]?key|access[_-]?key|token|secret(?:[_-]?key)?|passw(?:or)?d|passwort|kennwort)"
+    r"[\"']?\s*[:=]\s*[\"']?(?=[^\s\"']*\d)[^\s\"']{8,})",
     r"\b[0-9a-fA-F]{32,}\b",
 )))
 # Lange Kette wie Base64: zählt nur mit Groß- und Kleinbuchstaben und Ziffern zugleich
@@ -483,6 +489,7 @@ TEMPO = "1.0"  # nur bei 1.0 streamt der Dienst (sprechdienst.py, Strom)
 # Wie sprechdienst.py; ein Test hält beide gleich. Außerhalb lehnt der Dienst jeden Auftrag ab
 TEMPO_BEREICH = (0.5, 2.0)
 LAUTER = "8"
+LAUTER_BEREICH = (0, 15)  # dB, wie MAX_LAUTER im Dienst
 TIMEOUT = 30  # Sekunden; sprechen.sh kehrt nach dem Annehmen des Auftrags zurück
 # Fernbetrieb: Der Prompt-Hook hat 10 s; ssh darf ihn nicht aufbrauchen, wenn der Mac schläft
 # ServerAlive: Schläft ein Gerät mitten in der Wiedergabe ein, gibt ssh nach etwa 15 s auf. Sonst
@@ -629,6 +636,8 @@ PROJEKT_VARIABLE = "SPRECHEN_PROJEKT"
 # bringt ihn dann auf den Pegel der Antworten. Nur abspielen setzt es; als Umgebung statt als
 # Option, weil ein älteres sprechen.sh auf einem anderen Gerät an --zwischen abbräche
 ZWISCHEN_VARIABLE = "SPRECHEN_ZWISCHENSATZ"
+# datei sammelt den ganzen Ton ein: Bricht der Auftrag vorher ab, endet --liefern damit mit 1
+GANZ_VARIABLE = "SPRECHEN_GANZER_TON"
 STUMM_PROJEKT_RC = 76  # sprechen.sh hat den Auftrag nicht angenommen, das Projekt ist stumm
 PROJEKT_STUMM_STANDARD = 3600  # Sekunden, ohne Dauer und ohne SPRECHEN_STUMM_DAUER
 PROJEKTE_ZEITRAUM = 24 * 3600  # Sekunden des Verlaufs, aus denen projekte die Liste bildet
@@ -1498,13 +1507,18 @@ def kern_befehl(args: list[str]) -> list[str]:
             str(sprechen_sh().parent / "werkzeuge" / "sprechdienst.py"), *args]
 
 
-def aufrufen(args: list[str], text: str | None = None) -> int:
+def _fehler_melden(meldung: str) -> None:
+    log.error("%s", meldung)
+
+
+def aufrufen(args: list[str], text: str | None = None,
+             melden: Callable[[str], None] = _fehler_melden) -> int:
     skript = sprechen_sh()
     if WINDOWS and kern_python() is None:
-        log.error(OHNE_RECHNER_WINDOWS)
+        melden(OHNE_RECHNER_WINDOWS)
         return 1
     if not skript.is_file():
-        log.error("sprechen.sh fehlt: %s", skript)
+        melden(f"sprechen.sh fehlt: {skript}")
         return 1
     # Mit Stoppuhr die eigene Umgebung samt Kennung der Kette, sonst geerbt wie bisher
     umgebung = _UHR.umgebung() if _UHR is not None else None
@@ -1512,11 +1526,15 @@ def aufrufen(args: list[str], text: str | None = None) -> int:
         lauf = subprocess.run(kern_befehl(args), input=text or "", text=True, encoding="utf-8",
                               capture_output=True, timeout=TIMEOUT, env=umgebung,
                               **_ohne_fenster())
-    except (OSError, subprocess.TimeoutExpired) as e:
-        log.error("sprechen.sh scheiterte: %s", e)
+    except subprocess.TimeoutExpired:
+        # Ohne die Ausnahme selbst: Darin steht die ganze Befehlszeile samt Ansage
+        melden(f"sprechen.sh nach {TIMEOUT} s nicht fertig")
+        return 1
+    except OSError as e:
+        melden(f"sprechen.sh scheiterte: {e}")
         return 1
     if lauf.returncode not in (0, STUMM_PROJEKT_RC, SOLO_RC):
-        log.error("sprechen.sh: %s", lauf.stderr.strip())
+        melden(f"sprechen.sh: {lauf.stderr.strip() or f'Exit {lauf.returncode}'}")
     return lauf.returncode
 
 
@@ -1526,10 +1544,10 @@ def entfernter_befehl(ziel: str, args: list[str]) -> list[str]:
     """ssh-Aufruf von sprechen.sh auf dem Mac. ssh fügt die Argumente zu einer Zeile für die
     Shell dort zusammen, deshalb ist jedes einzeln gequotet; ~ wird zu "$HOME", damit es
     dort aufgelöst wird und nicht hier. Trägt dieser Prozess das Merkmal PROJEKT_VARIABLE
-    (Stop-Zweig), HERKUNFT_VARIABLE (sprechen_lassen) oder ZWISCHEN_VARIABLE (abspielen), steht
-    es als env davor: ssh reicht keine Umgebung weiter."""
+    (Stop-Zweig), HERKUNFT_VARIABLE (sprechen_lassen), ZWISCHEN_VARIABLE (abspielen) oder
+    GANZ_VARIABLE (datei), steht es als env davor: ssh reicht keine Umgebung weiter."""
     vorn = [shlex.quote(f"{name}={os.environ[name]}")
-            for name in (PROJEKT_VARIABLE, HERKUNFT_VARIABLE, ZWISCHEN_VARIABLE)
+            for name in (PROJEKT_VARIABLE, HERKUNFT_VARIABLE, ZWISCHEN_VARIABLE, GANZ_VARIABLE)
             if os.environ.get(name)]
     if vorn:
         vorn.insert(0, "env")
@@ -1618,6 +1636,28 @@ def _abfrage_beenden(lauf: subprocess.Popen) -> None:
         lauf.stdout.close()
 
 
+def leerlauf_gueltig(wert: str) -> bool:
+    """Ob SPRECHEN_LEERLAUF eine Zahl von Sekunden ab 0 ist. nan nicht: Jeder Vergleich damit ist
+    falsch, und keine Antwort klänge mehr."""
+    try:
+        return 0 <= float(wert) < float("inf")
+    except ValueError:
+        return False
+
+
+def leerlauf_grenze() -> float:
+    """SPRECHEN_LEERLAUF in Sekunden, ohne die Variable LEERLAUF_MAX; ein ungültiger Wert wird
+    gemeldet, und es gilt die Vorgabe."""
+    wert = os.environ.get("SPRECHEN_LEERLAUF")
+    if wert is None:
+        return LEERLAUF_MAX
+    if not leerlauf_gueltig(wert):
+        log.error("SPRECHEN_LEERLAUF=%r ist keine Zahl von Sekunden, es gilt %d", wert,
+                  LEERLAUF_MAX)
+        return LEERLAUF_MAX
+    return float(wert)
+
+
 def geraet_waehlen(kandidaten: list[str]) -> str | None:
     """Das Gerät mit der kürzesten Zeit seit der letzten Eingabe; None, wenn keines antwortet
     oder alle länger als SPRECHEN_LEERLAUF unbenutzt sind. Die Geräte antworten parallel. Meldet
@@ -1626,10 +1666,7 @@ def geraet_waehlen(kandidaten: list[str]) -> str | None:
     schlafendes Gerät kostet höchstens ERKENNUNG_TIMEOUT. Die Art der Wahl steht in _WAHL."""
     _WAHL.clear()
     _NACHZUEGLER.clear()
-    try:
-        grenze = float(os.environ.get("SPRECHEN_LEERLAUF", LEERLAUF_MAX))
-    except ValueError:
-        grenze = LEERLAUF_MAX
+    grenze = leerlauf_grenze()
     sofort_bis = min(LEERLAUF_SOFORT, grenze)
     beginn = time.monotonic()
     frist = beginn + ERKENNUNG_TIMEOUT
@@ -1795,18 +1832,42 @@ def _spielt_pfad() -> Path:
     return zustand_ordner() / "spielt"
 
 
-def _sperren(datei) -> None:
-    """Exklusive Sperre auf eine offene Datei; wartet, bis sie frei ist. msvcrt sperrt das erste
-    Byte, und sein LK_LOCK gäbe nach zehn Sekunden auf, deshalb in Runden."""
-    if not WINDOWS:
+def _sperren(datei, hoechstens: float | None = None) -> None:
+    """Exklusive Sperre auf eine offene Datei; wartet, bis sie frei ist, mit hoechstens nur so
+    viele Sekunden (dann TimeoutError). msvcrt sperrt das erste Byte, und sein LK_LOCK gäbe nach
+    zehn Sekunden auf, deshalb in Runden."""
+    if not WINDOWS and hoechstens is None:
         fcntl.flock(datei, fcntl.LOCK_EX)
         return
+    ende = None if hoechstens is None else time.monotonic() + hoechstens
     while True:
         try:
-            msvcrt.locking(datei.fileno(), msvcrt.LK_NBLCK, 1)
+            if WINDOWS:
+                msvcrt.locking(datei.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                fcntl.flock(datei, fcntl.LOCK_EX | fcntl.LOCK_NB)
             return
-        except OSError:
-            time.sleep(0.2)
+        except OSError as e:
+            if ende is not None and time.monotonic() >= ende:
+                raise TimeoutError(f"{datei.name} ist seit {hoechstens:g} Sekunden gesperrt, "
+                                   "vermutlich von einem zweiten Aufruf") from e
+            time.sleep(0.2 if hoechstens is None else 0.05)
+
+
+def _allein(name: str) -> IO[str]:
+    """Sperre über Lesen, Ändern und Schreiben einer Datei, die auch das Menü der App und andere
+    Sitzungen ändern: Sonst verlöre der frühere Schreiber seine Änderung, und beide meldeten
+    Erfolg. Gilt, bis der Aufrufer die Datei schließt (with). Sie liegt neben player.lock und
+    nicht neben der geänderten Datei, deren Ordner oft ein Repo mit Dotfiles ist."""
+    pfad = player_sperre().with_name(name)
+    pfad.parent.mkdir(parents=True, exist_ok=True)
+    datei = open(pfad, "w", encoding="utf-8")
+    try:
+        _sperren(datei, SPERRE_WARTEN)
+    except BaseException:
+        datei.close()
+        raise
+    return datei
 
 
 def _ohne_fenster() -> dict:
@@ -2492,6 +2553,7 @@ def datei_befehl(argumente: list[str]) -> int:
                   konfig_pfad(), settings_pfad())
         return 1
     frist = OBERGRENZE_GRUND + OBERGRENZE_JE_ZEICHEN * len(text)
+    os.environ[GANZ_VARIABLE] = "1"
     try:
         lauf = _ausfuehren(rechen_befehl(["-v", args.stimme, "-t", args.tempo,
                                           "--lauter", args.lauter, "--liefern", "-"]),
@@ -3698,7 +3760,12 @@ def vertonen(text: str, stimme: str, quelle: str, name: str = "", kennung: str =
     (Start des Hooks in Epoch-ms, 0 ohne), das den Auftrag als Zwischensatz ausweist, und ergebnis,
     mit dem der Dienst die Ansage beendet, sobald die Antwort da ist (ergebnis_optionen). subagent
     kennzeichnet die Freigabe eines Subagenten: Geht der Hauptfaden weiter, bleibt sie (--subagent).
-    Exit-Code: 0 übergeben oder still, sonst 1."""
+    Exit-Code: 0 übergeben oder still, sonst 1. Der Grund steht dann auch in wiedergabe.log, denn
+    die stderr eines Hooks, der im Hintergrund läuft, zeigt Claude Code nicht."""
+    def gescheitert(grund: str) -> None:
+        log.error("%s", grund)
+        protokollieren(f"Antwort ohne Ton, {grund}")
+
     if WINDOWS:
         fest = ""  # Der Dienst dort liefert nur, einen Vorrat hat er nicht
     sprechen = ["-v", stimme,
@@ -3707,7 +3774,7 @@ def vertonen(text: str, stimme: str, quelle: str, name: str = "", kennung: str =
                 *(["--quelle", quelle] if quelle else []),
                 *(["--ansage", name] if name and quelle else [])]
     if WINDOWS and not os.environ.get("SPRECHEN_ENTFERNT") and kern_python() is None:
-        log.error(OHNE_RECHNER_WINDOWS)
+        gescheitert(OHNE_RECHNER_WINDOWS)
         return 1
     if os.environ.get("SPRECHEN_ENTFERNT") or geraete() or WINDOWS:
         # Unter Windows auch ohne Fernbetrieb: Der Dienst dort liefert nur, gespielt wird im
@@ -3716,7 +3783,7 @@ def vertonen(text: str, stimme: str, quelle: str, name: str = "", kennung: str =
             wiedergabe_starten(sprechen, text, quelle, kennung, vorrang, fest, abloesen, zwischen,
                                ergebnis, subagent)
         except OSError as e:
-            log.error("Wiedergabe nicht startbar: %s", e)
+            gescheitert(f"Wiedergabe nicht startbar: {e}")
             return 1
         return 0
     if stumm_seit() is not None:
@@ -3730,9 +3797,9 @@ def vertonen(text: str, stimme: str, quelle: str, name: str = "", kennung: str =
                    *(["--subagent"] if subagent else []),
                    *(["--zwischen", str(zwischen)] if zwischen > 0 and quelle else []),
                    *ergebnis_optionen(ergebnis),
-                   *(["--fest", fest] if fest else []), "-"], text)
-    if _UHR is not None:
-        _UHR.marke("uebergabe")
+                   *(["--fest", fest] if fest else []), "-"], text, gescheitert)
+    if _UHR is not None and rc in (0, STUMM_PROJEKT_RC, SOLO_RC):
+        _UHR.marke("uebergabe")  # ohne sie schreibt main keine Zeile Kette
     if rc in (STUMM_PROJEKT_RC, SOLO_RC):
         _projekt_still_vermerken(kennung, rc)
         return 0
@@ -4045,6 +4112,24 @@ def _ohne_markup(zeile: str, codes: list[str]) -> str:
     return " ".join(_KLAMMERWORT.sub(r"\1", t).split())
 
 
+def _code_zur_pruefung(code: str) -> str:
+    """Der Teil eines Inline-Codes, den _inline_code spricht, aber wörtlich: Es macht aus `ghp_…`
+    „ghp …“, und das erkennt GEHEIMNIS nicht mehr. Was es weglässt (Befehle, Hashes, Ordner eines
+    Pfads), zählt nicht, sonst fiele jeder Absatz mit einem langen Pfad oder Commit weg."""
+    if not _inline_code(code):
+        return ""
+    return code if GEHEIMNIS.search(code) else code.rstrip("/").rsplit("/", 1)[-1]
+
+
+def _zur_pruefung(text: str, codes: list[str]) -> str:
+    """Text für geheimnis_verdacht: Inline-Code und maskierte Zeichen wieder eingesetzt."""
+    text = re.sub(rf"{_PLATZ}(\d+){_PLATZ}",
+                  lambda m: _code_zur_pruefung(codes[int(m.group(1))]), text)
+    for zeichen, ersatz in _MASKIERT.items():
+        text = text.replace(ersatz, zeichen)
+    return text
+
+
 def _satz(text: str) -> str:
     """Text mit Satzzeichen am Ende; leer bleibt leer. Ein Satzzeichen vor schließendem
     Anführungszeichen oder Klammer zählt."""
@@ -4130,8 +4215,7 @@ def hoerbar(antwort: str) -> str:
     als Sätze, Inline-Code nach _inline_code, Absätze mit Verdacht auf Zugangsdaten ausgelassen,
     höchstens HOERBAR_WOERTER_MAX Wörter. Absätze durch Leerzeilen getrennt, wie der Dienst
     sie liest (qwen.read_paragraphs)."""
-    text = re.sub(r"<!--.*?(?:-->|\Z)", "", antwort.replace("\r\n", "\n"), flags=re.S)
-    text = _CODEBLOCK.sub(f"\n\n{_CODE_ZEILE}\n\n", text)
+    text = _CODEBLOCK.sub(f"\n\n{_CODE_ZEILE}\n\n", antwort.replace("\r\n", "\n"))
     codes: list[str] = []
 
     def beiseite(treffer: re.Match) -> str:
@@ -4139,6 +4223,9 @@ def hoerbar(antwort: str) -> str:
         return f"{_PLATZ}{len(codes) - 1}{_PLATZ}"
 
     text = _INLINE_CODE.sub(beiseite, text)
+    # Erst nach dem Code: Ein erwähntes `<!--` verschluckte sonst den Rest der Antwort. Ein
+    # Kommentar reicht nie über den Anfang des nächsten, das erste <!-- ist dann nur Text
+    text = re.sub(r"<!--(?:(?!<!--).)*?(?:-->|\Z)", "", text, flags=re.S)
     text = re.sub(r"\\([\\`*_{}\[\]()#+\-.!|>~])",
                   lambda m: _MASKIERT.get(m.group(1), m.group(1)), text)
     zeilen = text.split("\n")
@@ -4146,32 +4233,31 @@ def hoerbar(antwort: str) -> str:
     absatz: list[str] = []
     liste: list[str] = []
 
+    def aufnehmen(roh: str, gesprochen: str) -> None:
+        """Hängt einen Block an, bei Verdacht auf Zugangsdaten nur den Hinweis. Geprüft wird
+        beides: Der Satz hat aus einem Schlüssel schon Wörter gemacht, und im Markdown trennen
+        Sternchen und Tabellenstriche den Namen vom Wert (**Passwort:** …)."""
+        if geheimnis_verdacht(_zur_pruefung(roh, codes)) or geheimnis_verdacht(gesprochen):
+            bloecke.append(HOERBAR_AUSGELASSEN)
+        elif gesprochen:
+            bloecke.append(gesprochen)
+
     def absatz_abschliessen() -> None:
         if absatz:
             roh = " ".join(absatz)
-            if geheimnis_verdacht(roh):
-                bloecke.append(HOERBAR_AUSGELASSEN)
-            else:
-                satz = _satz(_EMOJI.sub("", _ohne_markup(roh, codes)))
-                if satz:
-                    bloecke.append(satz)
+            aufnehmen(roh, _satz(_EMOJI.sub("", _ohne_markup(roh, codes))))
             absatz.clear()
         if liste:
-            if geheimnis_verdacht(" ".join(liste)):
-                bloecke.append(HOERBAR_AUSGELASSEN)
-            else:
-                saetze = []
-                for punkt in liste:
-                    treffer = _LISTENPUNKT.match(punkt)
-                    haken, inhalt = (treffer.group(1), treffer.group(2)) if treffer else (None,
-                                                                                         punkt)
-                    satz = _satz(_EMOJI.sub("", _ohne_markup(inhalt, codes)))
-                    if satz and haken is not None:
-                        satz = ("erledigt: " if haken.strip() else "offen: ") + satz
-                    if satz:
-                        saetze.append(satz)
-                if saetze:
-                    bloecke.append(" ".join(saetze))
+            saetze = []
+            for punkt in liste:
+                treffer = _LISTENPUNKT.match(punkt)
+                haken, inhalt = (treffer.group(1), treffer.group(2)) if treffer else (None, punkt)
+                satz = _satz(_EMOJI.sub("", _ohne_markup(inhalt, codes)))
+                if satz and haken is not None:
+                    satz = ("erledigt: " if haken.strip() else "offen: ") + satz
+                if satz:
+                    saetze.append(satz)
+            aufnehmen(" ".join(liste), " ".join(saetze))
             liste.clear()
 
     i = 0
@@ -4189,19 +4275,12 @@ def hoerbar(antwort: str) -> str:
             while i < len(zeilen) and zeilen[i].strip().startswith("|"):
                 tabelle.append(zeilen[i])
                 i += 1
-            if geheimnis_verdacht("\n".join(tabelle)):
-                bloecke.append(HOERBAR_AUSGELASSEN)
-            else:
-                saetze = _tabelle(tabelle, codes)
-                if saetze:
-                    bloecke.append(saetze)
+            aufnehmen("\n".join(tabelle), _tabelle(tabelle, codes))
             continue
         elif _UEBERSCHRIFT.match(zeile):
             absatz_abschliessen()
-            titel = _satz(_EMOJI.sub("", _ohne_markup(_UEBERSCHRIFT.match(zeile).group(1),
-                                                      codes)))
-            if titel:
-                bloecke.append(titel)
+            titel = _UEBERSCHRIFT.match(zeile).group(1)
+            aufnehmen(titel, _satz(_EMOJI.sub("", _ohne_markup(titel, codes))))
         elif _LINIE.match(zeile) or not zeile.strip():
             absatz_abschliessen()
         elif _LISTENPUNKT.match(zeile):
@@ -5152,6 +5231,15 @@ def geltender_wert(name: str, datei: dict[str, str], umgebung: dict[str, str],
     return {**datei, **umgebung, **praefixe.get("Stop", {})}.get(name)
 
 
+def lauter_gueltig(wert: str) -> bool:
+    """Wie tempo_gueltig für SPRECHEN_LAUTER, eine Zahl in LAUTER_BEREICH."""
+    try:
+        zahl = float(wert)
+    except ValueError:
+        return False
+    return LAUTER_BEREICH[0] <= zahl <= LAUTER_BEREICH[1]
+
+
 def tempo_gueltig(wert: str) -> bool:
     """Ob der Sprechdienst das Tempo annimmt: eine Zahl in TEMPO_BEREICH. nan und inf fallen
     durch den Vergleich."""
@@ -5242,6 +5330,10 @@ def _ausgabe_pruefen(status) -> tuple[str, bool, bool] | None:
         return None
     neustart = "sprechen.sh --beenden startet den Dienst neu"
     steht = status.get("stillstand")
+    if isinstance(steht, dict) and steht.get("aufruf") == "laden":
+        return (f"Core Audio antwortet seit {steht.get('seit_s')} s nicht, der Dienst wartet beim "
+                "Laden darauf und spricht danach von selbst weiter; bleibt es dabei, hilft "
+                "sudo killall coreaudiod"), True, False
     if isinstance(steht, dict):
         woran = ("der laufende Auftrag kommt nicht weiter" if steht.get("aufruf") == "auftrag"
                  else "die Tonausgabe antwortet nicht")
@@ -5463,6 +5555,14 @@ def pruefen(als_json: bool = False) -> int:
     if tempo is not None and not tempo_gueltig(tempo):
         melden("Tempo", f"SPRECHEN_TEMPO={tempo!r} ist keine Zahl von {TEMPO_BEREICH[0]} bis "
                f"{TEMPO_BEREICH[1]}, jede Antwort scheitert", True)
+    lauter = os.environ.get("SPRECHEN_LAUTER")
+    if lauter is not None and not lauter_gueltig(lauter):
+        melden("Lauter", f"SPRECHEN_LAUTER={lauter!r} ist keine Zahl von {LAUTER_BEREICH[0]} bis "
+               f"{LAUTER_BEREICH[1]}, jede Antwort scheitert", True)
+    leerlauf = os.environ.get("SPRECHEN_LEERLAUF")
+    if leerlauf is not None and not leerlauf_gueltig(leerlauf):
+        melden("Leerlauf", f"SPRECHEN_LEERLAUF={leerlauf!r} ist keine Zahl von Sekunden, es gilt "
+               f"{LEERLAUF_MAX}", True)
     dauer = datei.get(STUMM_DAUER, "").strip()
     if dauer and dauer_sekunden(dauer) is None:
         melden("Stumm", f"{STUMM_DAUER}={dauer!r} ist keine Dauer von einer Minute bis 24 "
@@ -5476,6 +5576,11 @@ def pruefen(als_json: bool = False) -> int:
                    "in die Einstellungsdatei", hinweis=True)
     paare, falsch = stimmen_paare(os.environ.get("SPRECHEN_STIMMEN", ""))
     vorhanden = vorhandene_stimmen()
+    standard = os.environ.get("SPRECHEN_STIMME")
+    # Im Fernbetrieb kennt nur der rechnende Rechner die Stimmen, vorhanden ist dann leer
+    if standard and vorhanden and standard not in vorhanden:
+        melden("Stimme", f"SPRECHEN_STIMME: {standard} gibt es nicht "
+               f"({', '.join(sorted(vorhanden))}), jede Antwort mit ihr scheitert", True)
     for teil in falsch:
         melden("Stimme", f"SPRECHEN_STIMMEN: {teil} ist kein Paar Projekt=Stimme", True)
     for name, stimmen in paare.items():
@@ -5528,10 +5633,7 @@ def pruefen(als_json: bool = False) -> int:
         player = player_befehl()
         melden("Player", f"{HIER}: {player[0] if player else 'keiner gefunden'}", not player)
 
-    try:
-        grenze = float(os.environ.get("SPRECHEN_LEERLAUF", LEERLAUF_MAX))
-    except ValueError:
-        grenze = LEERLAUF_MAX
+    grenze = float(leerlauf) if leerlauf and leerlauf_gueltig(leerlauf) else LEERLAUF_MAX
     # Ein schlafendes Gerät ist der Normalfall der Gerätewahl, es spielt dann ein anderes.
     # Ein Fehler ist es erst, wenn keines antwortet
     befunde: list[tuple[str, bool, bool]] = []  # Text, Problem, ssh antwortet nicht
@@ -5670,6 +5772,11 @@ OPERATOREN = {"&&", "||", ";", "|", "&", "(", ")"}
 # dieses die seine); sind beide eingetragen, spräche jede Antwort zweimal. Im Port steht hier
 # umgekehrt der Pfad dieses Skripts
 PORT_SKRIPT = "integrations/claude-code/claude_speak.py"
+EINRICHTEN_SPERRE = "einrichten.lock"  # _allein für settings.json samt Link
+EINSTELLEN_SPERRE = "einstellen.lock"  # _allein für die Einstellungsdatei
+SPERRE_WARTEN = 10.0  # Sekunden; beide sind nur für einen Schreibvorgang gesperrt
+PLAN_VERALTET = ("settings.json, der Link oder die Optionen sind anders als beim Plan; den Plan "
+                 "neu holen und dann anwenden")
 SICHERUNGEN = 5  # so viele Sicherungen von settings.json behält die Einrichtung
 
 
@@ -5921,8 +6028,13 @@ def pruefwert(roh: bytes | None, *plan: str) -> str:
     return wert.hexdigest()[:16]
 
 
-def _ersetzen(pfad: Path, inhalt: bytes) -> None:
-    """pfad atomar durch inhalt ersetzen. Ein Symlink bleibt ein Symlink: Geschrieben wird sein
+class SettingsGeaendert(Exception):
+    """settings.json ist nicht mehr die gelesene Fassung."""
+
+
+def _ersetzen(pfad: Path, inhalt: bytes, vorher: Callable[[], None] | None = None) -> None:
+    """pfad atomar durch inhalt ersetzen. vorher läuft direkt davor und bricht mit einer
+    Ausnahme ab, dann bleibt pfad, wie er ist. Ein Symlink bleibt ein Symlink: Geschrieben wird sein
     Ziel, etwa die Datei in einem Repo mit Dotfiles. Die Rechte bleiben, eine neue Datei
     bekommt 600; auch die Zwischendatei ist nie für andere lesbar."""
     ziel = pfad.resolve()
@@ -5937,6 +6049,8 @@ def _ersetzen(pfad: Path, inhalt: bytes) -> None:
         with os.fdopen(os.open(neu, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as f:
             f.write(inhalt)
         os.chmod(neu, modus)
+        if vorher is not None:
+            vorher()
         os.replace(neu, ziel)
     finally:
         neu.unlink(missing_ok=True)
@@ -5944,7 +6058,8 @@ def _ersetzen(pfad: Path, inhalt: bytes) -> None:
 
 def settings_schreiben(daten: dict, roh_alt: bytes | None) -> Path | None:
     """settings.json atomar ersetzen, vorher eine Sicherung der alten Fassung; ihr Pfad. Von
-    den Sicherungen bleiben die letzten SICHERUNGEN."""
+    den Sicherungen bleiben die letzten SICHERUNGEN. SettingsGeaendert, wenn in der Datei nicht
+    mehr roh_alt steht: Claude Code schreibt sie auch und kennt EINRICHTEN_SPERRE nicht."""
     pfad = settings_pfad()
     pfad.parent.mkdir(parents=True, exist_ok=True)
     sicherung = None
@@ -5960,11 +6075,26 @@ def settings_schreiben(daten: dict, roh_alt: bytes | None) -> Path | None:
         with os.fdopen(os.open(sicherung, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600),
                        "wb") as f:
             f.write(roh_alt)
-        alte = sorted(pfad.parent.glob(f"{pfad.name}.stimmwerk-*"),
-                      key=lambda p: (p.stat().st_mtime_ns, p.name))
-        for weg in alte[:-SICHERUNGEN]:
-            weg.unlink(missing_ok=True)
-    _ersetzen(pfad, (json.dumps(daten, indent=2, ensure_ascii=False) + "\n").encode("utf-8"))
+
+    def unveraendert() -> None:
+        try:
+            jetzt = pfad.read_bytes()
+        except FileNotFoundError:
+            jetzt = None
+        if jetzt != roh_alt:
+            raise SettingsGeaendert
+
+    try:
+        _ersetzen(pfad, (json.dumps(daten, indent=2, ensure_ascii=False) + "\n").encode("utf-8"),
+                  unveraendert)
+    except BaseException:
+        if sicherung is not None:
+            sicherung.unlink(missing_ok=True)  # nichts ersetzt, also auch nichts zu sichern
+        raise
+    alte = sorted(pfad.parent.glob(f"{pfad.name}.stimmwerk-*"),
+                  key=lambda p: (p.stat().st_mtime_ns, p.name))
+    for weg in alte[:-SICHERUNGEN]:
+        weg.unlink(missing_ok=True)
     return sicherung
 
 
@@ -6166,7 +6296,20 @@ def einrichten(befehl: str, argumente: list[str]) -> int:
                         help="schreiben; mit Prüfwert nur, wenn settings.json noch dieselbe ist")
     parser.add_argument("--json", action="store_true", help="Ergebnis als JSON")
     args = parser.parse_args(argumente)
+    if args.anwenden is None:
+        return _einrichten(befehl, args)
+    try:
+        sperre = _allein(EINRICHTEN_SPERRE)
+    except OSError as e:
+        _ausgeben({"settings": str(settings_pfad()), "angewendet": False,
+                   "fehler": f"Nichts geändert: {e}"}, args.json, befehl)
+        return 1
+    with sperre:
+        return _einrichten(befehl, args)
 
+
+def _einrichten(befehl: str, args: argparse.Namespace) -> int:
+    """Plan aus dem Stand von jetzt, zeigen oder schreiben; Exit-Codes wie einrichten."""
     ergebnis: dict = {"settings": str(settings_pfad()), "angewendet": False}
     try:
         daten, roh = settings_lesen()
@@ -6221,8 +6364,7 @@ def einrichten(befehl: str, argumente: list[str]) -> int:
         _ausgeben(ergebnis, args.json, befehl)
         return 1 if konflikte else 0
     if args.anwenden and args.anwenden != ergebnis["pruefwert"]:
-        ergebnis["fehler"] = ("settings.json, der Link oder die Optionen sind anders als beim "
-                              "Plan; den Plan neu holen und dann anwenden")
+        ergebnis["fehler"] = PLAN_VERALTET
         _ausgeben(ergebnis, args.json, befehl)
         return 1
     ergebnis["geschrieben"] = []
@@ -6242,8 +6384,9 @@ def einrichten(befehl: str, argumente: list[str]) -> int:
             sicherung = settings_schreiben(neu, roh)
             ergebnis["sicherung"] = str(sicherung) if sicherung else None
             ergebnis["geschrieben"].append(ergebnis["settings"])
-    except OSError as e:
-        ergebnis["fehler"] = f"Schreiben gescheitert: {e}"
+    except (OSError, SettingsGeaendert) as e:
+        ergebnis["fehler"] = (PLAN_VERALTET if isinstance(e, SettingsGeaendert)
+                              else f"Schreiben gescheitert: {e}")
         _ausgeben(ergebnis, args.json, befehl)
         return 1
     ergebnis["angewendet"] = True
@@ -6255,9 +6398,9 @@ def einstellen(argumente: list[str]) -> int:
     """Eine Zeile NAME=WERT in der Einstellungsdatei setzen, ohne WERT entfernen; andere Zeilen
     und Kommentare bleiben. Meldet, wenn settings.json den Wert überstimmt, und unter gilt den
     Wert, mit dem der Stop-Hook danach läuft (None: nicht gesetzt); danach setzt die Mac-App ihr
-    Häkchen. Eine Stimme, die es nicht gibt, ein ungültiges Tempo und eine Stumm-Dauer, die
-    dauer_sekunden nicht versteht, lehnt es ab. Was in NUR_DATEI steht, gilt nur aus der Datei,
-    dafür meldet gilt den Wert dort. Exit 0 geschrieben, 1 Fehler, 2 falscher Aufruf."""
+    Häkchen. Eine Stimme, die es nicht gibt, ein ungültiges Tempo, SPRECHEN_LAUTER oder
+    SPRECHEN_LEERLAUF und eine Stumm-Dauer, die dauer_sekunden nicht versteht, lehnt es ab. Was in
+    NUR_DATEI steht, gilt nur aus der Datei, dafür meldet gilt den Wert dort. Exit 0 geschrieben, 1 Fehler, 2 falscher Aufruf."""
     parser = argparse.ArgumentParser(prog="claude_sprechen.py einstellen")
     parser.add_argument("zuweisung", metavar="NAME=WERT")
     parser.add_argument("--json", action="store_true", help="Ergebnis als JSON")
@@ -6291,26 +6434,36 @@ def einstellen(argumente: list[str]) -> int:
     if name == "SPRECHEN_TEMPO" and wert and not tempo_gueltig(wert):
         return ende(1, f"Tempo {wert} ist keine Zahl von {TEMPO_BEREICH[0]} bis "
                        f"{TEMPO_BEREICH[1]}")
+    if name == "SPRECHEN_LAUTER" and wert and not lauter_gueltig(wert):
+        return ende(1, f"Lauter {wert} ist keine Zahl von {LAUTER_BEREICH[0]} bis "
+                       f"{LAUTER_BEREICH[1]}")
+    if name == "SPRECHEN_LEERLAUF" and wert and not leerlauf_gueltig(wert):
+        return ende(1, f"Leerlauf {wert} ist keine Zahl von Sekunden, etwa 7200 für zwei Stunden")
     if name == STUMM_DAUER and wert and dauer_sekunden(wert) is None:
         return ende(1, f"Dauer {wert} verstehe ich nicht (etwa 30m, 2h, 1h30), oder sie liegt "
                        "nicht zwischen einer Minute und 24 Stunden")
     try:
-        alt = pfad.read_text(encoding="utf-8-sig") if pfad.is_file() else ""
-    except (OSError, UnicodeDecodeError) as e:
-        return ende(1, f"{pfad} nicht lesbar: {e}")
-    zeilen, stelle = [], None
-    for zeile in alt.splitlines():
-        if zeile.strip().partition("=")[0].strip() == name:
-            stelle = len(zeilen) if stelle is None else stelle
-            continue
-        zeilen.append(zeile)
-    if wert:
-        neue = f"{name}={shlex.quote(wert)}"
-        zeilen.insert(len(zeilen) if stelle is None else stelle, neue)
-    try:
-        _ersetzen(pfad, ("\n".join(zeilen) + ("\n" if zeilen else "")).encode("utf-8"))
+        sperre = _allein(EINSTELLEN_SPERRE)
     except OSError as e:
-        return ende(1, f"{pfad} nicht schreibbar: {e}")
+        return ende(1, f"{pfad} nicht geändert: {e}")
+    with sperre:
+        try:
+            alt = pfad.read_text(encoding="utf-8-sig") if pfad.is_file() else ""
+        except (OSError, UnicodeDecodeError) as e:
+            return ende(1, f"{pfad} nicht lesbar: {e}")
+        zeilen, stelle = [], None
+        for zeile in alt.splitlines():
+            if zeile.strip().partition("=")[0].strip() == name:
+                stelle = len(zeilen) if stelle is None else stelle
+                continue
+            zeilen.append(zeile)
+        if wert:
+            neue = f"{name}={shlex.quote(wert)}"
+            zeilen.insert(len(zeilen) if stelle is None else stelle, neue)
+        try:
+            _ersetzen(pfad, ("\n".join(zeilen) + ("\n" if zeilen else "")).encode("utf-8"))
+        except OSError as e:
+            return ende(1, f"{pfad} nicht schreibbar: {e}")
     try:
         daten, _ = settings_lesen()
     except (OSError, UnicodeDecodeError, ValueError):
