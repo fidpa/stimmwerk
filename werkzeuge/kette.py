@@ -220,7 +220,7 @@ def auswerten(hooks: list[dict], eingaenge: list[dict], enden: list[dict],
         # Für den ersten Ton zählt der erste Teil, nicht die Fortsetzung
         if not zeile.get("fortsetzung"):
             auftraege[schluessel]["ende"] = zeile
-    luecken = []
+    luecken: dict = {}  # gestreamt und am Stück getrennt: Dort folgt der Start anderen Regeln
     for auftrag in auftraege.values():
         if "ende" not in auftrag:
             zaehlen("dienst_ohne_ende")
@@ -232,7 +232,8 @@ def auswerten(hooks: list[dict], eingaenge: list[dict], enden: list[dict],
             weg = "gestreamt" if ende.get("erstes_gestreamt") else "am stück"
             zaehlen("unterlauf", f"{weg}/{'ja' if starts > 1 else 'nein'}")
             if _zahl(ende, "luecken_ms"):
-                luecken.append(ende["luecken_ms"])
+                for gruppe in ("je auftrag mit lücke", weg):
+                    luecken.setdefault(gruppe, []).append(ende["luecken_ms"])
 
     # Wer belegte den Sprecher, als ein Auftrag einging: für die Warteschlange je Ursache
     belegt = []
@@ -307,8 +308,8 @@ def auswerten(hooks: list[dict], eingaenge: list[dict], enden: list[dict],
                 glieder["transkript"])
         if glieder.get("summe") is not None:
             summen.append(glieder)
-    if luecken:
-        reihen[("luecken", "je auftrag mit lücke")] = luecken
+    for gruppe, werte in luecken.items():
+        reihen[("luecken", gruppe)] = werte
     ohne_hook = len(set(eingang_je_kette) - set(nach_teil["hook"]))
     if ohne_hook:
         zaehler["dienst_ohne_hook"] = ohne_hook

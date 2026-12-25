@@ -565,6 +565,8 @@ class ErgebnisDesAufrufs(unittest.TestCase):
                 ("nur der frühere", (alt, _antwort("toolu_alt", -4)), "keiner"),
                 ("zwei offene", (alt, _aufruf("toolu_neu", "Bash", self.WERTE)), "mehrere"),
                 ("zu alt", (_aufruf("toolu_alt", "Bash", self.WERTE, -60),), "keiner"),
+                # Die Nachsuche sieht auch, was nach dieser Freigabe kam
+                ("ein späterer", (_aufruf("toolu_neu", "Bash", self.WERTE, 5),), "keiner"),
                 ("andere Eingabe", (_aufruf("toolu_x", "Bash", {"command": "pwd"}),), "keiner"),
                 ("anderes Werkzeug", (_aufruf("toolu_x", "Read", self.WERTE),), "keiner"),
                 ("ohne Zeitstempel", ({**alt, "timestamp": None},), "keiner"),
@@ -601,12 +603,39 @@ class ErgebnisDesAufrufs(unittest.TestCase):
         for agent in ("a2", "../../sitzung", 7):
             self.assertEqual(self._suche(haupt, agent_id=agent), ("keiner", None), agent)
 
+    def test_nachreichen_nur_mit_kennung(self):
+        ziel = self.tmp / "zustand" / "freigaben" / "spaeter-1"
+        eingabe = {"tool_name": "Bash", "tool_input": self.WERTE,
+                   "transcript_path": str(self.datei)}
+        zwei = [_aufruf("toolu_a", "Bash", self.WERTE, -1), _aufruf("toolu_b", "Bash", self.WERTE)]
+        with mock.patch.object(self.c, "zustand_ordner", return_value=self.tmp / "zustand"), \
+                mock.patch.object(self.c, "AUFRUF_SPAETER", 0):
+            # Zwei gleiche offene: Welcher es ist, bleibt offen, die Ansage klingt zu Ende
+            for eintraege, kennung in (([], ""), (zwei, ""), (zwei[:1], "toolu_a")):
+                self.datei.write_text("".join(json.dumps(e) + "\n" for e in eintraege),
+                                      encoding="utf-8")
+                self.assertEqual(self.c.kennung_nachreichen(eingabe, self.start, ziel), kennung)
+                self.assertEqual(ziel.exists(), bool(kennung))
+        self.assertEqual(ziel.read_text(encoding="utf-8"), "toolu_a\n")
+        self.assertEqual(sorted(p.name for p in ziel.parent.iterdir() if "spaeter" in p.name),
+                         ["spaeter-1"])
+
+    def test_nachsuche_liest_nur_was_wuchs(self):
+        # Bis zu 30 s alle 0,1 s zwei Megabyte zu lesen, kostete einen Kern
+        uhr = iter(range(100))
+        with mock.patch.object(self.c.time, "sleep"), \
+                mock.patch.object(self.c.time, "monotonic", side_effect=lambda: next(uhr)), \
+                mock.patch.object(self.c, "aufrufe_der_freigabe", return_value=[]) as lesen:
+            self.assertEqual(self._suche(START, warten=20), ("keiner", None))
+        lesen.assert_called_once()
+
     def test_konstante_schaltet_ab(self):
         eingabe = {"tool_name": "AskUserQuestion", "tool_use_id": "toolu_1",
                    "transcript_path": str(self.datei)}
         self.assertTrue(self.c.ergebnis_optionen(self.c.ergebnis_der_frage(eingabe)))
         with mock.patch.object(self.c, "ERGEBNIS_BEOBACHTEN", False):
             self.assertEqual(self.c.ergebnis_der_frage(eingabe), {})
+            self.assertEqual(self.c.ergebnis_spaeter(eingabe, self.start), {})
             self.assertEqual(self._suche(_aufruf("toolu_neu", "Bash", self.WERTE)),
                              ("keiner", None))
 
@@ -614,7 +643,13 @@ class ErgebnisDesAufrufs(unittest.TestCase):
         gut = {"id": "toolu_1", "datei": "/x/s.jsonl"}
         self.assertEqual(self.c.ergebnis_optionen(gut),
                          ["--bis-ergebnis", "toolu_1", "--transkript", "/x/s.jsonl"])
+        spaeter = {"spaeter": "/x/k", "datei": "/x/s.jsonl", "ab": 5}
+        self.assertEqual(self.c.ergebnis_optionen(spaeter),
+                         ["--kennung-aus", "/x/k", "--transkript", "/x/s.jsonl",
+                          "--ergebnis-ab", "5"])
         for falsch in (None, {}, "toolu_1", {"id": "toolu_1"}, {**gut, "datei": "s.jsonl"},
+                       {**spaeter, "spaeter": "k"}, {**spaeter, "datei": None},
+                       {**spaeter, "id": "--stopp"},
                        {**gut, "id": "--stopp"}, {**gut, "id": None}, {**gut, "datei": 3}):
             self.assertEqual(self.c.ergebnis_optionen(falsch), [], falsch)
 
@@ -1220,7 +1255,8 @@ class Hook(unittest.TestCase):
     def _warten(self, ereignis: str, werkzeug: str, werte: dict, *eintraege: dict,
                 aufruf_da: bool = True, **weitere) -> str:
         """frage oder freigabe; aufruf_da: Der Werkzeugaufruf steht schon im Transkript, sonst
-        wartet der Hook TRANSKRIPT_WARTEN Sekunden auf ihn. Die Optionen des Aufrufs stehen
+        wartet frage TRANSKRIPT_WARTEN und freigabe FREIGABE_WARTEN Sekunden auf ihn. Die
+        Optionen des Aufrufs stehen
         danach in self.optionen."""
         self.protokoll.unlink(missing_ok=True)
         aufruf = _aufruf("toolu_1", werkzeug, werte)
@@ -1475,11 +1511,10 @@ class Hook(unittest.TestCase):
         beginn = time.monotonic()
         self.assertEqual(self._warten("freigabe", "Bash", werte, aufruf_da=False),
                          "Claude wartet auf deine Freigabe für einen Befehl: Dateien auflisten.")
-        self.assertLess(time.monotonic() - beginn, 2.5)
+        self.assertLess(time.monotonic() - beginn, 0.9)  # unter FREIGABE_WARTEN
 
     def test_freigabe_mit_altem_gleichem_aufruf_wartet_nur_kurz(self):
-        # Der gleiche Aufruf steht da, zählt aber nicht. Volle drei Sekunden kämen hier meist
-        # umsonst und hielten nur die Ansage auf
+        # Der gleiche Aufruf steht da, zählt aber nicht: AUFRUF_NACHWARTEN, keine Nachsuche
         werte = {"command": "ls", "description": "Dateien auflisten"}
         beginn = time.monotonic()
         self._warten("freigabe", "Bash", werte, START, _aufruf("toolu_alt", "Bash", werte, -60),
@@ -1507,6 +1542,43 @@ class Hook(unittest.TestCase):
                 self.assertLess(time.monotonic() - beginn, 2)
                 self.assertNotIn("--bis-ergebnis", self.optionen)
 
+    def test_freigabe_klingt_vor_ihrem_aufruf_und_reicht_ihn_nach(self):
+        # Claude Code schreibt eine Antwort erst ganz ins Transkript (gemessen 24.12.2026): Die
+        # Ansage wartet nicht darauf, der Dienst bekommt die Kennung später
+        werte = {"command": "ls", "description": "Dateien auflisten"}
+        pfad = self._transkript(START)
+        beginn = time.monotonic()
+        hook = subprocess.Popen([sys.executable, str(SKRIPT), "freigabe"], stdin=subprocess.PIPE,
+                                text=True, env=self._env(), stdout=subprocess.PIPE,
+                                stderr=subprocess.DEVNULL)
+        self.addCleanup(hook.stdout.close)
+        self.addCleanup(hook.kill)
+        hook.stdin.write(json.dumps({
+            "session_id": "abc", "tool_name": "Bash", "tool_input": werte,
+            "transcript_path": pfad, "permission_mode": "default"}))
+        hook.stdin.close()
+        while not (self.protokoll.exists() and "auflisten" in self.protokoll.read_text("utf-8")):
+            self.assertLess(time.monotonic() - beginn, 2.5)
+            time.sleep(0.02)
+        self.assertGreaterEqual(time.monotonic() - beginn, 1)
+        kopf = self.protokoll.read_text(encoding="utf-8").split("\n", 1)[0].split(" ")
+        ziel = Path(kopf[kopf.index("--kennung-aus") + 1])
+        self.assertEqual(kopf[kopf.index("--transkript") + 1], pfad)
+        # Ab dem Start des Hooks: Ein Ergebnis von davor gehört zu einem früheren gleichen Befehl
+        self.assertEqual(kopf[kopf.index("--ergebnis-ab") + 1], kopf[kopf.index("--abloesen") + 1])
+        self.assertNotIn("--bis-ergebnis", kopf)
+        self.assertFalse(ziel.exists())
+        with open(pfad, "a", encoding="utf-8") as datei:
+            datei.write(json.dumps(_aufruf("toolu_1", "Bash", werte, -1.5)) + "\n")
+        self.assertEqual(hook.wait(timeout=5), 0)
+        self.assertEqual(ziel.read_text(encoding="utf-8"), "toolu_1\n")
+        hook_zeile, danach = self._ketten()
+        self.assertEqual((hook_zeile["transkript"], hook_zeile["aufruf"],
+                          hook_zeile["permission_mode"]), ("zeitablauf", "spaeter", "default"))
+        self.assertEqual((danach["teil"], danach["aufruf"], danach["werkzeug_id"],
+                          danach["kette"]),
+                         ("nachgereicht", "gefunden", "toolu_1", hook_zeile["kette"]))
+
     def test_freigabe_ohne_aufruf_beim_subagenten_wartet(self):
         # Ein anderer Aufruf im Subagenten zählt nicht: Im Hauptfaden bleibt das Warten
         ordner = self.tmp / "sitzung" / "subagents"
@@ -1514,9 +1586,18 @@ class Hook(unittest.TestCase):
         fremd = {"type": "assistant", "message": {"role": "assistant", "content": [
             {"type": "tool_use", "id": "toolu_9", "name": "Bash", "input": {"command": "pwd"}}]}}
         (ordner / "agent-a2.jsonl").write_text(json.dumps(fremd) + "\n", encoding="utf-8")
+        # Ohne die Nachsuche (AUFRUF_SPAETER) endet der Hook mit der Übergabe
+        kurz = self.tmp / "kurz.py"
+        kurz.write_text(f"import sys\nsys.path.insert(0, {str(SKRIPT.parent)!r})\n"
+                        "import claude_sprechen as c\nc.AUFRUF_SPAETER = 0\nsys.exit(c.main())\n",
+                        encoding="utf-8")
         beginn = time.monotonic()
-        self._warten("freigabe", "Bash", {"command": "ls"}, aufruf_da=False)
-        self.assertGreaterEqual(time.monotonic() - beginn, 3)
+        with mock.patch.dict(globals(), {"SKRIPT": kurz}):
+            self._warten("freigabe", "Bash", {"command": "ls"}, aufruf_da=False)
+        self.assertGreaterEqual(time.monotonic() - beginn, 1)
+        zeile, danach = self._ketten()
+        self.assertEqual((zeile["transkript"], danach["aufruf"]), ("zeitablauf", "keiner"))
+        self.assertNotIn("werkzeug_id", danach)
 
     def test_freigabe_mit_beschreibung_ohne_befehl(self):
         aufruf = self._warten("freigabe", "Bash", {"command": "rm -rf build/",

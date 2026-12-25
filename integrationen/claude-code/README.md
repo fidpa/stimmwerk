@@ -201,9 +201,13 @@ und Notification nach rund sechs Sekunden. Ohne Abstimmung klänge sie dreimal. 
 `freigabe` Rückfrage und Plan aus, und `notification` schweigt bei `permission_prompt`, wenn
 `frage` oder `freigabe` in den zwei Minuten davor angesagt hat (Ordner `angesagt` neben `modus`,
 eine neue Eingabe löscht den Vermerk). Den Text mit der Marke vor dem Aufruf schreibt Claude Code
-verzögert ins Transkript, beim Aufruf von PreToolUse stand er noch nicht dort. `frage` und
-`freigabe` warten deshalb bis zu drei Sekunden, bis der Aufruf im Transkript steht; steht er dann
-noch nicht da, sprechen sie ohne Marke, und `notification` spricht die Marke danach allein.
+verzögert ins Transkript, beim Aufruf von PreToolUse stand er noch nicht dort. `frage` wartet
+deshalb bis zu drei Sekunden, bis der Aufruf im Transkript steht, `freigabe` höchstens eine; steht
+er dann noch nicht da, sprechen sie ohne Marke, und `notification` spricht die Marke danach allein.
+Die kürzere Frist hat einen Grund: Claude Code schreibt eine Antwort erst, wenn sie vollständig ist,
+und fragt für ihre ersten Befehle schon vorher (gemessen am 24.12.2026 mit Claude Code 2.1.356).
+Eine Freigabe kam so oft erst nach vollen drei Sekunden. Eine Rückfrage steht am Ende der Antwort
+und wartet im Median 0,1 Sekunden.
 Eine Freigabe aus einem Subagenten steht nie dort, sondern in dessen eigenem Transkript
 (`<sitzung>/subagents/agent-*.jsonl`); `freigabe` sucht auch in den fünf jüngsten davon und
 wartet nicht weiter, sobald der Aufruf dort steht. Steht dort nur ein früherer gleicher, wartet
@@ -377,7 +381,10 @@ Dienst es nicht, klingt die Ansage zu Ende.
 - **Freigaben** verstummen mit dem Ende des freigegebenen Befehls, denn das Erteilen selbst meldet
   Claude Code nicht. Die Freigabe nennt keine Kennung; der Hook sucht den Aufruf mit gleichem
   Werkzeug und gleicher Eingabe aus den letzten 10 Sekunden, bei einem Subagenten in dessen
-  Transkript. Findet er keinen oder mehrere, klingt die Ansage zu Ende, ebenso wenn sie eine Marke
+  Transkript. Steht der Aufruf nach einer Sekunde noch nicht dort, klingt die Ansage schon, und der
+  Hook sucht bis zu 30 Sekunden weiter und reicht dem Dienst die Kennung über eine Datei nach
+  (`--kennung-aus`). Findet er keinen oder mehrere, klingt die Ansage zu Ende, ebenso
+  wenn sie eine Marke
   voranstellt. Jeder Aufruf gehört zu höchstens einer Freigabe (Ordner `freigaben` neben
   `modus`), damit eine offene nicht mit dem Ende eines gleichen, früheren Befehls verstummt.
 - **Grenzen** wie bei `--abloesen`: nur, wo der Dienst selbst spielt, nie über `--liefern`.
@@ -627,7 +634,8 @@ keine Zahl oder `inf` gilt nicht; das steht dann im Protokoll des Dienstes.
 Ohne längeren Leerlauf hilft der **Vorstart**: Ist eine Sitzung im Modus an oder datei, starten der
 SessionStart- und der Prompt-Hook den Dienst, wenn er auf diesem Mac aus ist
 (`./sprechen.sh --vorstart`, kehrt sofort zurück). Das Modell lädt dann, während Claude schreibt,
-statt erst mit der Antwort. Ohne Auftrag endet der Dienst wie sonst nach dem Leerlauf. Im
+statt erst mit der Antwort. Ohne Auftrag endet der Dienst wie sonst nach dem Leerlauf, und nicht
+schon mit der Sitzung, die ihn startete: Er spricht für alle Sitzungen. Im
 Fernbetrieb und auf einem stummen Gerät startet der Hook nichts vor; `SPRECHEN_VORSTART=0` in der
 Umgebung schaltet den Vorstart ganz ab.
 
@@ -1251,7 +1259,9 @@ Glieder. Der Hook gibt ihm eine Kennung mit (Umgebung `SPRECHEN_KETTE`, an den D
 
 - **`wiedergabe.log`:** eine Zeile `Kette:` des Hooks (stdin gelesen, Warten auf das Transkript
   samt Ausgang, Übergabe, bei einer Freigabe mit `aufruf`, ob der Hook ihren Aufruf fand:
-  `gefunden`, `keiner`, `mehrere` oder `marke`), bei Gerätewahl eine des Hintergrundprozesses
+  `gefunden`, `spaeter`, `keiner`, `mehrere` oder `marke`; nach `spaeter` folgt eine Zeile
+  `nachgereicht`; dazu `permission_mode`, der Modus der Sitzung), bei Gerätewahl eine des
+  Hintergrundprozesses
   (Gerätewahl samt Art `wahl`: `sofort`, `alle` oder `frist`, Warten auf `wiedergabe.lock`, Aufruf
   von `sprechen.sh`, Weg), beim Weg über ein anderes Gerät eine weitere zum Ende. Text und Werte
   aus `tool_input` kommen nicht hinein, nur Name und Kennung des Werkzeugaufrufs.

@@ -17,6 +17,7 @@
 #   ./sprechen.sh --quelle ID --zwischen MS "Text" # Zwischensatz, entfällt, wenn er zu spät kommt
 #   ./sprechen.sh --bis-ergebnis ID --transkript DATEI [--nur-erfolg] [--ergebnis-ab MS] "Frage"
 #                                                   # endet, sobald die Antwort im Transkript steht
+#                                                   # --kennung-aus DATEI: ID kommt erst später
 #   ./sprechen.sh --fest "Teil." "Text Teil."       # fester Teil aus dem Vorrat
 #   ./sprechen.sh --stopp [--quelle ID [--sonst-aktuell]] | --status | --beenden
 #   ./sprechen.sh --vorstart                        # Dienst starten, sofort zurück

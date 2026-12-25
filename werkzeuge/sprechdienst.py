@@ -10,7 +10,8 @@ Usage:
     .venv/bin/python werkzeuge/sprechdienst.py [-v STIMME] [-t TEMPO] [--lauter DB] [--mit-atem]
         [--warten | --liefern | --datei] [--quelle ID [--ansage TEXT]] [--vorrang]
         [--abloesen MS] [--subagent] [--zwischen MS] [--fest TEIL]
-        [--bis-ergebnis ID --transkript DATEI [--nur-erfolg] [--ergebnis-ab MS]] [TEXT | -]
+        [(--bis-ergebnis ID | --kennung-aus DATEI) --transkript DATEI [--nur-erfolg]
+        [--ergebnis-ab MS]] [TEXT | -]
     .venv/bin/python werkzeuge/sprechdienst.py --stopp [--quelle ID [--sonst-aktuell]] | --status
     .venv/bin/python werkzeuge/sprechdienst.py --beenden | --vorstart
     .venv/bin/python werkzeuge/sprechdienst.py --projekte | --projekt-stumm NAME FRIST
@@ -61,6 +62,9 @@ Aufbau:
       --nur-erfolg übergeht ein Ergebnis mit Fehler: Einen Plan beendet T3 Code sofort so, lange
       vor der Entscheidung. --ergebnis-ab MS übergeht ein Ergebnis von vor MS: Bei einer Freigabe
       gehört es zu einem früheren gleichen Befehl und kam nur verspätet ins Transkript.
+      --kennung-aus DATEI statt --bis-ergebnis: Der Aufrufer kennt ID noch nicht und schreibt sie
+      nach DATEI, sobald er sie hat. Claude Code legt einen Aufruf erst mit dem Ende der ganzen
+      Antwort im Transkript ab (gemessen 24.12.2026 mit 2.1.356), die Freigabe klingt da schon.
     - --fest nennt einen festen Teil des Textes, etwa „Claude wartet auf deine Freigabe für
       einen Befehl:“. Der Dienst rechnet ihn einmal, prüft die Aufnahme und legt sie im Vorrat
       unter VORRAT_ORDNER ab; danach spielt er ihn ohne Rechnen (vorrat.py, _plan_mit_vorrat).
@@ -89,6 +93,9 @@ Aufbau:
     - Im Bundle der App liegt neben dem Kern VERSION. Ändert sie sich, weil ein Update das
       Bundle ersetzt hat, endet der Dienst, sobald er KERN_RUHE Sekunden nichts zu tun hatte;
       der nächste Auftrag startet den neuen Stand.
+    - Jedes Ende steht mit Grund im Protokoll („Dienst … endet: …“, _dienstende_melden), bei
+      --beenden mit dem aufrufenden Prozess und seinen Vorfahren (stillstand.absender). Folgt auf
+      einen Start keine solche Zeile, stürzte der Dienst ab oder bekam SIGKILL.
     - Wiedergabe über den AudioPlayer von mlx-audio (sounddevice, gepuffert), auf dem Gerät aus
       SPRECHEN_AUSGABE (ausgabe_waehlen), sonst dem Standardgerät. Lässt sich der Stream nicht
       öffnen, startet der Dienst PortAudio einmal je Auftrag neu und versucht es noch einmal;
@@ -174,8 +181,9 @@ Protokoll: eine JSON-Zeile je Verbindung, eine JSON-Zeile als Antwort.
     {"cmd": "sprich", "text": "...", "stimme": "erzaehler", "tempo": 1.2, "lauter": 0,
      "quelle": "", "ansage": "", "mit_atem": false, "warten": false, "vorrang": false,
      "projekt": "", "herkunft": "", "fest": "", "abloesen": 0, "zwischen": 0,
-     "ergebnis_datei": "", "ergebnis_id": "", "nur_erfolg": false, "ergebnis_ab": 0,
-     "subagent": false, "kette": "", "kette_senden_ms": 0, "kette_dienst_gestartet": false}
+     "ergebnis_datei": "", "ergebnis_id": "", "kennung_datei": "", "nur_erfolg": false,
+     "ergebnis_ab": 0, "subagent": false, "kette": "", "kette_senden_ms": 0,
+     "kette_dienst_gestartet": false}
     {"cmd": "stopp", "quelle": "", "sonst_aktuell": false} | {"cmd": "status"} | {"cmd": "beenden"}
     kette und die beiden Felder danach dienen nur dem Protokoll; ein kette, das nicht dem Muster
     "<8 Hex> <13 Ziffern>" folgt, übergeht der Dienst, ohne den Auftrag abzuweisen.
@@ -212,7 +220,8 @@ Protokoll: eine JSON-Zeile je Verbindung, eine JSON-Zeile als Antwort.
     "ergebnis_datei" und "ergebnis_id" wirken nur zusammen und nicht mit "liefern": Steht in der
     Datei das Ergebnis dieses Werkzeugaufrufs (--bis-ergebnis), endet der Auftrag mit grund
     abgeloest und "erledigt": true; "nur_erfolg" lässt ein Ergebnis mit is_error nicht zählen,
-    "ergebnis_ab" (Epoch-ms, 0 aus) keines von davor.
+    "ergebnis_ab" (Epoch-ms, 0 aus) keines von davor. Statt "ergebnis_id" geht "kennung_datei":
+    Der Dienst liest die Kennung dort, sobald sie dasteht (--kennung-aus).
     Unter Windows trägt jede Anfrage zusätzlich "token" aus der Adressdatei.
     Neben dem Socket liegt, solange der Dienst läuft, sprechdienst.zustand mit einer JSON-Zeile
     {"zustand": "lädt" | "bereit" | "spricht" | "fehler", "pid": ..., "version": ..., "kern": ...},
@@ -318,6 +327,15 @@ LEERLAUF = 20 * 60  # Sekunden ohne Auftrag, danach beendet sich der Dienst
 LEERLAUF_NAME = "SPRECHDIENST_LEERLAUF"
 LEERLAUF_MIN = 60.0
 START_WARTEN = 15.0  # Sekunden, die ein Aufruf auf den frisch gestarteten Dienst wartet
+# Startet den Dienst (_dienst_prozess) und endet sofort. Der Dienst gehört dann launchd oder init
+# und nicht mehr der Sitzung, deren Hook ihn brauchte: T3 Code beendet am Ende einer Sitzung alle
+# ihre Nachfahren mit SIGKILL, auch solche mit eigener Prozessgruppe, und jeden Prozess mit
+# SITZUNG_VARIABLE (gelesen in 0.1.17 am 25.12.2026; am Vortag traf das den Dienst 18-mal)
+ABLOESER_PY = ("import os, subprocess, sys\n"
+               "subprocess.Popen(sys.argv[1:], start_new_session=True)\n"
+               "os._exit(0)\n")
+ABLOESER_WARTEN = 10.0  # Sekunden, gemessen rund 0,05
+SITZUNG_VARIABLE = "T3CODE_CLAUDE_CLI"  # Kennzeichen der Sitzung aus T3 Code
 BEENDEN_WARTEN = 10.0  # Sekunden, die --beenden auf das Ende des Dienstes wartet
 # Ein hängender Aufruf an die Tonausgabe hält die Sperre des Players (stillstand.py). Damit das
 # Ende trotzdem kommt: so lange wartet beenden im Dienst auf den Stopp, das Aufräumen auf den
@@ -763,6 +781,7 @@ ZWISCHEN_HOECHSTENS = 20
 # 0,12 s nach der Antwort (gemessen 23.12.2026)
 ERGEBNIS_TAKT = 0.1
 ERGEBNIS_FENSTER = 2 * 1024 * 1024
+KENNUNG_MUSTER = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,199}")  # --kennung-aus, wie im Hook-Skript
 # Pegel eines Zwischensatzes (_angleichen): Ziel in dB gegen die Lautheit der Aufnahme der Stimme,
 # und die größte Korrektur nach oben und unten. Gemessen am 22.12.2026 an neun Stimmen mit je 16
 # kurzen Sätzen und fünf Antworten, nach 8 dB Anhebung: Abstand zur Antwort vorher -2,6 bis +5,4 dB
@@ -1340,6 +1359,17 @@ def _kette_lesen(anfrage: dict) -> tuple[str, int]:
     return kennung, int(ms)
 
 
+def _kennung_lesen(pfad: str) -> str:
+    """Die nachgereichte Kennung aus pfad (--kennung-aus); leer, solange sie fehlt oder nicht
+    passt. Dann klingt die Ansage zu Ende."""
+    try:
+        with open(pfad, encoding="utf-8", errors="replace") as datei:
+            kennung = datei.read(300).strip()
+    except (OSError, ValueError):  # ValueError: Nullbyte im Pfad
+        return ""
+    return kennung if KENNUNG_MUSTER.fullmatch(kennung) else ""
+
+
 class ErgebnisLeser:
     """Sucht im Transkript einer Sitzung (eine JSON-Zeile je Eintrag) das Ergebnis des
     Werkzeugaufrufs kennung (--bis-ergebnis). Der erste Aufruf von lesen sieht die letzten
@@ -1672,6 +1702,20 @@ class Dienst:
         self._neustarts: list[float] = []
         self.erholt: dict | None = None
         self.aussteigen = os._exit
+        self.ende_grund = ""  # warum der Dienst endet, gesetzt von _dienst_beenden
+
+    def _dienst_beenden(self, grund: str) -> None:
+        """Den Dienst enden lassen und merken, warum; der erste Grund zählt. Ins Protokoll kommt er
+        erst in laufen: Hier läuft auch der Handler für SIGTERM, und der darf nicht schreiben,
+        während derselbe Thread gerade eine Zeile schreibt."""
+        self.ende_grund = self.ende_grund or grund
+        self.ende.set()
+
+    def _dienstende_melden(self, grund: str) -> None:
+        """Die eine Zeile je Ende, mit dem Socket wie in „Dienst lauscht auf“, denn auch Dienste
+        an einem anderen Socket schreiben in dieses Protokoll. Folgt auf einen Start keine, war es
+        ein Absturz oder ein Signal, das der Dienst nicht abfängt (SIGKILL)."""
+        log.info("Dienst %s endet: %s", self.pfad, grund)
 
     # Netz
     def laufen(self, nachfolger: bool = False) -> int:
@@ -1705,7 +1749,7 @@ class Dienst:
             # signal.signal geht nur im Hauptthread; eingebettet in einem Thread (etwa in den
             # Tests) beendet der Aufrufer den Dienst ueber ende.set() oder {"cmd": "beenden"}
             if threading.current_thread() is threading.main_thread():
-                signal.signal(signal.SIGTERM, lambda *_: self.ende.set())
+                signal.signal(signal.SIGTERM, lambda *_: self._dienst_beenden("SIGTERM"))
             ort = (f"127.0.0.1:{server.getsockname()[1]} ({adresse_pfad()})" if WINDOWS
                    else str(self.pfad))
             log.info("Dienst lauscht auf %s, endet nach %g s ohne Auftrag", ort, self.leerlauf)
@@ -1719,15 +1763,18 @@ class Dienst:
                     conn, _ = server.accept()
                 except TimeoutError:
                     if self._leerlauf_vorbei():
-                        log.info("%d s ohne Auftrag, Dienst endet", self.leerlauf)
-                        break
-                    if self._kern_ersetzt():
-                        log.info("Kern von %s auf %s ersetzt, Dienst endet; der nächste Auftrag "
-                                 "startet den neuen", self.version, kern_version() or "?")
-                        break
+                        self._dienst_beenden(f"Leerlauf, {self.leerlauf:g} s ohne Auftrag")
+                    elif self._kern_ersetzt():
+                        self._dienst_beenden(f"Kern von {self.version} auf {kern_version() or '?'} "
+                                             "ersetzt, der nächste Auftrag startet den neuen")
                     continue
                 threading.Thread(target=self._verbindung, args=(conn,), daemon=True).start()
+        except BaseException as e:  # nur für den Grund, auch bei KeyboardInterrupt
+            self._dienst_beenden(f"Fehler, {type(e).__name__}: {e}")
+            raise
         finally:
+            # Vor dem Aufräumen, das an der Tonausgabe hängen kann
+            self._dienstende_melden(self.ende_grund or "ohne Angabe")
             if server is not None:
                 server.close()
             if WINDOWS:
@@ -1882,7 +1929,9 @@ class Dienst:
                 return {"ok": False, "fehler": "Der Dienst hat keinen Ladefehler"}
             # Begrenzt: Hängt die Tonausgabe, ist die Player-Sperre nicht zu bekommen
             _begrenzt(self._stoppen, BEENDEN_STOPP)
-            self.ende.set()
+            wer = stillstand.absender(stillstand.gegenstelle_pid(conn) if conn else None)
+            self._dienst_beenden(("beenden nach Ladefehler, von " if anfrage.get("nur_fehler")
+                                  else "beenden, von ") + wer)
             return {"ok": True}
         if cmd != "sprich":
             return {"ok": False, "fehler": f"Unbekannter Befehl: {cmd}"}
@@ -1909,6 +1958,7 @@ class Dienst:
             zwischen = _feld(anfrage, "zwischen", int, 0)
             ergebnis_datei = _feld(anfrage, "ergebnis_datei", str, "")
             ergebnis_id = _feld(anfrage, "ergebnis_id", str, "")
+            kennung_datei = _feld(anfrage, "kennung_datei", str, "")
             nur_erfolg = _feld(anfrage, "nur_erfolg", bool, False)
             ergebnis_ab = _feld(anfrage, "ergebnis_ab", int, 0)
             subagent = _feld(anfrage, "subagent", bool, False)
@@ -1944,7 +1994,8 @@ class Dienst:
                           abloesen_ms=abloesen if quelle else 0,
                           zwischen_ms=zwischen if quelle and not liefern else 0,
                           angleichen=bool(zwischen and quelle), subagent=subagent,
-                          beobachtet=bool(ergebnis_datei and ergebnis_id) and not liefern,
+                          beobachtet=bool(ergebnis_datei and (ergebnis_id or kennung_datei)
+                                          and not liefern),
                           anfrage=anfrage)
         self._angenommen[id(auftrag)] = auftrag
         self._eingang_melden(auftrag, anfrage)
@@ -1957,7 +2008,8 @@ class Dienst:
         if auftrag.beobachtet:
             threading.Thread(target=self._ergebnis_abwarten, name="ergebnis", daemon=True,
                              args=(auftrag, ErgebnisLeser(ergebnis_datei, ergebnis_id,
-                                                          ergebnis_ab), nur_erfolg)).start()
+                                                          ergebnis_ab),
+                                   nur_erfolg, kennung_datei)).start()
         if warten:
             while not auftrag.fertig.wait(1.0):
                 if self.ende.is_set():
@@ -2231,15 +2283,18 @@ class Dienst:
             log.info("%d Auftrag/Aufträge derselben Quelle abgelöst", getroffen)
 
     def _ergebnis_abwarten(self, auftrag: Auftrag, leser: ErgebnisLeser,
-                           nur_erfolg: bool) -> None:
+                           nur_erfolg: bool, kennung_datei: str = "") -> None:
         """Eigener Faden je Auftrag mit --bis-ergebnis: beendet ihn, sobald das Ergebnis seines
-        Aufrufs im Transkript steht. Endet mit dem Auftrag; dazu mit dem Dienst und nach einem
+        Aufrufs im Transkript steht. Ohne Kennung wartet er zuerst auf die aus kennung_datei
+        (--kennung-aus). Endet mit dem Auftrag; dazu mit dem Dienst und nach einem
         Ladefehler, denn dann setzt niemand mehr fertig. Schweigen lässt ihn nur das gefundene
         Ergebnis: Ist die Datei nicht lesbar, spielt er zu Ende, ebenso mit nur_erfolg nach einem
         Fehler."""
         while not self.ende.is_set() and self.zustand != "fehler":
+            if not leser.kennung:
+                leser.kennung = _kennung_lesen(kennung_datei)
             try:
-                gefunden = leser.lesen()
+                gefunden = leser.lesen() if leser.kennung else ""
             except (OSError, ValueError) as e:
                 log.error("Transkript nicht lesbar (%s), Auftrag %d spielt zu Ende",
                           type(e).__name__, auftrag.nr)
@@ -2698,6 +2753,7 @@ class Dienst:
                 log.warning("Nachfolger gestartet, %d Auftrag/Aufträge übergeben", len(offen))
             except OSError as e:
                 log.error("Nachfolger nicht startbar: %s", e)
+        self._dienstende_melden(f"Stillstand ({befund['aufruf']})")
         self.aussteigen(stillstand.AUSSTIEG_RC)
 
     def _uebernehmen_vom_vorgaenger(self) -> None:
@@ -2804,10 +2860,10 @@ class Dienst:
             return False
         except RuntimeError as e:  # DecoderError aus dem übernommenen Paket
             self.zustand, self.fehler = "fehler", f"Rechenweg ausgefallen: {e}"
-            log.error("%s, Dienst endet", self.fehler)
+            log.error("%s", self.fehler)
             self._zustand_melden()
             self._stoppen()
-            self.ende.set()
+            self._dienst_beenden(self.fehler)
             return True
 
     # Vorrat fester Ansagen (vorrat.py)
@@ -4132,6 +4188,14 @@ def beenden(pfad: Path) -> int:
     if WINDOWS:
         log.error("Dienst nach %g s noch nicht beendet", BEENDEN_WARTEN)
         return 1
+    # Ins Protokoll des Dienstes, denn nach SIGKILL schreibt er selbst nichts mehr
+    try:
+        with open(DEFAULT_LOG, "a", encoding="utf-8") as datei:
+            datei.write(f"{time.strftime('%H:%M:%S')} Dienst {pfad} endet nicht auf beenden, "
+                        "SIGTERM und notfalls SIGKILL, von "
+                        f"{stillstand.absender(os.getpid())}\n")
+    except OSError as e:
+        log.warning("Hartes Ende nicht protokolliert: %s", e)
     return 0 if stillstand.hart_beenden(pfad) else 1
 
 
@@ -4312,22 +4376,33 @@ def _begrenzt(aufruf, frist: float) -> bool:
 def _dienst_prozess(logdatei, nachfolger_leerlauf: float | None = None) -> None:
     """Dienst als eigenen Prozess starten, mit nachfolger_leerlauf als Nachfolger eines hängenden
     mit dessen Leerlaufzeit; ohne geerbte Ein- und Ausgaben des Aufrufers (sonst
-    wartet etwa Claude Code auf das Ende der Pipe). Unter Windows ohne Konsolenfenster, in eigener
+    wartet etwa Claude Code auf das Ende der Pipe) und gelöst von dessen Sitzung (ABLOESER_PY).
+    OSError, wenn das nicht gelingt. Unter Windows ohne Konsolenfenster, in eigener
     Prozessgruppe, mit UTF-8 und möglichst außerhalb des Job-Objekts des Aufrufers, das den
     Dienst sonst mit dem Hook beendete; erlaubt der Job das nicht, ohne diese Ablösung."""
     befehl = [sys.executable, str(SCRIPT), "--dienst"]
     # Ohne Merkmal und Kennung des Auftrags, der den Dienst startet: Beide gelten je Auftrag
-    # (Felder projekt, herkunft und kette)
+    # (Felder projekt, herkunft und kette). Ohne das Kennzeichen der Sitzung, denn der Dienst
+    # spricht für alle
     env = {k: v for k, v in os.environ.items()
            if k not in (PROJEKT_VARIABLE, HERKUNFT_VARIABLE, KETTE_VARIABLE, ZWISCHEN_VARIABLE,
-                        GANZ_VARIABLE)}
+                        GANZ_VARIABLE, SITZUNG_VARIABLE)}
     env["HF_HUB_VERBOSITY"] = "error"
     if nachfolger_leerlauf is not None:
         env[stillstand.NACHFOLGER] = "1"
         befehl += ["--leerlauf", str(nachfolger_leerlauf)]
     if not WINDOWS:
-        subprocess.Popen(befehl, stdin=subprocess.DEVNULL, stdout=logdatei, stderr=logdatei,
-                         start_new_session=True, env=env)
+        abloeser = subprocess.Popen([sys.executable, "-ISB", "-c", ABLOESER_PY, *befehl],
+                                    stdin=subprocess.DEVNULL, stdout=logdatei, stderr=logdatei,
+                                    start_new_session=True, env=env)
+        try:
+            rc = abloeser.wait(ABLOESER_WARTEN)
+        except subprocess.TimeoutExpired:
+            abloeser.kill()
+            _begrenzt(abloeser.wait, 1.0)
+            raise OSError(f"Start nach {ABLOESER_WARTEN:g} s nicht fertig") from None
+        if rc != 0:
+            raise OSError(f"Start scheiterte mit Exit {rc}, siehe {DEFAULT_LOG}")
         return
     env["PYTHONUTF8"] = "1"
     flags = subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP
@@ -4451,8 +4526,11 @@ def main() -> int:
                         help="mit --transkript: den Auftrag beenden, sobald dort das Ergebnis des "
                              "Werkzeugaufrufs ID steht, etwa die Antwort auf eine Rückfrage; "
                              "nicht mit --liefern und --datei")
+    parser.add_argument("--kennung-aus", default="", metavar="DATEI",
+                        help="statt --bis-ergebnis: ID steht in DATEI, auch erst später, während "
+                             "der Auftrag schon klingt")
     parser.add_argument("--transkript", default="", metavar="DATEI",
-                        help="Transkript der Sitzung für --bis-ergebnis")
+                        help="Transkript der Sitzung für --bis-ergebnis und --kennung-aus")
     parser.add_argument("--nur-erfolg", action="store_true",
                         help="mit --bis-ergebnis: ein Ergebnis mit Fehler beendet den Auftrag "
                              "nicht")
@@ -4524,11 +4602,15 @@ def main() -> int:
     if args.liefern + args.warten + args.datei > 1:
         log.error("--warten, --liefern und --datei schließen sich aus")
         return 1
-    if args.bis_ergebnis or args.transkript or args.nur_erfolg or args.ergebnis_ab:
+    if (args.bis_ergebnis or args.kennung_aus or args.transkript or args.nur_erfolg
+            or args.ergebnis_ab):
         # Sonst bliebe die Beobachtung still aus, und der Aufrufer merkte es nicht
-        if not (args.bis_ergebnis and args.transkript):
-            log.error("--bis-ergebnis und --transkript gehen nur zusammen; --nur-erfolg und "
-                      "--ergebnis-ab brauchen beide")
+        if args.bis_ergebnis and args.kennung_aus:
+            log.error("--bis-ergebnis und --kennung-aus schließen sich aus")
+            return 1
+        if not ((args.bis_ergebnis or args.kennung_aus) and args.transkript):
+            log.error("--bis-ergebnis (oder --kennung-aus) und --transkript gehen nur zusammen; "
+                      "--nur-erfolg und --ergebnis-ab brauchen beide")
             return 1
         if args.liefern or args.datei:
             log.error("--bis-ergebnis geht nicht mit --liefern oder --datei")
@@ -4598,8 +4680,11 @@ def main() -> int:
         zwischen = int(os.environ[ZWISCHEN_VARIABLE])
     if zwischen > 0 and args.quelle:
         anfrage["zwischen"] = zwischen
-    if args.bis_ergebnis and args.transkript:
-        anfrage["ergebnis_id"] = args.bis_ergebnis
+    if args.transkript:
+        if args.kennung_aus:
+            anfrage["kennung_datei"] = os.path.abspath(args.kennung_aus)
+        else:
+            anfrage["ergebnis_id"] = args.bis_ergebnis
         anfrage["ergebnis_datei"] = os.path.abspath(args.transkript)
         anfrage["nur_erfolg"] = args.nur_erfolg
         anfrage["ergebnis_ab"] = max(0, args.ergebnis_ab)

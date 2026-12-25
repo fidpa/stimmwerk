@@ -28,6 +28,8 @@ import json
 import logging
 import os
 import signal
+import socket
+import struct
 import subprocess
 import sys
 import time
@@ -71,6 +73,10 @@ MITSCHNITT_FRIST = 15.0
 AUFSICHT_WARTEN = MITSCHNITT_FRIST + 5.0
 TERM_WARTEN = 5.0  # Sekunden nach SIGTERM bis SIGKILL
 KILL_WARTEN = 3.0
+# Wer den Dienst beendet (absender): Obergrenze für die Dauer und für die Zahl der Prozesse.
+# Zusammen mit BEENDEN_STOPP in sprechdienst.py muss sie unter BEENDEN_ANTWORT bleiben
+ABSENDER_FRIST = 1.0
+ABSENDER_TIEFE = 8
 
 
 class CoreAudio:
@@ -227,6 +233,57 @@ def uebernehmen(socket_pfad: Path) -> dict:
         log.info("Übergabe zu alt, verworfen")
         return {}
     return inhalt
+
+
+# --- Wer den Dienst beendet --------------------------------------------------------------
+
+def gegenstelle_pid(conn: socket.socket) -> int | None:
+    """PID des Prozesses am anderen Ende eines Unix-Sockets, vom Kernel und nicht vom Aufrufer;
+    None unter Windows (TCP) und wenn das System sie nicht nennt."""
+    try:
+        if sys.platform == "darwin":
+            return conn.getsockopt(0, 2)  # SOL_LOCAL, LOCAL_PEERPID (sys/un.h), fehlt im Modul
+        if sys.platform.startswith("linux"):
+            return struct.unpack("3i", conn.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED,
+                                                       12))[0]
+    except OSError:
+        pass
+    return None
+
+
+def _prozess(pid: int, frist: float) -> tuple[str, int] | None:
+    """Name und Elternprozess, unter Linux aus /proc wie _befehl, sonst über ps; None, wenn es ihn
+    nicht gibt. Ohne Argumente: Darin können Texte und Zugangsdaten stehen, und das Ergebnis geht
+    ins Protokoll."""
+    try:
+        zeilen = Path(f"/proc/{pid}/status").read_text(encoding="utf-8", errors="replace")
+        felder = dict(z.split(":", 1) for z in zeilen.splitlines() if ":" in z)
+        return felder["Name"].strip(), int(felder["PPid"])
+    except (OSError, KeyError, ValueError):
+        pass
+    try:
+        lauf = subprocess.run(["ps", "-p", str(pid), "-o", "ppid=,comm="], capture_output=True,
+                              text=True, timeout=frist, check=False)
+        eltern, name = lauf.stdout.split(None, 1)
+        return os.path.basename(name.strip()), int(eltern)
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return None
+
+
+def absender(pid: int | None) -> str:
+    """Der Prozess und seine Vorfahren fürs Protokoll, etwa „Python (812) < zsh (640) < claude
+    (77)“: Der Aufruf von sprechen.sh allein sagt nicht, wer dahinter steht. „unbekannt“ ohne PID.
+    Braucht höchstens ABSENDER_FRIST Sekunden und nennt dann, was bis dahin bekannt ist."""
+    namen: list[str] = []
+    ende = time.monotonic() + ABSENDER_FRIST
+    while pid is not None and pid > 1 and len(namen) < ABSENDER_TIEFE:
+        rest = ende - time.monotonic()
+        prozess = _prozess(pid, rest) if rest > 0 else None
+        if prozess is None:
+            break
+        namen.append(f"{prozess[0]} ({pid})")
+        pid = prozess[1]
+    return " < ".join(namen) or "unbekannt"
 
 
 # --- Hartes Ende von außen ---------------------------------------------------------------

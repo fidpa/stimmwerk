@@ -102,16 +102,23 @@ class Auswertung(unittest.TestCase):
         zweiter = {**EINGANG, "nr": 5, "kette": "eeee0005", "eingang_ms": 1_004_000}
         am_stueck = {**ENDE, "nr": 5, "kette": "eeee0005", "eingang_ms": 1_004_000,
                      "erstes_gestreamt": False, "starts": 1}
+        # Ohne das Feld erstes_gestreamt: Der Dienst rechnete zuletzt zu langsam zum Streamen
+        dritter = {**EINGANG, "nr": 6, "kette": "eeee0007", "eingang_ms": 1_008_000}
+        langsam = {**ENDE, "nr": 6, "kette": "eeee0007", "eingang_ms": 1_008_000, "starts": 2,
+                   "luecken_ms": 3000}
         self._schreiben([HOOK, ABSPIELEN, {**HOOK, "kette": "eeee0005"}],
                         [("Eingang", EINGANG), ("Auftrag", gestreamt),
-                         ("Eingang", zweiter), ("Auftrag", am_stueck)])
+                         ("Eingang", zweiter), ("Auftrag", am_stueck),
+                         ("Eingang", dritter), ("Auftrag", langsam)])
         ergebnis = self._auswerten()
         glieder, zaehler = ergebnis["glieder"], ergebnis["zaehler"]
         self.assertEqual((glieder["erstes_stueck|gestreamt"]["n"],
                           glieder["erstes_stueck|am stück"]["n"]), (1, 1))
         self.assertEqual((zaehler["unterlauf:gestreamt/ja"], zaehler["unterlauf:am stück/nein"]),
                          (1, 1))
-        self.assertEqual(glieder["luecken|je auftrag mit lücke"]["median"], 420)
+        self.assertEqual([glieder[f"luecken|{g}"]["werte"]
+                          for g in ("je auftrag mit lücke", "gestreamt", "am stück")],
+                         [[420, 3000], [420], [3000]])
 
     def test_geraetewahl_nach_art(self):
         sofort = {**ABSPIELEN, "kette": "eeee0006", "wahl": "sofort", "geraete_ms": 90}

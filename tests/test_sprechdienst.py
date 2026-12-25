@@ -2054,6 +2054,37 @@ class Ergebnis(unittest.TestCase):
         for x in (fertig, ende, fehler):
             self.assertFalse(x.erledigt)
 
+    def test_nachgereichte_kennung(self):
+        # --kennung-aus: Die Ansage klingt schon, die Kennung kommt später. Eine unbrauchbare
+        # zählt nicht, und ein Ergebnis ohne sie auch nicht
+        kennung = self.ordner / "kennung"
+        frage = self._auftrag()
+        self._schreiben(self._ergebnis())
+        faden = threading.Thread(target=self.dienst._ergebnis_abwarten, daemon=True,
+                                 args=(frage, self.s.ErgebnisLeser(str(self.datei), ""), False,
+                                       str(kennung)))
+        faden.start()
+        self._klingt_weiter(frage, faden)
+        for falsch in ("", "--stopp\n", f"{self.ID} {self.ID}", "x" * 250):
+            kennung.write_text(falsch, encoding="utf-8")
+            self._klingt_weiter(frage, faden)
+        kennung.write_text(self.ID + "\n", encoding="utf-8")
+        self.assertTrue(_warten_bis(frage.abbruch.is_set))
+        self.assertTrue(frage.erledigt)
+
+    def test_anfrage_mit_nachgereichter_kennung(self):
+        kennung = self.ordner / "kennung"
+        with self.assertLogs("sprechdienst", "INFO") as protokoll:
+            self.assertTrue(self.dienst._bearbeiten({
+                "cmd": "sprich", "text": "Claude wartet.", "quelle": "a",
+                "stimme": self.s.qwen.DEFAULT_VOICE, "ergebnis_datei": str(self.datei),
+                "kennung_datei": str(kennung)})["ok"])
+        self.assertIn('"beobachtet": true', "\n".join(protokoll.output))
+        auftrag = self.dienst.auftraege.get_nowait()
+        self._schreiben(self._ergebnis())
+        kennung.write_text(self.ID, encoding="utf-8")
+        self.assertTrue(_warten_bis(auftrag.abbruch.is_set))
+
     def test_anfrage_startet_die_beobachtung(self):
         anfrage = {"cmd": "sprich", "text": "Claude fragt.", "quelle": "a",
                    "stimme": self.s.qwen.DEFAULT_VOICE, "ergebnis_datei": str(self.datei),
@@ -2070,7 +2101,7 @@ class Ergebnis(unittest.TestCase):
         self.assertTrue(_warten_bis(mit.abbruch.is_set))
         self.assertFalse(ohne.vorbei(self.dienst.runde))
         for feld, wert in (("ergebnis_id", 1), ("ergebnis_datei", True), ("nur_erfolg", "nein"),
-                           ("ergebnis_ab", "1"), ("ergebnis_ab", -1)):
+                           ("ergebnis_ab", "1"), ("ergebnis_ab", -1), ("kennung_datei", 1)):
             self.assertFalse(self.dienst._bearbeiten({**anfrage, feld: wert})["ok"], feld)
 
     def test_aufruf_schickt_die_felder_nur_zusammen(self):
@@ -2090,9 +2121,15 @@ class Ergebnis(unittest.TestCase):
         self.assertEqual(anfrage(*paar, "--ergebnis-ab", "1700000000000")["ergebnis_ab"],
                          1700000000000)
         self.assertNotIn("ergebnis_id", anfrage())
+        aus = ("--kennung-aus", str(self.ordner / "kennung"))
+        spaeter = anfrage(*aus, *paar[2:])
+        self.assertEqual((spaeter["kennung_datei"], spaeter["ergebnis_datei"]),
+                         (aus[1], str(self.datei)))
+        self.assertNotIn("ergebnis_id", spaeter)
         # Unvollständig oder ohne Wirkung: ein Fehler statt einer Ansage, die still weiterklingt
         for falsch in (paar[:2], paar[2:], ("--nur-erfolg",), ("--ergebnis-ab", "5"),
-                       (*paar, "--liefern"), (*paar, "--datei")):
+                       (*paar, "--liefern"), (*paar, "--datei"), aus, (*paar, *aus),
+                       (*aus, *paar[2:], "--liefern")):
             with self.subTest(args=falsch), \
                     unittest.mock.patch.object(self.s, "dienst_starten") as starten, \
                     unittest.mock.patch.object(sys, "argv", ["sprechdienst.py", *falsch, "F."]), \
@@ -2909,6 +2946,7 @@ class ProjektStumm(FremderVerlauf):
     def test_dienst_startet_ohne_merkmal(self):
         with unittest.mock.patch.dict(os.environ, {self.s.PROJEKT_VARIABLE: "notizen"}), \
                 unittest.mock.patch.object(self.s.subprocess, "Popen") as popen:
+            popen.return_value.wait.return_value = 0
             self.s._dienst_prozess(None)
         self.assertNotIn(self.s.PROJEKT_VARIABLE, popen.call_args.kwargs["env"])
 
@@ -3066,6 +3104,7 @@ class Solo(FremderVerlauf):
     def test_dienst_startet_ohne_herkunft(self):
         with unittest.mock.patch.dict(os.environ, {self.s.HERKUNFT_VARIABLE: "b"}), \
                 unittest.mock.patch.object(self.s.subprocess, "Popen") as popen:
+            popen.return_value.wait.return_value = 0
             self.s._dienst_prozess(None)
         self.assertNotIn(self.s.HERKUNFT_VARIABLE, popen.call_args.kwargs["env"])
 
@@ -4065,6 +4104,7 @@ class KetteImDienst(unittest.TestCase):
     def test_dienst_erbt_die_kennung_nicht(self):
         with unittest.mock.patch.dict(os.environ, {self.s.KETTE_VARIABLE: "0a1b2c3d 1"}), \
                 unittest.mock.patch.object(self.s.subprocess, "Popen") as popen:
+            popen.return_value.wait.return_value = 0
             self.s._dienst_prozess(None)
         self.assertNotIn(self.s.KETTE_VARIABLE, popen.call_args.kwargs["env"])
 

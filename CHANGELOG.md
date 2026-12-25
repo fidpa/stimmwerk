@@ -6,6 +6,37 @@ dokumentiert.
 Das Format orientiert sich an [Keep a Changelog](https://keepachangelog.com/de/1.1.0/),
 und dieses Projekt folgt [Semantic Versioning](https://semver.org/lang/de/).
 
+## [0.58.0] - 2026-12-25: Der Sprechdienst überlebt die Sitzung, die ihn gestartet hat
+
+### Hinzugefügt
+
+- **Der Sprechdienst protokolliert jedes Ende mit Grund**, in `sprechdienst.log` als Zeile
+  „Dienst … endet: …“: `--beenden`, SIGTERM, Leerlauf, ersetzter Kern der Mac-App, Hänger der
+  Tonausgabe oder Fehler. Bei `--beenden` nennt sie den aufrufenden Prozess und seine Vorfahren mit
+  Namen und PID, ohne deren Argumente; unter Windows steht dort „unbekannt“. Bisher blieb offen, wer
+  den Dienst beendet hatte. Ohne Zeile bleiben nur ein Absturz und SIGKILL von fremder Seite.
+- **`sprechen.sh --kennung-aus DATEI`** statt `--bis-ergebnis ID`: Der Dienst liest die Kennung des
+  Werkzeugaufrufs aus der Datei, sobald sie dort steht, auch während die Ansage schon klingt.
+- Die Messpunkte einer Rückfrage oder Freigabe nennen den Modus der Sitzung (`permission_mode`).
+
+### Geändert
+
+- **Freigaben klingen bis zu zwei Sekunden früher.** Der Hook wartet höchstens eine Sekunde statt
+  drei auf den Aufruf im Transkript. Claude Code schreibt eine Antwort erst, wenn sie vollständig
+  ist, und fragt für ihre ersten Befehle schon vorher; die alte Frist lief vom 22. bis 24.12.2026
+  deshalb in 128 von 469 Freigaben ganz ab. Den Aufruf sucht der Hook danach weiter, damit die
+  Ansage auch dann mit dem Ende des Befehls verstummt. Rückfragen bleiben, wie sie sind.
+- **`werkzeuge/kette.py` weist die Lücken nach einem Unterlauf getrennt aus**, für gestreamte
+  Aufträge und für solche am Stück. Die gemeinsame Zeile bleibt.
+
+### Behoben
+
+- **Der Sprechdienst endet nicht mehr mit der Sitzung, die ihn gestartet hat** (macOS und Linux).
+  T3 Code beendet am Ende einer Claude-Sitzung alle Prozesse, die aus ihr entstanden sind, mit
+  SIGKILL. Das traf auch den Dienst, den alle Sitzungen gemeinsam nutzen: Eine laufende Ansage brach
+  ab, und die nächste wartete, bis das Modell wieder geladen war. Der Dienst löst sich jetzt beim
+  Start von der Sitzung.
+
 ## [0.57.0] - 2026-12-24: Hängt Core Audio, liefert der Dienst weiter und meldet es
 
 ### Hinzugefügt
@@ -2009,6 +2040,7 @@ es die Referenz bei jedem Satz neu kodiert.
 - **Test der Hörfassung** mit einem selbst erzeugten Test-PDF und erwarteter Ausgabe von
   `hoerfassung.py` und `pruefen.py`, als eigener Job in der CI
 
+[0.58.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.58.0
 [0.57.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.57.0
 [0.56.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.56.0
 [0.55.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.55.0

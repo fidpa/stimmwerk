@@ -89,7 +89,9 @@ steht in README.md daneben; hier nur das Nötigste zum Lesen des Codes:
 - frage und freigabe nennen dem Dienst dazu Transkript und Kennung ihres Aufrufs
   (--bis-ergebnis): Er beendet die Ansage, sobald dort das Ergebnis steht, bei einer Rückfrage
   also gleich nach der Antwort, bei einer Freigabe mit dem Ende des Befehls. Eine Freigabe trägt
-  keine Kennung, der Hook sucht ihren Aufruf (ergebnis_der_freigabe).
+  keine Kennung, der Hook sucht ihren Aufruf (ergebnis_der_freigabe). Steht er nach
+  FREIGABE_WARTEN noch nicht im Transkript, klingt die Ansage schon, und der Hook reicht die
+  Kennung über eine Datei nach (--kennung-aus, kennung_nachreichen).
 - abbruch (StopFailure, kommt statt Stop bei einem Fehler der API) sagt einen festen Satz je
   Feld error, beim Abo-Limit mit der Uhrzeit, ab der es weitergeht; den Fehlertext selbst nie.
   Ein Limit oder Kontofehler klingt einmal für alle Sitzungen, ein anderer Fehler einmal je
@@ -413,6 +415,12 @@ ABBRUCH_FENSTER = 600  # Sekunden
 # Sekunden, die frage und freigabe warten, bis der Werkzeugaufruf im Transkript steht: Am
 # 02.12.2026 stand die Marke davor beim Aufruf von PreToolUse noch nicht auf der Platte
 TRANSKRIPT_WARTEN = 3.0
+# Eine Freigabe wartet kürzer und reicht die Kennung ihres Aufrufs nach (kennung_nachreichen):
+# Claude Code schreibt eine Antwort erst ins Transkript, wenn sie vollständig ist, ihre ersten
+# Aufrufe fragen da schon. Am 22. bis 24.12.2026 lief die volle Frist 128-mal ab, der Aufruf kam
+# im Median gut 5 s nach dem Start des Hooks. Nicht 0: In 90 von 316 Freigaben war der Befehl nach
+# einer Sekunde schon fertig
+FREIGABE_WARTEN = 1.0
 # Eine Freigabe aus einem Subagenten steht nie in transcript_path, sondern in dessen eigenem
 # Transkript unter <sitzung>/subagents/agent-*.jsonl: Am 07.12.2026 waren 156 von 163 gesprochenen
 # Freigaben so, und jede wartete die vollen TRANSKRIPT_WARTEN Sekunden. freigabe sucht deshalb
@@ -1337,8 +1345,14 @@ AUFRUF_KENNUNG = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,199}")  # tool_use_id, 
 # So lange vor dem Hook freigabe darf der Aufruf entstanden sein, zu dem sie gehört, in Sekunden.
 # Gemessen am 23.12.2026 an 351 Freigaben: im Median 0,2 s, 334 davon binnen 10 s
 AUFRUF_HOECHSTENS = 10
+# Ein späterer gleicher Aufruf ist nicht ihrer: An 204 zugeordneten Freigaben entstand der Aufruf
+# mindestens 0,1 s vor dem Hook (24.12.2026). Die Sekunde ist Reserve
+AUFRUF_NACH_START = 1
 # Sekunden, die eine Freigabe noch auf ihren Aufruf wartet, wenn ein gleicher schon dasteht
 AUFRUF_NACHWARTEN = 0.5
+# So lange sucht der Hook nach der Übergabe weiter (kennung_nachreichen), in Sekunden. Der letzte
+# Teil der Antwort kam höchstens 24,5 s nach dem Start des Hooks (60 Freigaben, 24.12.2026)
+AUFRUF_SPAETER = 30.0
 
 
 class Stoppuhr:
@@ -3691,17 +3705,23 @@ def fester_teil(text: str) -> str:
 
 def ergebnis_optionen(ergebnis) -> list[str]:
     """Optionen für das sprechen.sh dieses Geräts, damit der Dienst die Ansage beendet, sobald das
-    Ergebnis des Aufrufs im Transkript steht (sprechdienst.py --bis-ergebnis); leer, wenn eine
-    Angabe fehlt oder nicht passt. ergebnis kommt aus ergebnis_der_frage oder
-    ergebnis_der_freigabe, in abspielen als JSON."""
+    Ergebnis des Aufrufs im Transkript steht (sprechdienst.py --bis-ergebnis, ohne Kennung
+    --kennung-aus); leer, wenn eine Angabe fehlt oder nicht passt. ergebnis kommt aus
+    ergebnis_der_frage, ergebnis_der_freigabe oder ergebnis_spaeter, in abspielen als JSON."""
     if not isinstance(ergebnis, dict):
         return []
     kennung, datei = ergebnis.get("id"), ergebnis.get("datei")
-    if not (isinstance(kennung, str) and AUFRUF_KENNUNG.fullmatch(kennung)
-            and isinstance(datei, str) and os.path.isabs(datei)):
+    spaeter = ergebnis.get("spaeter")
+    if not (isinstance(datei, str) and os.path.isabs(datei)):
+        return []
+    if isinstance(kennung, str) and AUFRUF_KENNUNG.fullmatch(kennung):
+        woher = ["--bis-ergebnis", kennung]
+    elif kennung is None and isinstance(spaeter, str) and os.path.isabs(spaeter):
+        woher = ["--kennung-aus", spaeter]
+    else:
         return []
     ab = ergebnis.get("ab")
-    return ["--bis-ergebnis", kennung, "--transkript", datei,
+    return [*woher, "--transkript", datei,
             *(["--nur-erfolg"] if ergebnis.get("nur_erfolg") is True else []),
             *(["--ergebnis-ab", str(ab)] if type(ab) is int and ab > 0 else [])]
 
@@ -4793,10 +4813,10 @@ def aufruf_eines_subagenten(transcript: str, eingabe: dict) -> bool:
     return False
 
 
-def transkript_abwarten(eingabe: dict) -> str:
+def transkript_abwarten(eingabe: dict, warten: float = TRANSKRIPT_WARTEN) -> str:
     """Für frage und freigabe: Claude Code schreibt das Transkript verzögert, der Text mit der
     Marke vor dem Aufruf fehlt dort womöglich noch (gemessen am 02.12.2026). Wartet höchstens
-    TRANSKRIPT_WARTEN Sekunden; die Hooks laufen asynchron, das Fenster wartet nicht mit. Eine
+    warten Sekunden; die Hooks laufen asynchron, das Fenster wartet nicht mit. Eine
     Freigabe aus einem Subagenten wartet nur, bis ihr Aufruf in dessen Transkript steht.
     Gibt den Ausgang für die Messpunkte der Kette zurück: haupt, subagent, zeitablauf,
     kein_transkript oder fehler."""
@@ -4806,7 +4826,7 @@ def transkript_abwarten(eingabe: dict) -> str:
     # Rückfrage und Plan gibt es nur im Hauptfaden
     subagenten = eingabe.get("tool_name") not in FRAGE_WERKZEUGE
     beginn = time.monotonic()
-    frist = beginn + TRANSKRIPT_WARTEN
+    frist = beginn + warten
     while True:
         try:
             if werkzeug_im_zug(transcript, eingabe):
@@ -4822,7 +4842,7 @@ def transkript_abwarten(eingabe: dict) -> str:
             return "subagent"
         if time.monotonic() >= frist:
             log.info("Aufruf nach %.0f s nicht im Transkript, Ansage ohne Warten (agent_id %s)",
-                     TRANSKRIPT_WARTEN, "da" if eingabe.get("agent_id") else "fehlt")
+                     warten, "da" if eingabe.get("agent_id") else "fehlt")
             return "zeitablauf"
         time.sleep(0.1)
 
@@ -4851,8 +4871,9 @@ def _eintrag_ms(eintrag: dict) -> float:
 
 def aufrufe_der_freigabe(datei: str, eingabe: dict, start_ms: int) -> list[str]:
     """Kennungen der Aufrufe, um die es in dieser Freigabe gehen kann: gleiches Werkzeug, gleiche
-    Eingabe, höchstens AUFRUF_HOECHSTENS vor start_ms (Start des Hooks) entstanden und ohne ein
-    Ergebnis von davor. Ein früherer gleicher Aufruf zählt so nicht: Sein Ergebnis steht schon da
+    Eingabe, höchstens AUFRUF_HOECHSTENS vor start_ms (Start des Hooks) entstanden, nicht erst
+    danach (AUFRUF_NACH_START) und ohne ein Ergebnis von davor. Ein früherer gleicher
+    Aufruf zählt so nicht: Sein Ergebnis steht schon da
     und brächte die offene Freigabe zum Schweigen."""
     with open(datei, "rb") as f:
         f.seek(0, os.SEEK_END)
@@ -4880,7 +4901,8 @@ def aufrufe_der_freigabe(datei: str, eingabe: dict, start_ms: int) -> list[str]:
             if b.get("type") == "tool_use" and art == "assistant":
                 if (isinstance(b.get("id"), str) and b.get("name") == eingabe.get("tool_name")
                         and b.get("input") == eingabe.get("tool_input")
-                        and zeit >= start_ms - AUFRUF_HOECHSTENS * 1000):
+                        and start_ms - AUFRUF_HOECHSTENS * 1000 <= zeit
+                        <= start_ms + AUFRUF_NACH_START * 1000):
                     treffer[b["id"]] = None
             elif b.get("type") == "tool_result" and art == "user" and zeit < start_ms:
                 treffer.pop(b.get("tool_use_id"), None)
@@ -4894,15 +4916,20 @@ def ergebnis_der_freigabe(eingabe: dict, start_ms: int, frist: float) -> tuple[s
     Freigabe, die verstummt. Jeder Aufruf gehört zu höchstens einer Freigabe (Ordner freigaben):
     Läuft ein gleicher, schon freigegebener Befehl noch, bekäme sonst die nächste Freigabe dessen
     Kennung, solange ihr eigener Aufruf im Transkript fehlt. Zuerst der Ausgang für die Zeile der
-    Kette: gefunden, mehrere, keiner."""
+    Kette: gefunden, mehrere, keiner. Neu gelesen wird das Transkript nur, wenn es wuchs."""
     datei = freigabe_transkript(eingabe) if ERGEBNIS_BEOBACHTEN else ""
     vergeben = zustand_ordner() / "freigaben"
+    gelesen = -1  # Größe der Datei beim letzten Blick
     while datei:
+        kennungen = []
         try:
-            kennungen = [k for k in aufrufe_der_freigabe(datei, eingabe, start_ms)
-                         if not (vergeben / _kennung(k)).exists()]
+            groesse = os.stat(datei).st_size
+            if groesse != gelesen:
+                kennungen = [k for k in aufrufe_der_freigabe(datei, eingabe, start_ms)
+                             if not (vergeben / _kennung(k)).exists()]
+                gelesen = groesse
         except (OSError, ValueError):  # ValueError: Nullbyte im Pfad
-            kennungen = []  # Das Transkript eines Subagenten entsteht womöglich erst
+            pass  # Das Transkript eines Subagenten entsteht womöglich erst
         if len(kennungen) > 1:
             return "mehrere", {}
         if kennungen:
@@ -4920,6 +4947,36 @@ def ergebnis_der_freigabe(eingabe: dict, start_ms: int, frist: float) -> tuple[s
             break
         time.sleep(0.1)
     return "keiner", {}
+
+
+def ergebnis_spaeter(eingabe: dict, start_ms: int) -> dict:
+    """Für freigabe, wenn ihr Aufruf noch nicht im Transkript steht: wie ergebnis_der_freigabe, nur
+    mit der Datei, in die kennung_nachreichen die Kennung schreibt; leer ohne Transkript."""
+    datei = freigabe_transkript(eingabe) if ERGEBNIS_BEOBACHTEN else ""
+    if not datei:
+        return {}
+    ziel = zustand_ordner() / "freigaben" / f"spaeter-{os.getpid()}-{start_ms}"
+    return {"spaeter": str(ziel), "datei": datei, "ab": start_ms}
+
+
+def kennung_nachreichen(eingabe: dict, start_ms: int, ziel: Path) -> str:
+    """Nach der Übergabe an den Dienst: weiter nach dem Aufruf der Freigabe suchen, höchstens
+    AUFRUF_SPAETER Sekunden, und seine Kennung nach ziel schreiben, wo der Dienst sie erwartet
+    (sprechdienst.py --kennung-aus). Der Hook sucht und nicht der Dienst, damit die Zuordnung an
+    einer Stelle steht. Claude Code wartet nicht mit, der Hook läuft asynchron. Gibt die Kennung
+    zurück, leer ohne; dann klingt die Ansage zu Ende."""
+    kennung = ergebnis_der_freigabe(eingabe, start_ms,
+                                    time.monotonic() + AUFRUF_SPAETER)[1].get("id", "")
+    if not kennung:
+        return ""
+    neu = ziel.with_name(f"{ziel.name}.neu")
+    try:
+        neu.write_text(kennung + "\n", encoding="utf-8")
+        os.replace(neu, ziel)  # der Dienst liest nie eine halbe Kennung
+    except OSError as e:
+        log.error("Kennung des Aufrufs nicht nachgereicht: %s", e)
+        return ""
+    return kennung
 
 
 def _gesprochen_pfad(sitzung: str) -> Path:
@@ -6862,8 +6919,9 @@ def main() -> int:
         vorrang = bool(text)
         if text:
             angesagt_merken(sitzung)
-            frist = time.monotonic() + TRANSKRIPT_WARTEN
-            transkript = transkript_abwarten(eingabe)
+            warten = FREIGABE_WARTEN if args.ereignis == "freigabe" else TRANSKRIPT_WARTEN
+            frist = time.monotonic() + warten
+            transkript = transkript_abwarten(eingabe, warten)
             if _UHR is not None:
                 _UHR.marke("transkript")
             marke, wunsch = offene_marke(eingabe)
@@ -6889,6 +6947,9 @@ def main() -> int:
                 elif transkript == "fehler":
                     frist = time.monotonic()  # nicht lesbar, Warten hilft nicht
                 aufruf, ergebnis = ergebnis_der_freigabe(eingabe, _GESTARTET[0], frist)
+                if aufruf == "keiner" and transkript == "zeitablauf":
+                    ergebnis = ergebnis_spaeter(eingabe, _GESTARTET[0])
+                    aufruf = "spaeter" if ergebnis else aufruf
     elif args.ereignis == "abbruch":
         # StopFailure statt Stop: Eine Marke, die vor dem Fehler im Zug stand und noch nicht
         # klang, kommt zuerst. Kein Warten auf das Transkript, sie stammt aus einer früheren,
@@ -6965,6 +7026,12 @@ def main() -> int:
         if _UHR is not None and "uebergabe" in _UHR.marken:
             kette_melden(_UHR, args.ereignis, sitzung, eingabe, transkript, aufruf,
                          (ergebnis or {}).get("id"))
+        if ergebnis.get("spaeter"):
+            kennung = kennung_nachreichen(eingabe, _GESTARTET[0], Path(ergebnis["spaeter"]))
+            if _UHR is not None:
+                _UHR.marke("kennung")
+                _UHR.zeile("nachgereicht", werkzeug_id=kennung,
+                           aufruf="gefunden" if kennung else "keiner")
     return 0
 
 
@@ -6972,15 +7039,20 @@ def kette_melden(uhr: Stoppuhr, ereignis: str, sitzung: str, eingabe: dict,
                  transkript: str, aufruf: str = "", gefunden: str | None = None) -> None:
     """Zeile der Kette für diesen Hook. Werkzeug und tool_use_id nur bei Rückfrage und Freigabe:
     Name und Kennung des Aufrufs, nichts aus tool_input. aufruf sagt bei einer Freigabe, ob der
-    Hook ihren Aufruf fand (ergebnis_der_freigabe) oder wegen einer Marke nicht suchte; gefunden
-    ist dessen Kennung, denn PermissionRequest nennt keine."""
-    werkzeug = werkzeug_id = None
+    Hook ihren Aufruf fand (ergebnis_der_freigabe), ihn nachreicht (spaeter, dann folgt eine Zeile
+    nachgereicht) oder wegen einer Marke nicht suchte; gefunden ist dessen Kennung, denn
+    PermissionRequest nennt keine. permission_mode ist der Modus der Sitzung: Er soll zeigen, wer
+    die Freigaben erteilt, deren Befehl schon nach einer Sekunde fertig ist."""
+    werkzeug = werkzeug_id = modus = None
     if ereignis in ("frage", "freigabe"):
         name, kennung = eingabe.get("tool_name"), gefunden or eingabe.get("tool_use_id")
         werkzeug = name[:100] if isinstance(name, str) else None
         werkzeug_id = kennung[:100] if isinstance(kennung, str) else None
+        modus = eingabe.get("permission_mode")
+        modus = modus[:40] if isinstance(modus, str) else None
     uhr.zeile("hook", ereignis=ereignis, sitzung_k=_kennung(sitzung), werkzeug=werkzeug,
-              werkzeug_id=werkzeug_id, transkript=transkript, aufruf=aufruf)
+              werkzeug_id=werkzeug_id, transkript=transkript, aufruf=aufruf,
+              permission_mode=modus)
 
 
 if __name__ == "__main__":

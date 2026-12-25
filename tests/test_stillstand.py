@@ -803,8 +803,13 @@ class Beenden(MitDienst):
             with self.subTest(art=art), self.assertLogs("sprechdienst", "WARNING"), \
                     unittest.mock.patch.object(self.st, "TERM_WARTEN", 0.5):
                 prozess = self._stehender(art)
+                self.s.DEFAULT_LOG.unlink(missing_ok=True)
                 self.assertEqual(self.s.beenden(self.pfad), 0)
                 self.assertEqual(prozess.wait(5), -erwartet)
+                # Der Dienst selbst schreibt nach SIGKILL nichts mehr
+                zeile = self.s.DEFAULT_LOG.read_text(encoding="utf-8")
+                self.assertIn(f"Dienst {self.pfad} endet nicht auf beenden", zeile)
+                self.assertIn(f"({os.getpid()})", zeile)
 
     def test_fremder_prozess_bleibt_am_leben(self):
         import sperre
@@ -821,6 +826,193 @@ class Beenden(MitDienst):
 
     def test_ohne_dienst_nichts_zu_tun(self):
         self.assertEqual(self.s.beenden(self.pfad), 0)
+
+
+# Steht für sprechdienst.py --dienst: Sobald die Datei „los“ da ist, schreibt es auf, wem es gehört
+ANGABEN = """
+import json, os, sys, time
+from pathlib import Path
+ordner = Path(sys.argv[0]).parent
+ende = time.monotonic() + 20
+while not (ordner / "los").exists() and time.monotonic() < ende:
+    time.sleep(0.02)
+(ordner / "neu").write_text(json.dumps({
+    "argumente": sys.argv[1:], "eltern": os.getppid(),
+    "eigene_sitzung": os.getsid(0) == os.getpid(),
+    "umgebung": sorted(os.environ), "nachfolger": os.environ.get("SPRECHDIENST_NACHFOLGER")}))
+(ordner / "neu").rename(ordner / "angaben")
+"""
+
+
+@unittest.skipUnless(ABHAENGIG and sys.platform != "win32", "numpy und soundfile fehlen")
+class Abgeloest(unittest.TestCase):
+    """Der Dienst gehört nicht der Sitzung, die ihn startete: T3 Code beendete ihn am 24.12.2026
+    18-mal mit SIGKILL, als sie endete."""
+
+    def setUp(self):
+        import sprechdienst
+        self.s = sprechdienst
+        self.ordner = Path(tempfile.mkdtemp(prefix="abgeloest"))
+        self.addCleanup(shutil.rmtree, self.ordner, True)
+        (self.ordner / "dienst.py").write_text(ANGABEN, encoding="utf-8")
+        patch = unittest.mock.patch.object(self.s, "SCRIPT", self.ordner / "dienst.py")
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def _starten(self, *argumente) -> dict:
+        with open(self.ordner / "log", "a", encoding="utf-8") as logdatei:
+            self.s._dienst_prozess(logdatei, *argumente)
+        (self.ordner / "los").touch()
+        self.assertTrue(_warten_bis((self.ordner / "angaben").exists, 20),
+                        (self.ordner / "log").read_text(encoding="utf-8"))
+        return json.loads((self.ordner / "angaben").read_text(encoding="utf-8"))
+
+    def test_gehoert_nicht_dem_aufrufer(self):
+        with unittest.mock.patch.dict(os.environ, {"T3CODE_CLAUDE_CLI": "sitzung-1"}):
+            angaben = self._starten()
+        # Beides zählt: T3 Code findet Nachfahren über die Eltern und über die Variable
+        self.assertNotEqual(angaben["eltern"], os.getpid())
+        self.assertNotIn("T3CODE_CLAUDE_CLI", angaben["umgebung"])
+        self.assertTrue(angaben["eigene_sitzung"])
+        self.assertEqual(angaben["argumente"], ["--dienst"])
+
+    def test_nachfolger_bekommt_leerlauf_und_merkmal(self):
+        angaben = self._starten(90.0)
+        self.assertEqual(angaben["argumente"], ["--dienst", "--leerlauf", "90.0"])
+        self.assertEqual(angaben["nachfolger"], "1")
+
+    def test_gescheiterter_start_wird_gemeldet(self):
+        for code, text in (("raise SystemExit(3)", "Exit 3"),
+                           ("import time; time.sleep(30)", "nach 0.3 s nicht fertig")):
+            with self.subTest(text), unittest.mock.patch.object(self.s, "ABLOESER_PY", code), \
+                    unittest.mock.patch.object(self.s, "ABLOESER_WARTEN",
+                                               0.3 if "sleep" in code else 10.0), \
+                    self.assertRaisesRegex(OSError, text):
+                self.s._dienst_prozess(subprocess.DEVNULL)
+
+
+# Ein Dienst ohne Modell im Hauptthread, denn nur dort fängt er SIGTERM ab
+DIENST_OHNE_MODELL = """
+import logging, sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import sprechdienst
+logging.basicConfig(stream=sys.stderr, level=logging.INFO, format="%(message)s")
+dienst = sprechdienst.Dienst(Path(sys.argv[2]), 60)
+dienst._sprecher = lambda: None
+sys.exit(dienst.laufen())
+"""
+
+
+@unittest.skipUnless(ABHAENGIG and sys.platform != "win32", "numpy und soundfile fehlen")
+class Dienstende(MitDienst):
+    """Jedes Ende steht einmal mit seinem Grund im Protokoll. In der Nacht zum 24.12.2026
+    startete der Dienst 16-mal neu, und keine Zeile sagte, warum der vorige geendet hatte."""
+
+    def _laufen(self, ausloesen=lambda: None) -> list[str]:
+        """Den Dienst laufen lassen, sobald er lauscht ausloesen aufrufen, und die Gründe hinter
+        „Dienst … endet: “ zurückgeben."""
+        with unittest.mock.patch.object(self.dienst, "_sprecher", lambda: None), \
+                self.assertLogs("sprechdienst", "INFO") as protokoll:
+            thread = threading.Thread(target=self.dienst.laufen, daemon=True)
+            thread.start()
+            self.assertTrue(_warten_bis(lambda: self.s._erreichbar(self.pfad)))
+            ausloesen()
+            thread.join(10)
+            self.assertFalse(thread.is_alive())
+        marke = f"Dienst {self.pfad} endet: "
+        return [z.split(marke, 1)[1] for z in protokoll.output if marke in z]
+
+    def test_beenden_nennt_den_aufrufer_und_seine_vorfahren(self):
+        # Ein eigener Prozess wie sprechen.sh --beenden; geheim steht nur in seinen Argumenten
+        skript = ("import socket, sys\n"
+                  "s = socket.socket(socket.AF_UNIX); s.connect(sys.argv[1])\n"
+                  "s.sendall(b'{\"cmd\": \"beenden\"}\\n'); print(s.recv(100).decode())")
+        kind = []
+
+        def aufrufen():
+            kind.append(subprocess.Popen([sys.executable, "-c", skript, str(self.pfad), "geheim"],
+                                         stdout=subprocess.PIPE, text=True))
+            self.assertIn('"ok": true', kind[0].communicate(timeout=10)[0])
+
+        gruende = self._laufen(aufrufen)
+        self.assertEqual(len(gruende), 1, gruende)
+        self.assertRegex(gruende[0], rf"^beenden, von [^<]+ \({kind[0].pid}\) < "
+                                     rf"[^<]+ \({os.getpid()}\)")
+        self.assertNotIn("geheim", gruende[0])
+
+    def test_beenden_nach_ladefehler(self):
+        self.dienst.zustand = "fehler"
+        gruende = self._laufen(
+            lambda: self.dienst._bearbeiten({"cmd": "beenden", "nur_fehler": True}))
+        self.assertEqual(gruende, ["beenden nach Ladefehler, von unbekannt"])
+
+    def test_leerlauf(self):
+        self.dienst.leerlauf = 0.1
+        self.assertEqual(self._laufen(), ["Leerlauf, 0.1 s ohne Auftrag"])
+
+    def test_ersetzter_kern(self):
+        self.dienst.version = "v1.0.0"
+        self.dienst.aktiv = time.monotonic() - self.s.KERN_RUHE - 1
+        with unittest.mock.patch.object(self.s, "kern_version", return_value="v1.1.0"):
+            gruende = self._laufen()
+        self.assertEqual(len(gruende), 1, gruende)
+        self.assertTrue(gruende[0].startswith("Kern von v1.0.0 auf v1.1.0 ersetzt"), gruende)
+
+    def test_sigterm(self):
+        prozess = subprocess.Popen(
+            [sys.executable, "-B", "-c", DIENST_OHNE_MODELL, str(REPO / "werkzeuge"),
+             str(self.pfad)], stderr=subprocess.PIPE, text=True)
+        self.addCleanup(prozess.kill)
+        self.assertTrue(_warten_bis(lambda: self.s._erreichbar(self.pfad), 20))
+        prozess.terminate()
+        protokoll = prozess.communicate(timeout=10)[1]
+        self.assertEqual(prozess.returncode, 0, protokoll)
+        self.assertEqual(protokoll.count(f"Dienst {self.pfad} endet: SIGTERM\n"), 1, protokoll)
+
+    def test_fehler_beim_aufbau(self):
+        with unittest.mock.patch.object(self.dienst, "_server_oeffnen",
+                                        side_effect=OSError("Pfad zu lang")), \
+                self.assertLogs("sprechdienst", "INFO") as protokoll, \
+                self.assertRaises(OSError):
+            self.dienst.laufen()
+        self.assertIn(f"Dienst {self.pfad} endet: Fehler, OSError: Pfad zu lang",
+                      protokoll.output[-1])
+
+    def test_stillstand(self):
+        self.dienst._stillstand = lambda *_: {"aufruf": "abbrechen", "seit_s": 10}
+        with unittest.mock.patch.object(self.s, "_dienst_prozess"), \
+                self.assertLogs("sprechdienst", "INFO") as protokoll:
+            self.dienst._erholen(self.dienst._stillstand())
+        self.assertEqual(self.ausstiege, [self.st.AUSSTIEG_RC])
+        self.assertIn(f"Dienst {self.pfad} endet: Stillstand (abbrechen)", protokoll.output[-1])
+
+    def test_der_erste_grund_zaehlt(self):
+        self.dienst._dienst_beenden("SIGTERM")
+        self.dienst._dienst_beenden("Leerlauf")
+        self.assertEqual(self.dienst.ende_grund, "SIGTERM")
+
+    def test_absender_endet_nach_seiner_frist(self):
+        # Antwortet ps nicht, darf --beenden nicht darauf warten; Linux liest /proc ohne ps
+        def haengt(_, frist):
+            time.sleep(frist)
+
+        with unittest.mock.patch.object(self.st, "ABSENDER_FRIST", 0.2), \
+                unittest.mock.patch.object(self.st, "_prozess", haengt):
+            beginn = time.monotonic()
+            self.assertEqual(self.st.absender(os.getpid()), "unbekannt")
+        self.assertLess(time.monotonic() - beginn, 1.0)
+
+
+@unittest.skipUnless(ABHAENGIG, "numpy und soundfile fehlen")
+class Fristen(unittest.TestCase):
+    """Ohne MitDienst, das BEENDEN_STOPP verkürzt."""
+
+    def test_der_dienst_antwortet_vor_der_frist_des_aufrufers(self):
+        import sprechdienst
+        import stillstand
+        self.assertLess(sprechdienst.BEENDEN_STOPP + stillstand.ABSENDER_FRIST,
+                        sprechdienst.BEENDEN_ANTWORT)
 
 
 class Mitschnitt(unittest.TestCase):
