@@ -49,7 +49,7 @@ import numpy as np
 import qwen
 ORT = Path({ort!r})
 
-def erzeugen(model, text, ref_audio, ref_text, abbruch=None):
+def erzeugen(model, text, ref_audio, ref_text, abbruch=None, temperatur=None):
     if text.endswith(qwen.NACHLAUF):
         return None
     if "BREMSE" in text:

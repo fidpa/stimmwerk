@@ -124,6 +124,8 @@ Lange Texte am besten über Nacht laufen lassen. `caffeinate -i ./vorlesen.sh la
 
 **Zeitmarken:** `./vorlesen.sh -z text.json text.txt` schreibt neben der MP3 für jedes Stück den Text und die Sekunden, in denen es zu hören ist, dazu Stimme, Tempo, Gesamtdauer und eine Prüfsumme des Eingabetexts. Die Werte sind gezählte Samples, keine Erkennung. Bei Tempo 1,0 sind sie exakt, sonst durch das Tempo geteilt; in einer Probe vom 29.11.2026 wich die Gesamtdauer bei 1,0 und 1,2 um 0,02 Sekunden von der MP3 ab. Geschrieben wird die Datei erst nach der fertigen MP3. Daraus lassen sich Videos mit dem gerade gesprochenen Text im Bild bauen.
 
+**Stücke prüfen:** Das Modell würfelt jedes Stück neu; selten klingt eines nach einem anderen Sprecher oder enthält ein falsches Wort. `--stimme-pruefen 0.95` vergleicht jedes Stück ab 1,5 Sekunden mit der Referenz der Stimme und erzeugt es bei Abweichung bis zu dreimal neu. Der Wert 0,95 ist mit einer einzigen geklonten Stimme gemessen (196 Stücke, 26.12.2026) und kann bei anderen Stimmen abweichen. In einer blinden Hörprobe mit ihr klangen alle fünf Stücke unter 0,95 fremd, dazu eins mit 0,959; 0,96 erkennt auch das und spricht rund 2 statt 0,7 von 100 Stücken neu. `--pruefbefehl PROGRAMM` ruft je Stück ein eigenes Programm mit der WAV und einer Datei mit dem Text auf, etwa eine Spracherkennung. Bleibt ein Stück auffällig, nimmt `vorlesen.sh` die beste Fassung und meldet es.
+
 ### Befehlsübersicht
 
 Ausgabe von `./vorlesen.sh -h`:
@@ -132,7 +134,8 @@ Ausgabe von `./vorlesen.sh -h`:
 vorlesen.sh - Text zu Hörbuch (MP3) mit Qwen3-TTS
 
 Verwendung:
-  ./vorlesen.sh [-v STIMME] [-t TEMPO] [-o AUSGABE.mp3] [-z ZEITEN.json] [--mit-atem] DATEI [DATEI ...]
+  ./vorlesen.sh [-v STIMME] [-t TEMPO] [-o AUSGABE.mp3] [-z ZEITEN.json] [--mit-atem]
+                [--stimme-pruefen MASS] [--pruefbefehl PROGRAMM] DATEI [DATEI ...]
 
 Optionen:
   -v, --stimme NAME   Stimme aus stimmen/ oder dem privaten Ordner (Standard: erzaehler;
@@ -142,6 +145,12 @@ Optionen:
   -z, --zeiten DATEI  Beginn und Ende jedes gesprochenen Stücks als JSON, in Sekunden
                       der MP3 (nur bei genau einer Eingabedatei)
       --mit-atem      Atemgeräusche nicht absenken
+      --stimme-pruefen MASS
+                      Stücke neu erzeugen, deren Stimme der Referenz weniger ähnelt
+                      (0 bis 1, etwa 0.95; nicht unter Windows)
+      --pruefbefehl PROGRAMM
+                      eigenes Programm, je Stück aufgerufen mit WAV und Textdatei:
+                      Exit 0 in Ordnung, 1 neu erzeugen, sonst nicht geprüft
   -l, --liste         vorhandene Stimmen zeigen
   -h, --hilfe         diese Hilfe
 
@@ -223,6 +232,7 @@ Aus einer macOS-Sandbox heraus (etwa aus dem Shell-Werkzeug eines KI-Agenten) l�
 1. **Hörfassung (nur PDF):** `werkzeuge/hoerfassung.py` holt den Fließtext aus dem PDF und bereitet ihn auf, wie unter [Funktionen](#funktionen) beschrieben. Die Hörfassung landet als `<name>_hoerfassung.txt` neben dem PDF. **Liegt diese Datei schon dort, nutzt `vorlesen.sh` sie unverändert.** So bleiben Korrekturen von Hand erhalten. Zum Neuerzeugen die Datei löschen.
 2. **Vertonung:** Die Stimme liest den Text in Stücken von bis zu 450 Zeichen, geteilt an Satzenden. Längere Stücke erzeugt das Modell unzuverlässig. Findet das Modell für ein Stück kein Ende oder liefert es kein Audio, versucht `qwen.py` das Stück ein zweites Mal und bricht sonst mit Fehler ab.
    **Satzende mit Nachlauf:** Am Ende eines Stücks bricht das Modell den letzten Laut ab, der Ton fällt in 10 bis 40 ms auf Stille statt in 40 bis 100 ms wie zwischen zwei Sätzen. Deshalb spricht es hinter jedem Stück das Füllwort „Ja.“, und `qwen.py` schneidet in der Pause davor. Passt das Muster nicht (Füllwort zu kurz, zu lang oder ohne Pause davor), folgen zwei neue Versuche, danach der Weg ohne Füllwort; die Zusammenfassung am Ende nennt diese Stücke. Kostet rund 15 % mehr Rechenzeit (19.12.2026 auf einem Mac mini M4 Pro: 177 s statt 153 s für 294 s Ton).
+   **Temperatur 0,5:** Die Temperatur bestimmt, wie frei das Modell unter den nächsten Lauten wählt; seine Vorgabe ist 0,9. Beim Vertonen gilt auf dem Mac und unter Linux 0,5, weil der Nachlauf damit öfter gelingt: Von 633 Stücken einer geklonten Stimme blieben 30 statt 88 ohne Nachlauf, und die Rechenzeit sank um 22 %. Unter 0,95 Stimmähnlichkeit lag keins statt fünf; um seltenere fremde Stimmen zu beweisen, sind das zu wenige. In blinden Hörproben mit drei Stimmen klang 0,5 nie schlechter (26.12.2026). Der Gesprächsmodus und Windows behalten die Vorgabe des Modells.
 3. **Atem absenken:** `werkzeuge/atem.py` erkennt die Atemzüge und macht sie um 18 dB leiser. Die Pausen bleiben gleich lang.
 4. **Tempo und MP3:** Die Stimme spricht von sich aus rund 125 Wörter pro Minute. `vorlesen.sh` beschleunigt beim Umwandeln in MP3 auf das 1,2-Fache, also rund 150 Wörter pro Minute. Das ist ein übliches Hörbuchtempo. Die Tonhöhe bleibt gleich.
 
@@ -424,6 +434,8 @@ Will der Nutzer Antworten gesprochen hören statt ein Hörbuch zu erzeugen, gilt
 | `Stimme '…' fehlt` | Name aus `vorlesen.sh -l` nehmen |
 | `Stimme … liegt in … und …; es gilt stimmen/` | Der Name steht in `stimmen/` und im privaten Ordner. Die private Stimme umbenennen, sonst spricht die aus `stimmen/` |
 | Viele `Stücke ohne Nachlauf` in der Zusammenfassung | Meist rauscht die Aufnahme der Stimme; siehe [Eigene Stimme](#eigene-stimme), „Aufnahme mit Grundrauschen“. Ohne Nachlauf klingen Satzenden härter, und jedes solche Stück kostet bis zu viermal Rechenzeit |
+| `Auffällig nach … Fassungen, die beste bleibt: Stück …` | Eine Prüfung (`--stimme-pruefen`, `--pruefbefehl`) beanstandete alle Fassungen dieses Stücks. Die Stelle anhören und notfalls im Text umformulieren |
+| `Prüfbefehl … Mal gescheitert` in der Zusammenfassung | Das eigene Programm endete weder mit 0 noch mit 1; diese Stücke sind ungeprüft. Den Grund nennt die Meldung `Prüfbefehl endete mit …` darüber |
 | `Token-Grenze erreicht …` oder `Kein Audio für Stück …`, danach `Stück … fehlgeschlagen, Abbruch` | Das Modell kam mit einer Stelle nicht zurecht. Die Meldung zeigt den Anfang des Stücks: die Stelle im Text umformulieren (oft Zeichensalat oder eine sehr lange Aufzählung; bei PDFs in `<name>_hoerfassung.txt`), dann denselben Aufruf wiederholen. Er übernimmt die fertigen Stücke davor |
 | `Abgebrochen, … Stücken sind fertig` | Der Lauf wurde unterbrochen. Derselbe Aufruf setzt beim ersten fehlenden Stück fort |
 | `Port 8095 ist belegt` (`webseite.sh`) | Ein anderes Programm nutzt den Port. `./webseite.sh --port 8096`, ebenso mit `--einrichten`. Läuft die Seite selbst dort in einem Terminal, sagt es die Meldung; dann dort Strg+C |
@@ -451,6 +463,9 @@ Diese Wege wurden beim Bau getestet und verworfen. Nicht erneut vorschlagen, au�
 - **Stücke mit hartem Ende neu erzeugen** und das weichste behalten (gemessen an der Lautstärke der letzten 60 ms): halbierte die harten Enden nur, der Hörer fand sie weiter. Der Abbruch ist die Regel, nicht der Ausreißer. Deshalb der Nachlauf mit Füllwort (19.12.2026).
 - **Die Atem-Absenkung als Ursache harter Enden:** roh und abgesenkt enden gleich, `atem.py` fasst das Ende nicht an.
 - **Lebhaftere Stimmbeschreibungen, auch auf Englisch, und eine höhere Temperatur** gegen den gleichförmigen Vortrag: kein messbarer Gewinn.
+- **Temperatur 0,7 oder `top_p` 0,9 statt 0,5 beim Vertonen:** halbierten die Stücke ohne Nachlauf nur (19 und 21 statt 38 von 211). Bei 0,5 waren es 6 (26.12.2026).
+- **Eine längere Referenz (30 statt 17 Sekunden) oder eine aus fertig vertonten Stücken:** Beide senkten die Stimmähnlichkeit (je 92 Stücke, −0,012 und −0,003, 26.12.2026).
+- **Artefakte automatisch finden,** etwa einen überzähligen Laut am Satzanfang oder ein Anschwellen: Eigene Merkmale und das Modell NISQA beanstandeten in blinden Hörproben 20 Stücke, die den Hörer nicht störten, und nur eins, das ihn störte (26.12.2026).
 - **Ganze Absätze statt Satz für Satz rechnen und eine Wiederholungsstrafe von 1,2 statt 1,5** gegen den mechanischen Klang: In einer blinden Hörprobe mit zwei geklonten Stimmen gewann die Strafe von 1,2 nie, weder allein noch zusammen mit den Absätzen. Absätze und heutiger Stand gewannen je einmal, der Tonumfang blieb gleich. Absätze sparen rund ein Viertel Rechenzeit, aber Vorrang und Anhalten greifen dann erst am Absatzende. Deshalb bleibt es bei Satz für Satz (22.12.2026). Bei einer der beiden Stimmen half dagegen ein Wechsel der Referenz je Stück, siehe [Eigene Stimme](#eigene-stimme), Zusatzreferenzen.
 - **Die Sprachausgabe Piper:** viel schneller, aber hölzern und nur mit Lautschrift für englische Wörter brauchbar. Daher stammt der Piper-Zweig in `hoerfassung.py` (`--engine piper`), der hier ungenutzt bleibt.
 

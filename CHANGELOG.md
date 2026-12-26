@@ -6,6 +6,36 @@ dokumentiert.
 Das Format orientiert sich an [Keep a Changelog](https://keepachangelog.com/de/1.1.0/),
 und dieses Projekt folgt [Semantic Versioning](https://semver.org/lang/de/).
 
+## [0.60.0] - 2026-12-27: Hörbücher mit saubereren Satzenden und Prüfung jedes Stücks
+
+### Hinzugefügt
+
+- **`vorlesen.sh --stimme-pruefen MASS`** vergleicht jedes Stück ab 1,5 Sekunden mit der Referenz der
+  Stimme und erzeugt es bis zu dreimal neu, wenn es ihr weniger ähnelt. Selten klingt ein Stück nach
+  einem fremden Sprecher. In einer blinden Hörprobe mit einer geklonten Stimme waren alle fünf Stücke
+  unter 0,95 fremd, dazu eins mit 0,959. Bei anderen Stimmen kann der Wert abweichen. Unter Windows
+  gibt es die Option nicht.
+- **`vorlesen.sh --pruefbefehl PROGRAMM`** ruft je Stück ein eigenes Programm mit der WAV und dem Text
+  auf, etwa eine Spracherkennung. Exit 0 heißt in Ordnung, 1 neu erzeugen, alles andere nicht geprüft.
+- Bleibt ein Stück nach allen Fassungen auffällig, nimmt der Lauf die beste und nennt es im Log. Die
+  Zusammenfassung zählt ersetzte und auffällige Stücke.
+
+### Geändert
+
+- **Beim Vertonen gilt auf dem Mac und unter Linux Temperatur 0,5 statt 0,9.** Satzenden gelingen damit
+  öfter: Von 633 Stücken einer geklonten Stimme blieben 30 statt 88 ohne Nachlauf, und die Rechenzeit
+  sank um 22 % (Mac mini M4 Pro). In blinden Hörproben mit drei Stimmen klang 0,5 nie schlechter.
+  Gesprächsmodus und Windows behalten die Vorgabe des Modells. Angefangene Vertonungen rechnen ihre
+  Stücke nach dem Update einmal neu.
+- Die Sprechregeln für den Gesprächsmodus schreiben den Namen der App Paste als „Päist“, damit die
+  Stimme ihn englisch ausspricht.
+
+### Gemessen
+
+- **Verworfen:** Temperatur 0,7 und `top_p` 0,9 halbierten die Stücke ohne Nachlauf nur. Eine längere
+  Referenz und eine aus fertig vertonten Stücken senkten die Stimmähnlichkeit. Ein Verfahren, das
+  störende Artefakte findet, ohne gute Stücke zu beanstanden, fand sich nicht.
+
 ## [0.59.0] - 2026-12-26: Antworten reden aus
 
 ### Geändert
@@ -2062,6 +2092,7 @@ es die Referenz bei jedem Satz neu kodiert.
 - **Test der Hörfassung** mit einem selbst erzeugten Test-PDF und erwarteter Ausgabe von
   `hoerfassung.py` und `pruefen.py`, als eigener Job in der CI
 
+[0.60.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.60.0
 [0.59.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.59.0
 [0.58.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.58.0
 [0.57.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.57.0

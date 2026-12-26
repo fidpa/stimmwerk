@@ -7,7 +7,7 @@ Windows über qwen_gguf.py mit llama.cpp und Vulkan).
 
 Usage:
     .venv/bin/python werkzeuge/qwen.py [--voice NAME] [--stuecke ORDNER] [--zeiten DATEI.json]
-        EINGABE.txt AUSGABE.wav
+        [--stimme-pruefen MASS] [--pruefbefehl PROGRAMM] EINGABE.txt AUSGABE.wav
 
 Was passiert:
     - Stimme: Klon einer Referenzaufnahme stimmen/NAME.wav (gesprochener Text in
@@ -35,10 +35,15 @@ Was passiert:
     - Atem: Qwen atmet hoerbar ein, vor allem am Anfang jedes Stuecks. atem.py
       erkennt die Atemzuege (Modell Respiro-en) und senkt sie um 18 dB ab, ohne etwas
       herauszuschneiden. --keep-breath laesst den Atem unveraendert.
+    - Prüfung fertiger Stücke, nur auf Wunsch: --stimme-pruefen vergleicht die Stimme jedes
+      Stücks mit der Referenz, --pruefbefehl fragt ein eigenes Programm, etwa ob eine
+      Spracherkennung die richtigen Wörter hört. Ein beanstandetes Stück entsteht bis zu
+      PRUEF_VERSUCHE Mal neu (beste_fassung); hilft das nicht, bleibt die beste Fassung, und
+      das Log nennt sie. Der Lauf bricht daran nicht ab.
     - Jedes Stueck wird sofort in die WAV geschrieben (kein Sammeln im Speicher).
     - Fortsetzen: Mit --stuecke ORDNER landet jedes fertige Stueck zusaetzlich als WAV
       in ORDNER, benannt nach Nummer und Pruefsumme. Die Pruefsumme deckt alles ab,
-      was den Klang bestimmt: Stuecktext, Modell, Stimme und --keep-breath. Ein
+      was den Klang bestimmt: Stuecktext, Modell, Stimme, --keep-breath und Prüfung. Ein
       Neustart uebernimmt passende Stuecke und erzeugt nur die fehlenden; Dateien,
       die nicht mehr passen, werden geloescht. vorlesen.sh loescht den Ordner nach
       der fertigen MP3.
@@ -56,7 +61,10 @@ import json
 import logging
 import os
 import re
+import shutil
+import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -121,6 +129,20 @@ NACHLAUF_LUECKE = 0.12
 NACHLAUF_SCHNITT = 0.15
 # Die letzten 20 ms jedes Stücks auf null: kein Knacken, auch wenn der Rückweg ohne Nachlauf greift.
 AUSKLANG = 0.02
+# Temperatur beim Vertonen; ohne Angabe nimmt mlx-audio 0,9 aus dem Modell. Gemessen an 211 Stücken
+# einer geklonten Stimme, je dreimal mit gleichem Startwert (26.12.2026): 30 statt 88 von 633 blieben
+# ohne Nachlauf, je Stück 1,4 statt 1,8 Versuche. Unter 0,95 Stimmähnlichkeit lag keins statt fünf;
+# für einen Beweis sind das zu wenige. In blinden Hörproben mit drei Stimmen klang 0,5 nie
+# schlechter. Der Sprechdienst bleibt bei der Vorgabe des Modells, Windows ebenso: Dort ist nichts
+# gemessen.
+TEMPERATUR = 0.5
+# So viele weitere Fassungen bekommt ein Stück, das eine Prüfung beanstandet.
+PRUEF_VERSUCHE = 3
+# Kürzere Stücke prüft --stimme-pruefen nicht: „Amen.“ (0,8 s) lag bei richtiger Stimme zwischen
+# 0,917 und 0,940, 196 Stücke ab 1,5 s bis auf zwei bei 0,958 und mehr (Klon einer realen Stimme,
+# 26.12.2026). Eins der beiden (0,931) war hörbar ein fremder Sprecher.
+STIMME_AB_SEKUNDEN = 1.5
+PRUEFBEFEHL_ZEITLIMIT = 120
 CHUNK_FILE_RE = re.compile(r"^\d{5}_[0-9a-f]{16}\.wav(\.tmp)?$")
 
 log = logging.getLogger("qwen")
@@ -269,8 +291,10 @@ def modell_kennung() -> str:
 
 
 def synthesize_chunk(model, chunk: str, ref_audio, ref_text: str,
-                     abbruch=None) -> np.ndarray | None:
+                     abbruch=None, temperatur: float | None = None) -> np.ndarray | None:
     """Ein Stueck erzeugen; None bei leerem Ergebnis oder Abbruch an der Token-Grenze.
+
+    temperatur gilt nur für mlx-audio; None lässt die Vorgabe des Modells.
 
     Unter Linux (CUDA) dekodiert mlx-audio das Stück in Teilen (stream=True), und der Speicher
     wird danach geleert: Am Stück dekodiert brauchte ein Satz von 145 Zeichen 7,4 GB statt
@@ -293,8 +317,10 @@ def synthesize_chunk(model, chunk: str, ref_audio, ref_text: str,
         return np.clip(np.asarray(ton, dtype=np.float32), -1.0, 1.0)
     audio: list[np.ndarray] = []
     tokens = 0
+    weitere = {} if temperatur is None else {"temperature": temperatur}
     for result in model.generate(text=chunk, lang_code="german", max_tokens=max_tokens,
-                                 ref_audio=ref_audio, ref_text=ref_text, stream=IN_TEILEN):
+                                 ref_audio=ref_audio, ref_text=ref_text, stream=IN_TEILEN,
+                                 **weitere):
         audio.append(np.array(result.audio, dtype=np.float32))
         tokens += result.token_count
     if IN_TEILEN:
@@ -400,6 +426,55 @@ def stueck_erzeugen(erzeuge, chunk: str, versuche: int = MAX_ATTEMPTS,
     return None, True
 
 
+def stimmvektor(model, audio: np.ndarray) -> np.ndarray:
+    """Merkmale des Sprechers auf Länge 1, aus dem Encoder, mit dem das Modell die Referenz
+    liest. Das Skalarprodukt zweier Vektoren ist ihre Ähnlichkeit."""
+    import mlx.core as mx
+    v = np.array(model.extract_speaker_embedding(mx.array(audio)), dtype=np.float64).ravel()
+    return v / np.linalg.norm(v)
+
+
+def befehl_fragen(befehl: str, audio: np.ndarray, chunk: str) -> bool | None:
+    """Das eigene Prüfprogramm fragen: befehl STUECK.wav TEXT.txt. True bei Exit 0 (in Ordnung),
+    False bei 1 (beanstandet), None, wenn es nicht prüfen konnte."""
+    with tempfile.TemporaryDirectory(prefix="stimmwerk-pruefen-") as ordner:
+        wav, text = Path(ordner) / "stueck.wav", Path(ordner) / "text.txt"
+        sf.write(wav, audio, SAMPLE_RATE, subtype="PCM_16")
+        text.write_text(chunk, encoding="utf-8")
+        try:
+            lauf = subprocess.run([befehl, str(wav), str(text)], stdin=subprocess.DEVNULL,
+                                  capture_output=True, timeout=PRUEFBEFEHL_ZEITLIMIT)
+        except (OSError, subprocess.TimeoutExpired) as e:
+            log.warning("Prüfbefehl scheiterte: %s", e)
+            return None
+    if lauf.returncode in (0, 1):
+        return lauf.returncode == 0
+    log.warning("Prüfbefehl endete mit %d: %s", lauf.returncode,
+                lauf.stderr.decode("utf-8", "replace").strip()[-300:])
+    return None
+
+
+def beste_fassung(erzeuge, pruefe, versuche: int = PRUEF_VERSUCHE):
+    """Eine Fassung aus erzeuge(), an der pruefe nichts beanstandet: (Fassung, Mängel, Anzahl).
+
+    pruefe(fassung) liefert (Mängel, Rang). Bleiben nach versuche weiteren Fassungen Mängel,
+    gewinnt der höchste Rang. Die Fassung ist None, wenn schon die erste kein Audio brachte;
+    scheitert erst eine weitere, bleibt es bei der besten bisherigen."""
+    beste, maengel, bester_rang = None, [], None
+    n = 0
+    while n <= versuche:
+        fassung = erzeuge()
+        if fassung is None:
+            break
+        n += 1
+        neue_maengel, rang = pruefe(fassung)
+        if bester_rang is None or rang > bester_rang:
+            beste, maengel, bester_rang = fassung, neue_maengel, rang
+        if not neue_maengel:
+            break
+    return beste, maengel, n
+
+
 def ausklingen(audio: np.ndarray) -> np.ndarray:
     """Die letzten AUSKLANG Sekunden linear auf null; ein schon leises Ende ändert sich kaum."""
     n = min(len(audio), int(AUSKLANG * SAMPLE_RATE))
@@ -411,15 +486,21 @@ def ausklingen(audio: np.ndarray) -> np.ndarray:
 
 
 def sound_key(ref_audio_path: Path, ref_text: str, keep_breath: bool,
-              nachlauf: bool = True) -> str:
+              nachlauf: bool = True, pruefung: str = "") -> str:
     """Pruefsumme ueber alles ausser dem Text, was den Klang eines Stuecks bestimmt.
 
-    Der Nachlauf gehört dazu: Stücke ohne ihn klingen am Ende anders. Der Sprechdienst rechnet
-    ohne Nachlauf und fragt mit nachlauf=False; sein Vorrat behält so die Schlüssel von vorher."""
+    Nachlauf und TEMPERATUR gehören dazu, beide gelten nur beim Vertonen. Der Sprechdienst rechnet
+    ohne sie und fragt mit nachlauf=False; sein Vorrat behält so die Schlüssel von vorher.
+    pruefung nennt die eingeschalteten Prüfungen: Ein Lauf mit ihnen übernimmt keine Stücke, die
+    ohne sie entstanden sind."""
     teile = [modell_kennung().encode(), ref_audio_path.read_bytes(), ref_text.encode(),
              b"keep-breath" if keep_breath else b"breath-attenuated"]
     if nachlauf:
         teile.append(f"nachlauf:{NACHLAUF}".encode())
+        if not WINDOWS:
+            teile.append(f"temperatur:{TEMPERATUR}".encode())
+    if pruefung:
+        teile.append(f"pruefung:{pruefung}".encode())
     h = hashlib.sha256()
     for part in teile:
         h.update(hashlib.sha256(part).digest())
@@ -449,6 +530,12 @@ def main() -> int:
                         help="fertige Stuecke hier ablegen und beim Neustart uebernehmen")
     parser.add_argument("--zeiten", type=Path, metavar="DATEI",
                         help="Beginn und Ende jedes Stücks in Samples als JSON schreiben")
+    parser.add_argument("--stimme-pruefen", type=float, metavar="MASS",
+                        help="Stücke neu erzeugen, deren Stimme der Referenz weniger ähnelt "
+                             "(0 bis 1, etwa 0.95; nicht unter Windows)")
+    parser.add_argument("--pruefbefehl", metavar="PROGRAMM",
+                        help="Programm, das je Stück mit WAV und Textdatei aufgerufen wird: "
+                             "Exit 0 in Ordnung, 1 neu erzeugen, sonst nicht geprüft")
     parser.add_argument("input", type=Path, help="Textdatei (UTF-8)")
     parser.add_argument("output", type=Path, help="Ausgabe-WAV")
     args = parser.parse_args()
@@ -456,6 +543,17 @@ def main() -> int:
     # Root auf WARNING: sonst meldet httpx jede Modell-Anfrage an Hugging Face
     logging.basicConfig(stream=sys.stderr, level=logging.WARNING, format="%(message)s")
     log.setLevel(logging.INFO)
+
+    if args.stimme_pruefen is not None:
+        if WINDOWS:
+            log.error("--stimme-pruefen gibt es unter Windows nicht")
+            return 1
+        if not 0 < args.stimme_pruefen < 1:
+            log.error("--stimme-pruefen braucht einen Wert zwischen 0 und 1")
+            return 1
+    if args.pruefbefehl and not shutil.which(args.pruefbefehl):
+        log.error("Prüfbefehl fehlt oder ist nicht ausführbar: %s", args.pruefbefehl)
+        return 1
 
     ref_audio_path = stimme_pfad(args.voice)
     ref_text_path = ref_audio_path.with_suffix(".txt")
@@ -480,7 +578,9 @@ def main() -> int:
     files: list[Path | None] = [None] * total
     if args.stuecke:
         args.stuecke.mkdir(parents=True, exist_ok=True)
-        key = sound_key(ref_audio_path, ref_text, args.keep_breath)
+        pruefung = (f"{args.stimme_pruefen or ''}|{args.pruefbefehl or ''}"
+                    if args.stimme_pruefen or args.pruefbefehl else "")
+        key = sound_key(ref_audio_path, ref_text, args.keep_breath, pruefung=pruefung)
         files = [args.stuecke / chunk_file(n, chunk, key) for n, (chunk, _) in enumerate(plan, 1)]
         wanted = {f.name for f in files if f}
         for old in args.stuecke.iterdir():
@@ -498,6 +598,39 @@ def main() -> int:
 
         model = modell_laden()
         ref_audio, ref_text = referenz_laden(model, args.voice)
+    ref_vektor = (stimmvektor(model, np.array(ref_audio))
+                  if args.stimme_pruefen and model is not None else None)
+    ungeprueft = 0
+
+    def fassung_erzeugen(chunk: str):
+        """Ein fertiges Stück samt Atem und Ausklang: (Audio, ohne Nachlauf, Atemzüge)."""
+        audio, ohne = stueck_erzeugen(
+            lambda text: synthesize_chunk(model, text, ref_audio, ref_text,
+                                          temperatur=TEMPERATUR), chunk)
+        if audio is None:
+            return None
+        atemzuege = 0
+        if attenuate is not None:
+            audio, atemzuege = attenuate(audio, SAMPLE_RATE)
+        return ausklingen(audio), ohne, atemzuege
+
+    def fassung_pruefen(chunk: str, fassung) -> tuple[list[str], tuple]:
+        """Mängel und Rang: zuerst zählt die richtige Stimme, dann der Prüfbefehl."""
+        nonlocal ungeprueft
+        audio, maengel, aehnlich, stimme_gut, befehl_gut = fassung[0], [], 1.0, True, True
+        if ref_vektor is not None and len(audio) >= STIMME_AB_SEKUNDEN * SAMPLE_RATE:
+            aehnlich = float(stimmvektor(model, audio) @ ref_vektor)
+            stimme_gut = aehnlich >= args.stimme_pruefen
+            if not stimme_gut:
+                maengel.append(f"Stimme {aehnlich:.3f}")
+        if args.pruefbefehl:
+            antwort = befehl_fragen(args.pruefbefehl, audio, chunk)
+            ungeprueft += antwort is None
+            befehl_gut = antwort is not False
+            if not befehl_gut:
+                maengel.append("Prüfbefehl")
+        return maengel, (stimme_gut, befehl_gut, aehnlich)
+
     pause_chunk = np.zeros(int(SAMPLE_RATE * PAUSE_CHUNK), dtype=np.float32)
     pause_paragraph = np.zeros(int(SAMPLE_RATE * PAUSE_PARAGRAPH), dtype=np.float32)
 
@@ -506,6 +639,7 @@ def main() -> int:
     samples = 0
     breaths = 0
     ohne_nachlauf = 0
+    ersetzt = auffaellig = 0
     n = 0
     zeiten: list[dict] = []
     start = time.time()
@@ -516,17 +650,23 @@ def main() -> int:
                 if not todo:
                     audio, _ = sf.read(path, dtype="float32")
                 else:
-                    audio, ohne = stueck_erzeugen(
-                        lambda text: synthesize_chunk(model, text, ref_audio, ref_text), chunk)
-                    ohne_nachlauf += ohne
-                    if audio is None:
+                    fassung, maengel, anzahl = beste_fassung(
+                        lambda c=chunk: fassung_erzeugen(c),
+                        lambda f, c=chunk: fassung_pruefen(c, f))
+                    if fassung is None:
                         log.error("Stück %d/%d nach %d Versuchen fehlgeschlagen, Abbruch. %s",
                                   n, total, NACHLAUF_VERSUCHE + MAX_ATTEMPTS, resume_hint)
                         return 1
-                    if attenuate is not None:
-                        audio, k = attenuate(audio, SAMPLE_RATE)
-                        breaths += k
-                    audio = ausklingen(audio)
+                    audio, ohne, k = fassung
+                    ohne_nachlauf += ohne
+                    breaths += k
+                    ersetzt += anzahl > 1 and not maengel
+                    auffaellig += bool(maengel)
+                    if maengel:
+                        log.warning("Auffällig nach %d Fassungen, die beste bleibt: Stück %d/%d (%s)",
+                                    anzahl, n, total, ", ".join(maengel))
+                    elif anzahl > 1:
+                        log.info("Fassung %d übernommen: Stück %d/%d", anzahl, n, total)
                     if path:
                         save_chunk(path, audio)
                     log.info("Stück %d/%d (%.0f s)", n, total, time.time() - start)
@@ -557,6 +697,10 @@ def main() -> int:
     if reused < total:
         summary.append("Atem unverändert" if args.keep_breath else f"{breaths} Atemzüge abgesenkt")
         summary.append(f"{ohne_nachlauf} Stücke ohne Nachlauf")
+        if args.stimme_pruefen or args.pruefbefehl:
+            summary.append(f"nach Prüfung {ersetzt} Stücke ersetzt, {auffaellig} weiter auffällig")
+        if ungeprueft:
+            summary.append(f"Prüfbefehl {ungeprueft} Mal gescheitert")
     if reused:
         summary.append(f"{reused} Stücke übernommen")
     log.info(", ".join(summary))

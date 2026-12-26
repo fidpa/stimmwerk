@@ -76,6 +76,17 @@ class Vorlesen(unittest.TestCase):
         self.assertEqual(self._mp3s(), {"buch.mp3": "neu"})
         self.assertFalse((self.texte / "buch.stuecke").exists())
 
+    def test_pruefungen_erreichen_qwen(self):
+        python = self.skript.parent / ".venv" / "bin" / "python"
+        python.write_text(PYTHON.replace('echo "$1"', 'echo "$*"'), encoding="utf-8")
+        text = self._text("buch.txt")
+        self.assertEqual(self._lauf(text).returncode, 0)
+        self.assertNotIn("pruef", self.aufrufe.read_text(encoding="utf-8"))
+        lauf = self._lauf("--stimme-pruefen", "0.95", "--pruefbefehl", "/ein/programm", text)
+        self.assertEqual(lauf.returncode, 0, lauf.stderr)
+        self.assertIn("--stimme-pruefen 0.95 --pruefbefehl /ein/programm",
+                      self.aufrufe.read_text(encoding="utf-8"))
+
     def test_alte_mp3_bleibt_wenn_ffmpeg_abbricht(self):
         text = self._text("buch.txt")
         self._text("buch.mp3", "alt")

@@ -106,6 +106,19 @@ class Nachlauf(unittest.TestCase):
         with unittest.mock.patch.object(self.qwen, "NACHLAUF", "Anders."):
             self.assertNotEqual(self.qwen.sound_key(wav, "Text", False), mit)
 
+    def test_schluessel_kennt_die_temperatur_nur_beim_vertonen(self):
+        wav = REPO / "stimmen" / "erzaehler.wav"
+
+        def schluessel(temperatur, windows=False, **weitere):
+            with unittest.mock.patch.multiple(self.qwen, TEMPERATUR=temperatur, WINDOWS=windows), \
+                    unittest.mock.patch.object(self.qwen, "modell_kennung", return_value="m"):
+                return self.qwen.sound_key(wav, "Text", False, **weitere)
+
+        self.assertNotEqual(schluessel(0.5), schluessel(0.7))
+        # Sprechdienst und Windows rechnen ohne sie, ihre Schlüssel bleiben
+        self.assertEqual(schluessel(0.5, nachlauf=False), schluessel(0.7, nachlauf=False))
+        self.assertEqual(schluessel(0.5, windows=True), schluessel(0.7, windows=True))
+
     def test_ausklingen_blendet_nur_das_ende_aus(self):
         ton = _ton(SATZ)
         aus = self.qwen.ausklingen(ton)

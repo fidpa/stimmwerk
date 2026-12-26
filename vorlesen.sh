@@ -52,7 +52,8 @@ hilfe() {
 vorlesen.sh - Text zu Hörbuch (MP3) mit Qwen3-TTS
 
 Verwendung:
-  ./vorlesen.sh [-v STIMME] [-t TEMPO] [-o AUSGABE.mp3] [-z ZEITEN.json] [--mit-atem] DATEI [DATEI ...]
+  ./vorlesen.sh [-v STIMME] [-t TEMPO] [-o AUSGABE.mp3] [-z ZEITEN.json] [--mit-atem]
+                [--stimme-pruefen MASS] [--pruefbefehl PROGRAMM] DATEI [DATEI ...]
 
 Optionen:
   -v, --stimme NAME   Stimme aus stimmen/ oder dem privaten Ordner (Standard: erzaehler;
@@ -62,6 +63,12 @@ Optionen:
   -z, --zeiten DATEI  Beginn und Ende jedes gesprochenen Stücks als JSON, in Sekunden
                       der MP3 (nur bei genau einer Eingabedatei)
       --mit-atem      Atemgeräusche nicht absenken
+      --stimme-pruefen MASS
+                      Stücke neu erzeugen, deren Stimme der Referenz weniger ähnelt
+                      (0 bis 1, etwa 0.95; nicht unter Windows)
+      --pruefbefehl PROGRAMM
+                      eigenes Programm, je Stück aufgerufen mit WAV und Textdatei:
+                      Exit 0 in Ordnung, 1 neu erzeugen, sonst nicht geprüft
   -l, --liste         vorhandene Stimmen zeigen
   -h, --hilfe         diese Hilfe
 
@@ -138,7 +145,7 @@ text_aus() {
 }
 
 vertonen() {
-    local src="$1" ziel="$2" stimme="$3" tempo="$4" atem="$5" zeiten="$6" text
+    local src="$1" ziel="$2" stimme="$3" tempo="$4" atem="$5" zeiten="$6" stimmmass="$7" pruefbefehl="$8" text
     [[ -s "${src}" ]] || { fehler "Datei fehlt oder ist leer: ${src}"; return 1; }
     text="$(text_aus "${src}")" || return 1
 
@@ -148,6 +155,8 @@ vertonen() {
     local -a opts=(--voice "${stimme}" --stuecke "${stuecke}")
     [[ "${atem}" == "1" ]] && opts+=(--keep-breath)
     [[ -n "${zeiten}" ]] && opts+=(--zeiten "${TMP_DIR}/zeiten.json")
+    [[ -n "${stimmmass}" ]] && opts+=(--stimme-pruefen "${stimmmass}")
+    [[ -n "${pruefbefehl}" ]] && opts+=(--pruefbefehl "${pruefbefehl}")
     info "Vertonung: ${src} (Stimme ${stimme}, Tempo ${tempo})"
     "${PY}" "${ORDNER}/werkzeuge/qwen.py" "${opts[@]}" "${text}" "${TMP_DIR}/audio.wav" || { fehler "Vertonung scheiterte: ${src}"; return 1; }
 
@@ -171,7 +180,7 @@ vertonen() {
 }
 
 main() {
-    local stimme="${STANDARD_STIMME}" tempo="${STANDARD_TEMPO}" ausgabe="" atem=0 zeiten=""
+    local stimme="${STANDARD_STIMME}" tempo="${STANDARD_TEMPO}" ausgabe="" atem=0 zeiten="" stimmmass="" pruefbefehl=""
     local -a eingaben=()
     while [[ $# -gt 0 ]]; do
         case "$1" in
@@ -180,6 +189,8 @@ main() {
             -o|--ausgabe) ausgabe="${2:?Ausgabepfad fehlt nach $1}"; shift 2 ;;
             -z|--zeiten)  zeiten="${2:?Pfad fehlt nach $1}"; shift 2 ;;
             --mit-atem)   atem=1; shift ;;
+            --stimme-pruefen) stimmmass="${2:?Maß fehlt nach $1}"; shift 2 ;;
+            --pruefbefehl) pruefbefehl="${2:?Programm fehlt nach $1}"; shift 2 ;;
             -l|--liste)   stimmen_liste; exit 0 ;;
             -h|--hilfe)   hilfe; exit 0 ;;
             -*)           fehler "Unbekannte Option: $1"; hilfe; exit 1 ;;
@@ -203,7 +214,7 @@ main() {
 
     local rc=0 src
     for src in "${eingaben[@]}"; do
-        vertonen "${src}" "${ausgabe:-${src%.*}.mp3}" "${stimme}" "${tempo}" "${atem}" "${zeiten}" || rc=1
+        vertonen "${src}" "${ausgabe:-${src%.*}.mp3}" "${stimme}" "${tempo}" "${atem}" "${zeiten}" "${stimmmass}" "${pruefbefehl}" || rc=1
     done
     exit "${rc}"
 }
