@@ -33,14 +33,16 @@ Aufbau:
       Aufrufer, wenn zuletzt ein anderer sprach.
     - --vorrang (Rückfragen und Freigaben des Hook-Skripts) stellt einen Auftrag vor die
       wartenden anderer Quellen und nimmt die wartenden seiner Quelle mit (Warteschlange).
-      Spielt der Dienst gerade eine Antwort einer anderen Quelle selbst, hält sie nach dem
-      Satz an, der klingt (_anhalten): Was im Puffer des Players noch nicht begonnen hat,
-      nimmt er dort heraus und reiht es mit dem ungerechneten Rest als Fortsetzung hinter den
-      Vorrang, samt fertigem Ton. Der Dienst rechnet schneller, als er spricht (M4 Pro 0,43
-      der Spieldauer), deshalb liegt oft schon die ganze Antwort im Puffer; geprüft wird vor
-      jedem Satz und beim Ablaufen (_ablaufen). Greift auf audio_buffer, buffer_lock und
-      drain_event des AudioPlayer von mlx-audio zu (geprüft mit 0.6.1 und 0.6.12); fehlen sie,
-      hält er nur vor dem nächsten Satz an.
+      Eine Antwort, die gerade klingt, redet aus, der Vorrang folgt direkt danach (_ausreden).
+      Liegt AUSREDEN_AUS neben LETZTE_PCM (ausreden aus im Hook-Skript), hält eine Antwort einer
+      anderen Quelle, die der Dienst selbst spielt, stattdessen nach dem Satz an, der klingt
+      (_anhalten): Was im Puffer des Players noch nicht begonnen hat, nimmt er dort heraus und
+      reiht es mit dem ungerechneten Rest als Fortsetzung hinter den Vorrang, samt fertigem Ton.
+      Der Dienst rechnet schneller, als er spricht (M4 Pro 0,43 der Spieldauer), deshalb liegt
+      oft schon die ganze Antwort im Puffer; geprüft wird vor jedem Satz und beim Ablaufen
+      (_ablaufen). Greift auf audio_buffer, buffer_lock und drain_event des AudioPlayer von
+      mlx-audio zu (geprüft mit 0.6.1 und 0.6.12); fehlen sie, hält er nur vor dem nächsten
+      Satz an.
     - --abloesen MS (Stop, Rückfrage, Freigabe und Abbruch des Hook-Skripts, MS ist der Start des
       Hooks in Epoch-ms) beendet die Aufträge mit Vorrang derselben Quelle, die älter sind: Sie
       sind erledigt, denn die Sitzung ist weitergegangen. Getroffen werden wartende, der
@@ -192,7 +194,8 @@ Protokoll: eine JSON-Zeile je Verbindung, eine JSON-Zeile als Antwort.
     und atem ("lädt", "an", "fehlt", "fehler"; "ungeprüft", wenn schon das Modell nicht lud),
     dazu mikrofon mit an (Schalter), abfrage ("ok", "unbekannt", "fehlt"; "ungeprüft" vor der
     ersten Abfrage), belegt (Programme, nur in der Pause) und seit_s (Dauer der Pause oder null),
-    dazu projekt: das Projekt des Auftrags, der gerade spricht, wie die Ansage es nennt (sonst "").
+    dazu projekt: das Projekt des Auftrags, der gerade spricht, wie die Ansage es nennt (sonst ""),
+    und ausreden: true, wenn eine laufende Antwort vor einem Vorrang ausredet (_ausreden).
     ausgabe nennt die eigene Tonausgabe: gestoert (ab AUSGABE_GESTOERT_AB lokalen Aufträgen in
     Folge ohne Stream), fehler_in_folge, seit_ms (Epoch-ms des ersten davon oder null), meldung
     (die letzte), neustarts (geglückte Neustarts von PortAudio seit dem Start) und haengt
@@ -375,6 +378,9 @@ LETZTE_PCM = Path.home() / ".cache" / "stimmwerk" / "letzte.pcm"
 # neben LETZTE_PCM, die Aufnahmen im Cache des Dienstes; claude_sprechen.py vorrat nennt beide
 VORRAT_ORDNER = CACHE_ORDNER / "vorrat"
 VORRAT_SCHALTER = LETZTE_PCM.with_name(vorrat.VORRAT_AUS)
+# Schalter „Antworten ausreden lassen“ (ausreden im Hook-Skript), daneben: Liegt die Datei, hält
+# ein Vorrang eine laufende Antwort einer anderen Quelle an; ohne sie redet sie aus (_ausreden)
+AUSREDEN_AUS = "ausreden-aus"  # wie im Hook-Skript
 # Steht nach dem festen Teil eine Beschreibung unter so vielen Zeichen, bleibt der Auftrag ein
 # Text wie bisher: Allein ergab ein so kurzes Stück unter MLX mehrmals keinen Ton (im Protokoll
 # bis 07.12.2026 nur bei 1 bis 19 Zeichen), mit dem festen Teil davor verschmilzt es (stuecke)
@@ -528,6 +534,14 @@ def _stumm() -> bool:
         return True
     frist = (inhalt.splitlines()[1:2] or [""])[0].strip()
     return not (frist and not frist.strip("0123456789") and int(frist) <= time.time())
+
+
+def _ausreden() -> bool:
+    """Ob eine laufende Antwort ausredet, bevor ein Vorrang einer anderen Quelle klingt: ja, außer
+    AUSREDEN_AUS liegt neben LETZTE_PCM. Bei jeder Frage neu gelesen, damit der Schalter ohne
+    Neustart wirkt. os.path.exists statt Path.exists: Das wirft bei gesperrtem Ordner
+    PermissionError, und die Antwort bräche ab."""
+    return not os.path.exists(LETZTE_PCM.with_name(AUSREDEN_AUS))
 
 
 # Lautstärke dieses Geräts (claude_sprechen.py lautstaerke, Regler der Mac-App), im selben Ordner
@@ -1454,8 +1468,9 @@ class Auftrag:
     # Wartet auf die Sperre des Players, weil dort gerade ein anderer Rechner spricht: Dann
     # klingt nicht dieser Auftrag, und ein Stopp mit sonst_aktuell trifft ihn nicht
     wartet: bool = False
-    # Ansage, auf die jemand antworten soll (Rückfrage, Freigabe): Sie hält eine selbst
-    # gespielte Antwort einer anderen Quelle nach dem laufenden Satz an (Dienst._anhalten)
+    # Ansage, auf die jemand antworten soll (Rückfrage, Freigabe): Sie kommt vor die wartenden
+    # Aufträge anderer Quellen; mit AUSREDEN_AUS hält sie auch eine selbst gespielte Antwort
+    # einer anderen Quelle nach dem laufenden Satz an (Dienst._anhalten)
     vorrang: bool = False
     # Merkmal einer fertigen Antwort mit ihrem Projekt (PROJEKT_VARIABLE): Ist das Projekt bei
     # der Übernahme stumm, schweigt der Auftrag (Dienst._projekt_still); leer klingt er immer
@@ -1915,6 +1930,7 @@ class Dienst:
                     "warteschlange": self.auftraege.qsize(), "letzter_auftrag": self.letzter,
                     "version": self.version, "kern": str(SCRIPT), "atem": self.atem,
                     "mikrofon": self._mikrofon_status(), "projekt": self._sprechendes_projekt(),
+                    "ausreden": _ausreden(),
                     "ausgabe": self._ausgabe_status(), "stillstand": self._stillstand(),
                     "core_audio": self._core_audio_status(), "erholt": self.erholt}
         if cmd == "stopp":
@@ -3034,8 +3050,11 @@ class Dienst:
 
     def _vorrang_wartet(self, auftrag: Auftrag) -> bool:
         """Ob ein Auftrag mit Vorrang einer anderen Quelle wartet, der noch gilt (nicht
-        gestoppt, nicht verworfen); Anlass, auftrag anzuhalten. Ein Vorrang, der bei der
-        Übernahme still bliebe (stummes Projekt, nicht im Solo), hält nichts an."""
+        gestoppt, nicht verworfen); Anlass, auftrag anzuhalten. Nie, solange Antworten ausreden
+        (_ausreden). Ein Vorrang, der bei der Übernahme still bliebe (stummes Projekt, nicht im
+        Solo), hält nichts an."""
+        if _ausreden():
+            return False
         with self.auftraege.mutex:
             for wartend in self.auftraege.queue:
                 if (wartend.vorrang and wartend.quelle != auftrag.quelle
@@ -3052,9 +3071,9 @@ class Dienst:
         sind (rest), und die, die im Puffer des Players liegen, aber noch nicht begonnen haben.
         eingereiht: je Satz [Ton, Satz, Absatzende, zurück, für die Pause vorgemerkt]. True, wenn
         eine Fortsetzung eingereiht oder ergänzt ist.
-        grund "vorrang": hinter einen wartenden Vorrang. Ein begonnener Satz ist im Puffer ein
-        neues Stück (der Player schneidet ab, was er abgespielt hat) und bleibt; zurück geht, was
-        unverändert dort liegt (Identität).
+        grund "vorrang": hinter einen wartenden Vorrang, nur mit AUSREDEN_AUS. Ein begonnener
+        Satz ist im Puffer ein neues Stück (der Player schneidet ab, was er abgespielt hat) und
+        bleibt; zurück geht, was unverändert dort liegt (Identität).
         grund MIKROFON: für die Pause bei belegtem Mikrofon. Die Wache hat den Puffer schon
         geleert und vorgemerkt, was zurückgeht, samt dem Satz, der gerade klang; er kommt danach
         von vorn. Gilt auch für Aufträge mit Vorrang, die Fortsetzung behält ihn. Ist auftrag
@@ -4507,10 +4526,10 @@ def main() -> int:
                         help="mit --quelle: Satz, der vorangestellt wird, wenn zuletzt eine "
                              "andere Quelle sprach, etwa \"Aus Projekt X.\"")
     parser.add_argument("--vorrang", action="store_true",
-                        help="vor alle wartenden Aufträge anderer Quellen einreihen; eine Antwort "
-                             "einer anderen Quelle, die der Dienst gerade selbst spielt, hält "
-                             "nach dem laufenden Satz an und folgt danach (für Rückfragen und "
-                             "Freigaben)")
+                        help="vor die wartenden Aufträge anderer Quellen einreihen (für Rückfragen "
+                             "und Freigaben); eine laufende Antwort redet vorher aus. Nach "
+                             "claude_sprechen.py ausreden aus hält sie nach dem laufenden Satz "
+                             "an, wenn der Dienst sie selbst spielt, und der Rest folgt danach")
     parser.add_argument("--abloesen", type=int, default=0, metavar="MS",
                         help="mit --quelle: Aufträge mit Vorrang dieser Quelle beenden, die vor "
                              "MS (Epoch-Millisekunden, etwa der Start des Hooks) entstanden; "

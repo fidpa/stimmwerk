@@ -197,8 +197,9 @@ class ImDienst(MitStimme):
         super().setUp()
         import sprechdienst
 
-        from tests.test_sprechdienst import PufferPlayer
+        from tests.test_sprechdienst import PufferPlayer, ausreden_aus
         self.s, self.PufferPlayer = sprechdienst, PufferPlayer
+        ausreden_aus(self.ordner)
         for name, wert in (("LETZTE_PCM", self.ordner / "letzte.pcm"),
                            ("VORRAT_ORDNER", self.ordner / "vorrat"),
                            ("VORRAT_SCHALTER", self.ordner / "vorrat-aus")):

@@ -136,6 +136,12 @@ final class Zustand {
         return min(Int(zeile) ?? 100, 100)
     }
 
+    /// Antworten ausreden lassen an: Die Datei liegt nicht (ausreden_an im Hook-Skript)
+    static func ausredenAn() -> Bool {
+        !FileManager.default.fileExists(
+            atPath: Kennung.stummOrdner.appendingPathComponent(Kennung.ausredenAusDatei).path)
+    }
+
     /// Pause bei belegtem Mikrofon an: Die Datei liegt (mikrofon_an im Hook-Skript)
     static func mikrofonAn() -> Bool {
         FileManager.default.fileExists(

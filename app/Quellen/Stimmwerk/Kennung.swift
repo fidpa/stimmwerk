@@ -50,6 +50,7 @@ enum Kennung {
     static let symbolStumm = "speaker.slash"
     static let symbolStummFuer = "timer"
     static let symbolProjekte = "folder.badge.minus"
+    static let symbolAusreden = "ellipsis.bubble"
     static let symbolMikrofon = "mic.slash"
     static let symbolMarke = "quote.bubble"
     static let symbolDaempfen = "music.note"
@@ -87,6 +88,9 @@ enum Kennung {
     static let soloDatei = "solo-projekte"
     /// Lautstärke dieses Geräts in Prozent, im selben Ordner (LAUTSTAERKE in claude_sprechen.py)
     static let lautstaerkeDatei = "lautstaerke"
+    /// Schalter „Antworten ausreden lassen“, im selben Ordner; liegt die Datei, ist er aus
+    /// (AUSREDEN_AUS in claude_sprechen.py und sprechdienst.py)
+    static let ausredenAusDatei = "ausreden-aus"
     /// Schalter der Pause bei belegtem Mikrofon, im selben Ordner (MIKROFON in
     /// claude_sprechen.py und sprechdienst.py)
     static let mikrofonDatei = "mikrofon"

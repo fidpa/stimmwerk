@@ -2,8 +2,8 @@
 //
 // Jeder Eintrag ruft einen Befehl des Kerns auf (Plan, Abschnitt 10). Welcher Kern, entscheiden
 // die Hooks: Zeigen sie auf einen Klon, gehen Probe, Stumm, Stopp, Nochmal, Verlauf, Stimme,
-// Tempo und die Schalter (Mikrofon, Sprechmarke) dorthin, sonst in das Bundle. Einrichten und Entfernen betreffen immer die Einträge der
-// App.
+// Tempo und die Schalter (Ausreden, Mikrofon, Sprechmarke) dorthin, sonst in das Bundle.
+// Einrichten und Entfernen betreffen immer die Einträge der App.
 import AppKit
 import ServiceManagement
 
@@ -37,6 +37,8 @@ final class Menue: NSObject, NSMenuDelegate {
                                             Kennung.symbolStumm)
     /// Feste Liste, einmal gebaut: menuWillOpen ändert sie nie
     private let stummFuerMenue = NSMenu()
+    private lazy var ausredenEintrag = eintrag(Texte.ausreden, #selector(ausredenSchalten),
+                                               Kennung.symbolAusreden)
     private lazy var mikrofonEintrag = eintrag(Texte.mikrofon, #selector(mikrofonSchalten),
                                                Kennung.symbolMikrofon)
     private lazy var markeEintrag = eintrag(Texte.marke, #selector(markeSchalten),
@@ -181,6 +183,8 @@ final class Menue: NSObject, NSMenuDelegate {
         menue.addItem(untermenue(tempoEintrag, tempoMenue, Kennung.symbolTempo))
         menue.addItem(eintrag(Texte.probeSprechen, #selector(probe), Kennung.symbolProbe, "p"))
         menue.addItem(.separator())
+        ausredenEintrag.toolTip = Texte.ausredenHilfe
+        menue.addItem(ausredenEintrag)
         menue.addItem(mikrofonEintrag)
         menue.addItem(daempfenEintrag)
         let zeile = daempfungEintrag()
@@ -343,6 +347,7 @@ final class Menue: NSObject, NSMenuDelegate {
         }
         stummEintrag.state = zustand.stumm ? .on : .off
         stummEintrag.title = zustand.stummBis.map(Texte.stummBis) ?? Texte.stumm
+        ausredenEintrag.state = Zustand.ausredenAn() ? .on : .off
         mikrofonEintrag.state = Zustand.mikrofonAn() ? .on : .off
         markeEintrag.state = Zustand.markeAn() ? .on : .off
         vorratEintrag.state = Zustand.vorratAn() ? .on : .off
@@ -897,6 +902,14 @@ final class Menue: NSObject, NSMenuDelegate {
             } else if lauf.aus.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 self.melden(Texte.fehlerTitel, Texte.stummKernZuAlt)
             }
+        }
+    }
+
+    /// Antworten ausreden lassen ein oder aus; das Häkchen liest menuWillOpen aus der Datei
+    @objc private func ausredenSchalten() {
+        hook(["ausreden", Zustand.ausredenAn() ? "aus" : "an", "--json"]) { lauf in
+            if lauf.json["ausreden"] is Bool { return }
+            self.melden(Texte.fehlerTitel, lauf.rc != 0 ? lauf.meldung : Texte.ausredenKernZuAlt)
         }
     }
 

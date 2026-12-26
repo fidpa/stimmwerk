@@ -6,6 +6,28 @@ dokumentiert.
 Das Format orientiert sich an [Keep a Changelog](https://keepachangelog.com/de/1.1.0/),
 und dieses Projekt folgt [Semantic Versioning](https://semver.org/lang/de/).
 
+## [0.59.0] - 2026-12-26: Antworten reden aus
+
+### Geändert
+
+- **Eine laufende Antwort redet aus, bevor eine Rückfrage oder Freigabe einer anderen Sitzung
+  klingt.** Bisher hielt sie nach dem laufenden Satz an, und der Rest folgte danach. Die Rückfrage
+  kommt weiter vor allen wartenden Antworten. Gemessen vom 07. bis 26.12.2026 auf einem Mac mini
+  (M4 Pro): 91 Unterbrechungen; beim Ausreden hätte die Ansage im Median 12 Sekunden länger
+  gewartet, im längsten Fall 97. Wer das alte Verhalten will, schaltet es mit `ausreden aus` ein.
+  Nach dem Update gilt die neue Vorgabe, sobald der Dienst neu startet
+  (`./sprechen.sh --beenden`).
+
+### Hinzugefügt
+
+- **Schalter „Antworten ausreden lassen“**, im Menü der Mac-App und als
+  `claude_sprechen.py ausreden [an|aus] [--json]`. Er gilt für alle Projekte auf dem Gerät und wirkt
+  ohne Neustart des Dienstes, auch während eine Antwort klingt. Ohne Angabe nennt der Befehl den
+  Stand.
+- `sprechen.sh --status` nennt den Schalter im Feld `ausreden`.
+- `pruefen` meldet in der Zeile `Ausreden`, wenn der Schalter auf „aus“ steht, wenn er auf diesem
+  Gerät nicht wirkt und wenn ein älterer Dienst noch läuft, der weiter unterbricht.
+
 ## [0.58.0] - 2026-12-25: Der Sprechdienst überlebt die Sitzung, die ihn gestartet hat
 
 ### Hinzugefügt
@@ -2040,6 +2062,7 @@ es die Referenz bei jedem Satz neu kodiert.
 - **Test der Hörfassung** mit einem selbst erzeugten Test-PDF und erwarteter Ausgabe von
   `hoerfassung.py` und `pruefen.py`, als eigener Job in der CI
 
+[0.59.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.59.0
 [0.58.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.58.0
 [0.57.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.57.0
 [0.56.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.56.0

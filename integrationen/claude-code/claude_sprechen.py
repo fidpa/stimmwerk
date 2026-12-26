@@ -52,6 +52,9 @@ Usage (als Hook, Eingabe ist das Hook-JSON auf stdin; Einrichtung: README.md dan
     python3 integrationen/claude-code/claude_sprechen.py mikrofon [an|aus] [--json]
         Pause, solange ein anderes Programm das Mikrofon benutzt, nur macOS; Exit 1, wenn das
         hier nicht geht
+    python3 integrationen/claude-code/claude_sprechen.py ausreden [an|aus] [--json]
+        Antworten ausreden lassen, bevor eine Rückfrage oder Freigabe einer anderen Sitzung
+        klingt; aus: Sie unterbricht nach dem laufenden Satz
     python3 integrationen/claude-code/claude_sprechen.py vorrat [an|aus|leeren|letzte-neu]
         [--json]   Vorrat fester Ansagen im Dienst hier: schalten, alle oder die letzte
         Aufnahme löschen; gelöschte rechnet der Dienst beim nächsten Mal neu
@@ -165,6 +168,10 @@ steht in README.md daneben; hier nur das Nötigste zum Lesen des Codes:
   Solange sie liegt, hält der Dienst hier an, wenn ein anderes Programm das Mikrofon benutzt
   (sprechdienst.py, _mikrofon_wache, über mikrofon.py), und hält dabei auch player.lock, damit
   kein anderer Rechner hier spielt. Ein Gerät ohne eigenen Dienst pausiert nicht.
+- ausreden aus (Menü der App) legt die Datei AUSREDEN_AUS neben player.lock nur auf diesem Gerät
+  an. Ohne sie redet eine laufende Antwort aus, bevor ein Auftrag mit --vorrang klingt; liegt
+  sie, hält der Dienst hier die Antwort einer anderen Sitzung nach dem laufenden Satz an
+  (sprechdienst.py, _vorrang_wartet). Ein Gerät ohne eigenen Dienst unterbricht nie.
 - daempfen an (Menü der App) legt die Datei DAEMPFEN neben player.lock nur auf diesem Gerät an,
   daempfung (Regler der App) die Stärke daneben. Die App startet daempfen wache
   (werkzeuge/daempfen.py), die player.lock beobachtet, ohne die Sperre zu nehmen. Solange hier
@@ -726,6 +733,9 @@ DAEMPFUNG_VORGABE = 50  # Prozent, wie STAERKE_VORGABE in daempfen.py
 # VORRAT_AUS dort, ohne Datei an; die Aufnahmen liegen im Cache des Dienstes (vorrat_ordner)
 VORRAT_AUS = "vorrat-aus"
 VORRAT_LETZTE = "letzte"  # wie LETZTE in vorrat.py
+# Antworten ausreden lassen (ausreden_befehl): Schalter wie AUSREDEN_AUS in sprechdienst.py, ohne
+# Datei an
+AUSREDEN_AUS = "ausreden-aus"
 STUMM_RC = 75  # kein Fehler des Players, abspielen meldet es als stumm
 SPERRE_ALTER = 600  # Sekunden; eine gesprochene Antwort dauert selten eine Minute
 SPERRE_PY = (
@@ -3454,6 +3464,38 @@ def mikrofon_befehl(argumente: list[str]) -> int:
     return 0
 
 
+def ausreden_an() -> bool:
+    # os.path.exists wie im Dienst (_ausreden): So lesen beide auch bei gesperrtem Ordner dasselbe
+    return not os.path.exists(player_sperre().with_name(AUSREDEN_AUS))
+
+
+def ausreden_befehl(argumente: list[str]) -> int:
+    """ausreden [an|aus] [--json]: Ob eine laufende Antwort ausredet, bevor eine Rückfrage oder
+    Freigabe einer anderen Sitzung klingt, für alle Projekte auf diesem Gerät; ohne Angabe nur
+    lesen. Wirkt sofort im Dienst hier (sprechdienst.py liest die Datei AUSREDEN_AUS neben
+    player.lock). Gibt den Stand aus, mit --json als {"ausreden": true|false}; Exit 1, wenn der
+    Schalter nicht schreibbar ist, 2 bei falschem Aufruf."""
+    parser = argparse.ArgumentParser(prog="claude_sprechen.py ausreden",
+                                     description="Antworten ausreden lassen")
+    parser.add_argument("schalter", nargs="?", choices=("an", "aus"),
+                        help="ohne Angabe nur lesen")
+    parser.add_argument("--json", action="store_true", help="Ergebnis als JSON")
+    args = parser.parse_args(argumente)
+    datei = player_sperre().with_name(AUSREDEN_AUS)
+    try:
+        if args.schalter == "an":
+            datei.unlink(missing_ok=True)
+        elif args.schalter == "aus":
+            _ersetzen(datei, b"")
+    except OSError as e:
+        log.error("Schalter „Antworten ausreden lassen“ nicht schreibbar: %s", e)
+        return 1
+    an = ausreden_an()
+    print(json.dumps({"ausreden": an}) if args.json
+          else f"Antworten ausreden lassen: {'an' if an else 'aus'}")
+    return 0
+
+
 def vorrat_ordner() -> Path:
     """VORRAT_ORDNER des Dienstes: in dessen Cache, unter Linux ohne XDG_CACHE_HOME wie dort."""
     if sys.platform == "darwin":
@@ -5539,6 +5581,24 @@ def _mikrofon_pruefen(ziel: str, status: dict | None) -> tuple[str, bool, bool]:
     return "Pause an, Mikrofon frei (Dienst aus)", False, False
 
 
+def _ausreden_pruefen(ziel: str, status: dict | None) -> str | None:
+    """Hinweis Ausreden in pruefen oder None. Beim Schalter „an“ nur, wenn der laufende Dienst
+    älter ist: Er unterbricht weiter, und sonst sähe das niemand. Beim Schalter „aus“, was er
+    bewirkt. Anhalten kann nur ein Dienst, der selbst spielt: nicht unter Windows, wo er nur
+    liefert, und nicht mit einer Gerätewahl, die dieses Gerät nie wählt."""
+    spielt_hier = not ziel and not WINDOWS and (not geraete() or HIER in geraete())
+    if ausreden_an():
+        laeuft = isinstance(status, dict) and status.get("zustand") not in (None, "aus")
+        if spielt_hier and laeuft and "ausreden" not in status:
+            return ("an, aber der laufende Dienst ist älter und unterbricht Antworten weiter; "
+                    "sprechen.sh --beenden startet ihn neu")
+        return None
+    if not spielt_hier or kern_python() is None:
+        return "aus, wirkt hier aber nicht: Auf diesem Gerät spielt kein eigener Dienst"
+    return ("aus: Rückfragen und Freigaben anderer Sitzungen unterbrechen laufende Antworten; "
+            "ausreden an stellt das ab")
+
+
 def pruefen(als_json: bool = False) -> int:
     """Einrichtung dieses Geräts prüfen und Zeile für Zeile melden; Exit 1, wenn etwas fehlt.
     Liest kein stdin und gehört in kein Hook-Ereignis. Mit als_json eine JSON-Zeile am Ende
@@ -5677,7 +5737,7 @@ def pruefen(als_json: bool = False) -> int:
     hier = _version_hier()
     melden("Version", f"{hier} ({'diese App' if im_bundle(REPO) else 'dieser Klon'})")
     ziel = os.environ.get("SPRECHEN_ENTFERNT", "")
-    status_hier = None  # Status des Dienstes auf diesem Gerät, für die Zeile Mikrofon
+    status_hier = None  # Status des Dienstes auf diesem Gerät, für Mikrofon und Ausreden
     if ziel:
         rc, aus, fehler = _lauf(entfernter_befehl(ziel, ["--status"]), STOPP_TIMEOUT)
         if rc == 255 or rc == 124:
@@ -5808,6 +5868,9 @@ def pruefen(als_json: bool = False) -> int:
     if mikrofon_an():
         text, problem, hinweis = _mikrofon_pruefen(ziel, status_hier)
         melden("Mikrofon", text, problem, hinweis)
+    ausreden = _ausreden_pruefen(ziel, status_hier)
+    if ausreden is not None:
+        melden("Ausreden", ausreden, hinweis=True)
     if daempfen_an():
         melden("Dämpfen", _daempfen_pruefen(), hinweis=True)
     if marke_zeigen_an():
@@ -6654,6 +6717,9 @@ def main() -> int:
     if sys.argv[1:2] == ["mikrofon"]:
         logging.basicConfig(stream=sys.stderr, level=logging.INFO, format="%(message)s")
         return mikrofon_befehl(sys.argv[2:])
+    if sys.argv[1:2] == ["ausreden"]:
+        logging.basicConfig(stream=sys.stderr, level=logging.INFO, format="%(message)s")
+        return ausreden_befehl(sys.argv[2:])
     if sys.argv[1:2] == ["vorrat"]:
         logging.basicConfig(stream=sys.stderr, level=logging.INFO, format="%(message)s")
         return vorrat_befehl(sys.argv[2:])

@@ -297,6 +297,7 @@ ihn beendet; den nächsten Start übernimmt der Hook.
 | Eine Weile nur ein Projekt hören, auch neue schweigen | `/sprechen solo 2h` in einer Sitzung dieses Projekts, `/sprechen solo` in einer weiteren nimmt deren Projekt dazu; zurück mit `/sprechen solo aus`. In der Mac-App ⌥ im Menü „Projekte“. Aus allen anderen Projekten schweigt alles, auch Rückfragen, siehe unten |
 | Die letzte Antwort ganz hören, etwa wenn du nicht vor dem Bildschirm sitzt | `/sprechen ganz`: Claude spricht sie einmal ausführlich, bis rund 600 Wörter, Tabellen als Sätze; der Modus bleibt. Im Modus aus, im Datei-Modus, bei stummem Gerät oder Projekt antwortet nur der Hook. Ohne Zug an Claude: `nochmal --ganz` (siehe Verlauf) oder in der Mac-App ⌥ im Menü „Verlauf“ |
 | Weiterfragen | einfach eingeben: Die laufende Antwort spricht zu Ende, die nächste folgt danach |
+| Rückfragen anderer Sitzungen sollen eine laufende Antwort unterbrechen | `claude_sprechen.py ausreden aus` oder in der Mac-App „Antworten ausreden lassen“ ausschalten; zurück mit `ausreden an`. Standard ist an, siehe unten |
 | Die Stimme bleibt still, und der Grund ist unklar | `/stimmwerk-debug` (verlinkt wie oben unter 3.): prüft Stummschalter, Mikrofonpause, Ausgabe und Dienst, startet einen hängenden Dienst neu und nennt die Ursache |
 | Dienst beenden | `./sprechen.sh --beenden`; sonst endet er 20 Minuten nach dem letzten Auftrag (Eingaben ohne gesprochene Antwort zählen nicht; einstellbar mit `SPRECHDIENST_LEERLAUF`) |
 
@@ -335,21 +336,50 @@ Wechselt die sprechende Sitzung, beginnt die Antwort mit dem Namen des Projektor
 **Rückfragen und Freigaben zuerst:** `frage`, `freigabe` und `notification` mit festem Satz geben
 den Auftrag mit `--vorrang` an den Dienst (`sprechen.sh`, oben). Er kommt vor die wartenden
 Antworten anderer Sitzungen, die wartenden Antworten der eigenen Sitzung nimmt er mit nach vorn.
-Spricht der Dienst gerade eine Antwort einer anderen Sitzung, hält sie nach dem Satz an, der
-gerade klingt; der Rest folgt nach der Ansage, wieder mit „Aus <Projekt>.“. Was schon gerechnet,
-aber noch nicht zu hören war, rechnet der Dienst nicht neu. Zum Auftrag mit Vorrang gehört auch
+Was gerade klingt, redet vorher aus (nächster Absatz). Zum Auftrag mit Vorrang gehört auch
 die offene Marke der Sitzung, die vor dem festen Satz klingt; eine Marke allein, etwa wenn
 `notification` nach einer Ansage nur noch sie spricht, hat keinen Vorrang, ebenso `abbruch` und
-der Stop-Hook. Gemessen am 02.12.2026 mit zwei Testquellen: Auf dem Mac mini (M4 Pro) klang die
-Rückfrage 4,4 bis 4,6 Sekunden nach ihrem Eingang, auch als die lange Antwort schon ganz
-gerechnet war, und auf einem MacBook Pro M1 nach 11 Sekunden statt nach rund 60. Grenzen: Der
-Vorrang gilt nur, wo der Dienst selbst spielt (ohne Gerätewahl, oder die Gerätewahl wählt `hier`).
-Im Fernbetrieb, auf einem anderen Gerät der Gerätewahl und unter Windows ordnen die Sperren am
-Player die Reihenfolge, dort bleibt es bei nacheinander. Eine ganze Antwort
-(`/sprechen ganz`, `nochmal --ganz`) dauert dort bis rund vier Minuten, so lange wartet eine
-Rückfrage dahinter. „Nochmal“ spielt nach einer angehaltenen
-Antwort nur deren letzten Teil; die ganze steht im Verlauf (`nochmal --kennung`). Ein Stoppwort
-in der Sitzung der angehaltenen Antwort trifft ihren Rest, nicht die Ansage, die gerade klingt.
+der Stop-Hook. Grenze: Der Vorrang gilt nur, wo der Dienst selbst spielt (ohne Gerätewahl, oder
+die Gerätewahl wählt `hier`). Im Fernbetrieb, auf einem anderen Gerät der Gerätewahl und unter
+Windows ordnen die Sperren am Player die Reihenfolge, dort bleibt es bei nacheinander.
+
+**Antworten ausreden lassen:** Eine Antwort, die gerade klingt, spricht zu Ende, und die Rückfrage
+oder Freigabe einer anderen Sitzung folgt direkt danach. Der Schalter gilt für alle Projekte auf
+diesem Gerät und wirkt ohne Neustart des Dienstes:
+
+```bash
+python3 <REPO>/integrationen/claude-code/claude_sprechen.py ausreden aus   # unterbrechen lassen
+python3 <REPO>/integrationen/claude-code/claude_sprechen.py ausreden an    # Standard
+```
+
+In der Mac-App heißt er „Antworten ausreden lassen“; er liegt als Datei
+`~/.cache/stimmwerk/ausreden-aus`, die nur im Zustand „aus“ existiert. Mit `ausreden aus` hält eine
+Antwort einer anderen Sitzung nach dem Satz an, der gerade klingt. Der Rest folgt nach der Ansage,
+wieder mit „Aus <Projekt>.“; was schon gerechnet, aber noch nicht zu hören war, rechnet der Dienst
+nicht neu.
+
+Gemessen vom 07. bis 26.12.2026 auf einem Mac mini (M4 Pro): In 91 Fällen kam eine Rückfrage oder
+Freigabe mitten in eine fremde Antwort. Hätte die ausgeredet, wäre die Ansage im Median 12 Sekunden
+später gekommen, im längsten Fall 97. Mit `ausreden aus` klang sie am 02.12.2026 dort 4,4 bis 4,6
+Sekunden nach ihrem Eingang, auf einem MacBook Pro M1 nach 11 Sekunden statt nach rund 60.
+
+Grenzen:
+
+- Der Schalter gilt innerhalb einer Antwort. Zwischen zwei Antworten derselben Sitzung sprechen
+  andere Sitzungen weiter; für ein ungestörtes Gespräch gibt es `/sprechen solo 2h`.
+- Eine ganze Antwort (`/sprechen ganz`, `nochmal --ganz`) dauert bis rund vier Minuten, so lange
+  wartet eine Rückfrage dahinter.
+- „Stopp“ im Menü der App beendet immer, was gerade klingt, danach folgt die Rückfrage. „Psst“
+  trifft zuerst die eigene Sitzung: Wartet für sie selbst etwas, verwirft es dieses, und die fremde
+  Antwort spricht weiter.
+- Erteilst du eine Freigabe, während die Antwort noch klingt, wird sie danach trotzdem angesagt,
+  solange der freigegebene Befehl noch läuft.
+- Wartet eine Antwort noch darauf, dass ein anderer Rechner auf diesem Gerät zu Ende spielt, kommt
+  sie vor der Rückfrage und redet aus.
+- Nach der Pause bei belegtem Mikrofon klingt eine wartende Rückfrage vor dem Rest der Antwort.
+- Mit `ausreden aus` spielt „Nochmal“ nach einer angehaltenen Antwort nur deren letzten Teil; die
+  ganze steht im Verlauf (`nochmal --kennung`). Ein Stoppwort in der Sitzung der angehaltenen
+  Antwort trifft ihren Rest, nicht die Ansage, die gerade klingt.
 
 **Erledigte Rückfragen verstummen:** Stop, `frage`, `freigabe` und `abbruch` geben dem Dienst
 mit `--abloesen` den Start des Hooks mit. Er beendet dann die Rückfragen und Freigaben derselben
@@ -1221,6 +1251,7 @@ unter `env`, darüber die vor dem Befehl des Stop-Hooks. Je Zeile meldet er:
 | `Stumm` | als Hinweis jedes stumme Gerät, seit wann und bis wann, und eine abgelaufene Frist, deren Datei noch liegt; als Hinweis jedes stumme Projekt mit Frist (nur auf dem Gerät, das rechnet), als Fehler eine unlesbare `stumm-projekte`; als Hinweis ein laufendes Solo mit Frist und Projekten, als Fehler eine unlesbare `solo-projekte`; als Fehler ein `SPRECHEN_STUMM_DAUER` in der Datei, das keine Dauer ist, als Hinweis eines in `settings.json`, wo es nicht gilt |
 | `Lautstärke` | als Hinweis eine Lautstärke dieses Geräts unter 100 %, bei 0 % mit „also still“ |
 | `Mikrofon` | nur mit `mikrofon an`: ob der Dienst hier gerade angehalten hat und von wem, sonst was `mikrofon.py` meldet; als Hinweis, wo die Pause nicht wirkt (kein eigener Dienst, kein macOS ab 14.2) oder ein laufender Dienst sie noch nicht kennt; als Fehler ein Kern ohne `mikrofon.py` |
+| `Ausreden` | nur als Hinweis: bei `ausreden aus`, dass Rückfragen und Freigaben laufende Antworten unterbrechen, oder dass der Schalter hier nicht wirkt, weil kein eigener Dienst spielt; bei `ausreden an`, dass der laufende Dienst älter ist und noch unterbricht |
 | `Dämpfen` | nur mit `daempfen an`, als Hinweis: wie laut andere Töne beim Sprechen bleiben und ob die Mac-App gerade dämpft; ohne laufende Wache, dass es nur mit der App wirkt; bei laufendem SoundSource, dass es ruht und warum; außerhalb von macOS, dass es dort nicht geht |
 | `Marke` | nur mit `marke an`: dass die Sprechmarke in Apps als Zitatzeile erscheint, als Hinweis, wenn der Hook MessageDisplay fehlt |
 | `SoundSource` | auch ohne `daempfen an`, als Hinweis: Programme, die in SoundSource gedämpft gesichert sind, mit dem Wert davor, und wer sie zurückstellt; nach 30 Minuten ohne Erfolg, dass die Regler von Hand zu prüfen sind |
@@ -1305,6 +1336,8 @@ Dienst auf einem anderen Gerät schreibt sein eigenes Protokoll ohne die Kennung
 | Nichts zu hören, obwohl `sprechdienst.log` jeden Auftrag mit `audio_s` über 0 und `"abgebrochen": false` meldet | Die Tonausgabe des Macs hängt unterhalb von Stimmwerk. Am 07.12.2026 war es SoundSource: Music und Browser klangen, Python, `afplay` und Telegram blieben stumm, auch über den eingebauten Lautsprecher | SoundSource beenden und neu starten; danach klang der laufende Dienst ohne eigenen Neustart wieder. Gegenprobe: `afplay /System/Library/Sounds/Ping.aiff` |
 | Der Anfang einer Ansage fehlt, vor allem kurz nach dem Start des Dienstes, obwohl `sprechdienst.log` den Auftrag mit `"grund": "fertig"` meldet | SoundSource schaltet den Ton jedes Programms stumm und spielt ihn selbst weiter. Bei einem neuen Prozess ging dabei der Anfang verloren, bis zu ganzen Tönen von 3 s (gemessen am 23.12.2026 über BlackHole, SoundSource 6.3.1, macOS 27.3) | In SoundSource unter Einstellungen > Audio das Programm ausschließen, aus dem der Dienst startet, etwa das Terminal oder T3 Code; danach kam jeder Ton aus T3 Code vollständig an. Lautstärke und Effekte aus SoundSource gelten für dieses Programm dann nicht mehr. Mit einem Dienst aus dem Terminal oder der Mac-App, der in SoundSource „python3.12“ heißt, ist der Ausschluss nicht erprobt |
 | Keine Ansage, wenn Claude fragt oder auf eine Freigabe wartet | Hooks PreToolUse und PermissionRequest fehlen und die Freigabe kam vor Ablauf von rund sechs Sekunden, oder die Sitzung ist nicht im Gesprächsmodus | `pruefen`; den Grund nennen die Zeilen `Ansage … ohne Ton` und `Hinweis … ohne Ton` auf stderr der Hooks. Im Fernbetrieb brauchen sie dieselben Variablen wie der Stop-Hook |
+| Eine Rückfrage oder Freigabe klingt erst nach einer langen Antwort einer anderen Sitzung | Antworten reden aus, das ist der Standard | „Stopp“ in der App beendet die Antwort; `ausreden aus` lässt Rückfragen künftig unterbrechen |
+| Rückfragen unterbrechen laufende Antworten, obwohl „Antworten ausreden lassen“ an ist | Der laufende Dienst startete vor dem Update | `pruefen` (Zeile `Ausreden`); `./sprechen.sh --beenden`, der nächste Auftrag startet ihn neu |
 | Rückfrage nur als „Claude hat eine Frage an dich.“ | PreToolUse-Hook fehlt, die Ansage wäre länger als 400 Zeichen, oder der Text sah nach Zugangsdaten aus (dann eine Zeile in `wiedergabe.log`) | `pruefen`, `eintragen --ansage-warten` |
 | Kein Ton, wenn Claude am Nutzungslimit oder an einem Fehler der API stehen bleibt | StopFailure-Hook fehlt (ältere Einrichtung), derselbe Abbruch klang in den zehn Minuten davor schon, oder Claude läuft mit `claude -p` | `pruefen` (Hinweis), `eintragen`; die Zeilen `Abbruch durch Fehler …` in `wiedergabe.log` nennen den Grund |
 | „Fertig, die Antwort steht im Text.“, obwohl eine Marke dasteht | Die Marke steht in Backticks, in einem Codeblock, in einem Zitat oder mitten im Text und gilt als Beispiel; oder ein Codeblock davor ist nicht geschlossen | Zeile `Sprechmarke nur als Beispiel` in `wiedergabe.log`; die Marke gehört allein auf die letzte Zeile |

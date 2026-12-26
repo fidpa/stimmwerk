@@ -1287,12 +1287,21 @@ def _warten_bis(bedingung, frist: float = 5.0) -> bool:
     return False
 
 
+def ausreden_aus(ordner: Path) -> Path:
+    """„Antworten ausreden lassen“ für einen Test ausschalten: die echte Schalterdatei neben dem
+    verlegten LETZTE_PCM. Nur so hält der Dienst eine laufende Antwort für einen Vorrang an."""
+    datei = ordner / "ausreden-aus"
+    datei.write_text("", encoding="utf-8")
+    return datei
+
+
 @unittest.skipUnless(ABHAENGIG, "numpy und soundfile fehlen")
 class Vorrang(unittest.TestCase):
-    """Rückfragen und Freigaben (vorrang) vor wartenden Antworten anderer Sitzungen; eine
-    Antwort, die der Dienst gerade selbst spielt, hält nach dem laufenden Satz an, und ihr Rest
-    folgt als Fortsetzung. Der Dienst rechnet schneller, als er spricht (M4 Pro 0,43 der
-    Spieldauer): Was schon im Puffer liegt und nicht begonnen hat, geht in die Fortsetzung."""
+    """Rückfragen und Freigaben (vorrang) vor wartenden Antworten anderer Sitzungen; mit
+    „ausreden aus“ hält eine Antwort, die der Dienst gerade selbst spielt, nach dem laufenden
+    Satz an, und ihr Rest folgt als Fortsetzung. Der Dienst rechnet schneller, als er spricht
+    (M4 Pro 0,43 der Spieldauer): Was schon im Puffer liegt und nicht begonnen hat, geht in die
+    Fortsetzung. Die Vorgabe, dass sie ausredet, prüft Ausreden."""
 
     S1 = "Satz eins ist lang genug für ein eigenes Stück im Plan."
     S2 = "Satz zwei ist ebenfalls lang genug für ein eigenes Stück."
@@ -1305,6 +1314,7 @@ class Vorrang(unittest.TestCase):
         self.s = sprechdienst
         self.dienst = sprechdienst.Dienst(Path(tempfile.gettempdir()) / "unbenutzt.sock", 60)
         self.ordner = Path(tempfile.mkdtemp(prefix="vorrang"))
+        self.schalter = ausreden_aus(self.ordner)
         self.patches = [unittest.mock.patch.object(sprechdienst, "LETZTE_PCM",
                                                    self.ordner / "letzte.pcm")]
         for patch in self.patches:
@@ -1470,8 +1480,11 @@ class Vorrang(unittest.TestCase):
     def _ohne_anhalten(self, a, b):
         player = PufferPlayer(startet_sofort=True)
         faden = self._ausgeben(a, player, lambda n: n == 1 and self.dienst.auftraege.put(b))
-        self.assertTrue(_warten_bis(lambda: len(player.audio_buffer) == 3))
+        fertig = _warten_bis(lambda: a.angehalten or len(player.audio_buffer) == 3)
         time.sleep(0.3)  # eine Runde von _ablaufen
+        # Zuerst: Wer anhält, reiht das dritte Stück nie ein
+        self.assertFalse(a.angehalten)
+        self.assertTrue(fertig)
         player.zu_ende()
         faden.join(timeout=5)
         self.assertFalse(a.angehalten)
@@ -1542,6 +1555,107 @@ class Vorrang(unittest.TestCase):
 
 
 @unittest.skipUnless(ABHAENGIG, "numpy und soundfile fehlen")
+class Ausreden(unittest.TestCase):
+    """„Antworten ausreden lassen“: Ohne Schalterdatei redet eine laufende Antwort aus, der
+    Vorrang folgt direkt danach und vor wartenden fremden Antworten. Die Datei wirkt im
+    laufenden Betrieb, in beide Richtungen."""
+
+    S1, S2, S3 = Vorrang.S1, Vorrang.S2, Vorrang.S3
+
+    setUp = Vorrang.setUp
+    tearDown = Vorrang.tearDown
+    _auftrag = Vorrang._auftrag
+    _reihe = Vorrang._reihe
+    _ausgeben = Vorrang._ausgeben
+    _ohne_anhalten = Vorrang._ohne_anhalten
+
+    def test_vorgabe_haelt_vor_dem_naechsten_satz_nicht_an(self):
+        self.schalter.unlink()
+        self._ohne_anhalten(self._auftrag("a"), self._auftrag("b", "Frage.", vorrang=True))
+
+    def test_vorgabe_haelt_im_ablaufen_nicht_an_und_der_vorrang_folgt_zuerst(self):
+        self.schalter.unlink()
+        a, player = self._auftrag("a"), PufferPlayer()
+        faden = self._ausgeben(a, player)
+        self.assertTrue(_warten_bis(lambda: player.stream is not None))
+        player.anspielen()
+        c, b = self._auftrag("c"), self._auftrag("b", "Claude fragt.", vorrang=True)
+        self.dienst.auftraege.put(c)
+        self.dienst.auftraege.put(b)
+        time.sleep(3 * self.s.ABLAUF_RUNDE)
+        self.assertFalse(a.angehalten)
+        self.assertEqual(len(player.audio_buffer), 3)  # nichts zurückgenommen
+        player.zu_ende()
+        faden.join(timeout=5)
+        self.assertFalse(faden.is_alive())
+        self.assertFalse(a.ergebnis["abgebrochen"])
+        self.assertEqual(self._reihe(), [b, c])
+
+    def test_umschalten_auf_aus_haelt_an_waehrend_der_vorrang_schon_wartet(self):
+        self.schalter.unlink()
+        a, player = self._auftrag("a"), PufferPlayer()
+        faden = self._ausgeben(a, player)
+        self.assertTrue(_warten_bis(lambda: player.stream is not None))
+        player.anspielen()
+        self.dienst.auftraege.put(self._auftrag("b", "Claude fragt.", vorrang=True))
+        time.sleep(3 * self.s.ABLAUF_RUNDE)
+        self.assertFalse(a.angehalten)
+        ausreden_aus(self.ordner)
+        self.assertTrue(_warten_bis(lambda: a.angehalten))
+        player.zu_ende()
+        faden.join(timeout=5)
+
+    def test_umschalten_auf_an_verhindert_das_naechste_anhalten(self):
+        # setUp hat den Schalter auf aus gestellt; der Wechsel kommt, während Satz eins rechnet
+        a, player = self._auftrag("a"), PufferPlayer(startet_sofort=True)
+        b = self._auftrag("b", "Claude fragt.", vorrang=True)
+
+        def beim_rechnen(n):
+            if n == 1:
+                self.schalter.unlink()
+                self.dienst.auftraege.put(b)
+
+        faden = self._ausgeben(a, player, beim_rechnen)
+        _warten_bis(lambda: a.angehalten or len(player.audio_buffer) == 3)
+        time.sleep(2 * self.s.ABLAUF_RUNDE)
+        self.assertFalse(a.angehalten)
+        player.zu_ende()
+        faden.join(timeout=5)
+        self.assertEqual(self._reihe(), [b])
+
+    def test_stopp_ohne_eigene_auftraege_beendet_die_laufende_antwort(self):
+        # Der Ausweg, wenn eine lange Antwort die Rückfrage aufhält: Stopp trifft, was klingt
+        self.schalter.unlink()
+        a, player = self._auftrag("a"), PufferPlayer()
+        self.dienst.aktuell = a
+        faden = self._ausgeben(a, player)
+        self.assertTrue(_warten_bis(lambda: player.stream is not None))
+        b = self._auftrag("b", "Claude fragt.", vorrang=True)
+        self.dienst.auftraege.put(b)
+        self.assertEqual(self.dienst._stoppen("d", True), "aktuell")
+        faden.join(timeout=5)
+        self.assertFalse(faden.is_alive())
+        self.assertTrue(a.abbruch.is_set())
+        self.assertEqual(self._reihe(), [b])
+        self.assertTrue(self.dienst._uebernehmen(self.dienst.auftraege.get_nowait()))
+
+    def test_status_nennt_den_schalter(self):
+        self.assertIs(self.dienst._bearbeiten({"cmd": "status"})["ausreden"], False)
+        self.schalter.unlink()
+        self.assertIs(self.dienst._bearbeiten({"cmd": "status"})["ausreden"], True)
+
+    def test_gesperrter_ordner_gilt_als_an_und_wirft_nichts(self):
+        # Als root (Docker) sperrt chmod nichts, deshalb zählt nur, dass keine Ausnahme kommt
+        self.ordner.chmod(0)
+        try:
+            ausreden = self.s._ausreden()
+        finally:
+            self.ordner.chmod(0o700)
+        if os.geteuid():
+            self.assertTrue(ausreden)
+
+
+@unittest.skipUnless(ABHAENGIG, "numpy und soundfile fehlen")
 class Abloesen(unittest.TestCase):
     """Ein Auftrag mit abloesen (Stop, Rückfrage, Freigabe, Abbruch einer Sitzung) beendet die
     älteren Aufträge mit Vorrang derselben Quelle: Sie sind erledigt. Gewöhnliche Antworten,
@@ -1556,6 +1670,7 @@ class Abloesen(unittest.TestCase):
         self.s = sprechdienst
         self.dienst = sprechdienst.Dienst(Path(tempfile.gettempdir()) / "unbenutzt.sock", 60)
         self.ordner = Path(tempfile.mkdtemp(prefix="abloesen"))
+        ausreden_aus(self.ordner)
         patch = unittest.mock.patch.object(sprechdienst, "LETZTE_PCM", self.ordner / "letzte.pcm")
         patch.start()
         self.addCleanup(patch.stop)
@@ -1872,6 +1987,7 @@ class Ergebnis(unittest.TestCase):
         self.dienst = sprechdienst.Dienst(Path(tempfile.gettempdir()) / "unbenutzt.sock", 60)
         self.dienst.zustand = "bereit"
         self.ordner = Path(tempfile.mkdtemp(prefix="ergebnis"))
+        ausreden_aus(self.ordner)
         self.addCleanup(shutil.rmtree, self.ordner, ignore_errors=True)
         self.addCleanup(self.dienst.ende.set)
         self.datei = self.ordner / "sitzung.jsonl"
@@ -2195,6 +2311,7 @@ class MikrofonPause(unittest.TestCase):
         self.s = sprechdienst
         self.memos = Prozess(27998, "com.apple.VoiceMemos", "VoiceMemos")
         self.ordner = Path(tempfile.mkdtemp(prefix="mikrofon"))
+        ausreden_aus(self.ordner)
         self.addCleanup(shutil.rmtree, self.ordner, ignore_errors=True)
         werte = {"LETZTE_PCM": self.ordner / "letzte.pcm", "MIKROFON_RUNDE": 0.02,
                  "MIKROFON_PROZESSE": 0.05, "MIKROFON_ENTPRELLEN": 0.05,
@@ -2675,6 +2792,15 @@ class VorrangMitEchtemPlayer(unittest.TestCase):
     angespielten Satz durch einen Ausschnitt (neues Objekt) und entfernt einen ganz gespielten.
     Bricht ein Update von mlx-audio diese Annahmen, schlägt der Test an."""
 
+    def setUp(self):
+        import sprechdienst
+        ordner = Path(tempfile.mkdtemp(prefix="echterplayer"))
+        self.addCleanup(shutil.rmtree, ordner, ignore_errors=True)
+        ausreden_aus(ordner)
+        patch = unittest.mock.patch.object(sprechdienst, "LETZTE_PCM", ordner / "letzte.pcm")
+        patch.start()
+        self.addCleanup(patch.stop)
+
     def _fall(self, gespielt: int) -> tuple:
         import numpy as np
         import sprechdienst
@@ -2987,6 +3113,7 @@ class Solo(FremderVerlauf):
         super().setUp()
         self.datei = self.tmp / ".cache" / "stimmwerk" / self.s.SOLO_PROJEKTE
         self.datei.parent.mkdir(parents=True, exist_ok=True)
+        ausreden_aus(self.datei.parent)
         self.datei.write_text(f"{int(time.time()) + 600}\tDta agent\n", encoding="utf-8")
         patch = unittest.mock.patch.object(self.s, "LETZTE_PCM", self.datei.with_name("letzte.pcm"))
         patch.start()
@@ -4402,6 +4529,8 @@ class StromMitEchtemPlayer(unittest.TestCase):
     Ausschnitt (base), ein ganz gespielter fehlt. Vorrang nimmt nur Stücke zurück, deren Teile
     alle unverändert im Puffer liegen; die Pause bei belegtem Mikrofon erkennt ein Stück an
     jedem seiner Teile, auch am Ausschnitt."""
+
+    setUp = VorrangMitEchtemPlayer.setUp
 
     def _fall(self, gespielt: int):
         import numpy as np

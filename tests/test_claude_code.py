@@ -5737,6 +5737,108 @@ class Vorrat(unittest.TestCase):
         self.assertEqual(werte.get("vorratAusDatei"), self.c.VORRAT_AUS)
 
 
+class AusredenSchalter(unittest.TestCase):
+    """ausreden [an|aus] [--json]: „Antworten ausreden lassen“, ohne Datei an; der Name der Datei
+    wie im Dienst und in der App, und der Hinweis in pruefen."""
+
+    def setUp(self):
+        import claude_sprechen
+        self.c = claude_sprechen
+        self.tmp = Path(tempfile.mkdtemp(prefix="ausreden"))
+        self.addCleanup(shutil.rmtree, self.tmp)
+        self.datei = self.tmp / "stimmwerk" / "ausreden-aus"
+        patch = mock.patch.object(claude_sprechen, "player_sperre",
+                                  return_value=self.tmp / "stimmwerk" / "player.lock")
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def _aufruf(self, *argumente: str) -> tuple[int, str]:
+        aus = io.StringIO()
+        with mock.patch("sys.stdout", aus), mock.patch("sys.stderr", io.StringIO()):
+            try:
+                rc = self.c.ausreden_befehl(list(argumente))
+            except SystemExit as e:
+                rc = e.code
+        return rc, aus.getvalue()
+
+    def test_an_aus_und_lesen(self):
+        self.assertEqual(self._aufruf("--json"), (0, '{"ausreden": true}\n'))
+        self.assertEqual(self._aufruf("aus", "--json"), (0, '{"ausreden": false}\n'))
+        self.assertTrue(self.datei.exists())
+        self.assertEqual(self._aufruf(), (0, "Antworten ausreden lassen: aus\n"))
+        self.assertEqual(self._aufruf("an"), (0, "Antworten ausreden lassen: an\n"))
+        self.assertFalse(self.datei.exists())
+        self.assertEqual(self._aufruf("an", "--json"), (0, '{"ausreden": true}\n'))  # zweimal an
+        self.assertEqual(self._aufruf("weg"), (2, ""))
+
+    def test_nicht_schreibbar_ist_ein_fehler(self):
+        # Eine Datei, wo der Ordner sein müsste: scheitert auch als root
+        (self.tmp / "stimmwerk").write_text("", encoding="utf-8")
+        with self.assertLogs("claude_sprechen", "ERROR"):
+            self.assertEqual(self._aufruf("aus", "--json"), (1, ""))
+
+    def test_durch_main_mit_eigenem_home(self):
+        # Fehlte der Zweig in main(), endete der Aufruf still mit 0
+        umgebung = {"PATH": "/usr/bin:/bin", "HOME": str(self.tmp)}
+
+        def lauf(*argumente: str):
+            p = subprocess.run([sys.executable, "-B", str(SKRIPT), "ausreden", *argumente],
+                               stdin=subprocess.DEVNULL, text=True, capture_output=True,
+                               env=umgebung, timeout=30)
+            return p.returncode, p.stdout
+
+        self.assertEqual(lauf("aus", "--json"), (0, '{"ausreden": false}\n'))
+        self.assertTrue((self.tmp / ".cache" / "stimmwerk" / "ausreden-aus").exists())
+        self.assertEqual(lauf("an"), (0, "Antworten ausreden lassen: an\n"))
+        self.assertFalse((self.tmp / ".cache" / "stimmwerk" / "ausreden-aus").exists())
+        self.assertEqual(lauf("weg")[0], 2)
+
+    def _zeile(self, status: dict | None, ziel: str = "", windows: bool = False,
+               python: Path | None = Path("/kern/python3"), geraete: str = "") -> str | None:
+        with mock.patch.object(self.c, "WINDOWS", windows), \
+                mock.patch.object(self.c, "kern_python", return_value=python), \
+                mock.patch.dict(os.environ, {"SPRECHEN_GERAETE": geraete}):
+            return self.c._ausreden_pruefen(ziel, status)
+
+    def test_pruefen_bei_an(self):
+        alt = {"ok": True, "zustand": "bereit"}
+        self.assertIn("älter", self._zeile(alt))
+        self.assertIsNone(self._zeile({**alt, "ausreden": True}))
+        self.assertIsNone(self._zeile({"ok": True, "zustand": "aus"}))
+        self.assertIsNone(self._zeile(None))
+        self.assertIsNone(self._zeile(alt, windows=True))
+        self.assertIsNone(self._zeile(None, ziel="macmini"))
+        # Gerätewahl ohne dieses Gerät: Der Dienst rechnet hier, spielt aber nie selbst
+        self.assertIsNone(self._zeile(alt, geraete="macbook buero"))
+        self.assertIn("älter", self._zeile(alt, geraete="macbook hier"))
+
+    def test_pruefen_bei_aus(self):
+        self.datei.parent.mkdir()
+        self.datei.touch()
+        neu = {"ok": True, "zustand": "bereit", "ausreden": False}
+        for status in (neu, {"ok": True, "zustand": "bereit"}, {"ok": True, "zustand": "aus"}):
+            self.assertIn("unterbrechen laufende Antworten", self._zeile(status))
+        self.assertIn("unterbrechen laufende Antworten", self._zeile(neu, geraete="macbook hier"))
+        for lage in ({"ziel": "macmini"}, {"windows": True}, {"python": None},
+                     {"geraete": "macbook buero"}):
+            with self.subTest(lage):
+                self.assertIn("wirkt hier aber nicht", self._zeile(neu, **lage))
+
+    def test_dienst_und_app_nennen_dieselbe_datei(self):
+        import re
+        self.assertEqual(self.c.AUSREDEN_AUS, self.datei.name)
+        kennung = (SKRIPT.parent.parent.parent / "app" / "Quellen" / "Stimmwerk"
+                   / "Kennung.swift").read_text(encoding="utf-8")
+        werte = dict(re.findall(r'static let (\w+) = "([^"]*)"', kennung))
+        self.assertEqual(werte.get("ausredenAusDatei"), self.c.AUSREDEN_AUS)
+        if importlib.util.find_spec("numpy") and importlib.util.find_spec("soundfile"):
+            sys.path.insert(0, str(SKRIPT.parent.parent.parent / "werkzeuge"))
+            import sprechdienst
+            self.assertEqual(sprechdienst.AUSREDEN_AUS, self.c.AUSREDEN_AUS)
+            mock.patch.stopall()
+            self.assertEqual(sprechdienst.LETZTE_PCM.parent, self.c.player_sperre().parent)
+
+
 class Mikrofon(unittest.TestCase):
     """mikrofon [an|aus] [--json]: der Schalter der Pause bei belegtem Mikrofon neben
     player.lock, die Ausnahmeliste nur aus der Einstellungsdatei und die Zeile in pruefen."""
