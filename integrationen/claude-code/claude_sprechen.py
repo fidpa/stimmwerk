@@ -114,9 +114,10 @@ steht in README.md daneben; hier nur das Nötigste zum Lesen des Codes:
   alles noch so ist. Eingetragen werden das Python und das Skript, mit denen der Befehl läuft,
   hinter einem Schutz, der den Hook still enden lässt, wenn Python oder Skript fehlen (etwa nach
   dem Löschen der App); eigene Einträge ohne ihn bekommen ihn nachträglich (Aktion
-  „geschützt“). Einträge anderer Installationen ändert nur --umstellen, und darin nur
-  Python und Skript; andere Hooks, Präfixe und Felder bleiben. Ein Befehl, der mehr aufruft als
-  dieses Skript, bleibt unberührt und ist ein Konflikt. Vor dem Schreiben entsteht eine
+  „geschützt“), und ein falscher Unterbefehl wird ersetzt („berichtigt“). Einträge anderer
+  Installationen ändert nur --umstellen; andere Hooks, Präfixe und Felder bleiben. Muss ein Befehl
+  weg oder anders lauten, der mehr aufruft als dieses Skript, bleibt er unberührt und ist ein
+  Konflikt. Vor dem Schreiben entsteht eine
   Sicherung; ein Symlink settings.json bleibt ein Symlink. Zwei Aufrufe laufen nacheinander
   (EINRICHTEN_SPERRE), und schreibt Claude Code dazwischen, bricht der Aufruf ab.
 - einstellen schreibt eine Zeile in die Einstellungsdatei und meldet, wenn settings.json den
@@ -910,6 +911,10 @@ FERN_STUMM_LESEN = f"if [ -e {FERN_STUMM} ]; then echo {STUMM} $(sed -n 1,2p {FE
 FERN_PLAYER_NAME = (FERN_PATH + re.sub(r"exec (\S+)[^;]*;", r"printf %s \1;", SPIELER_WAHL)
                     + f"; if {SPERRE_DA}; then echo ' mit Sperre'; "
                     "else echo ' ohne Sperre (kein python3)'; fi")
+# Halbe Emoji in JSON von Claude Code (json_lesen). Die zweite Suche läuft über den rohen Text und
+# spart bei fast jeder Zeile eines Transkripts den Gang durch die Werte
+SURROGAT = re.compile(r"[\ud800-\udfff]")
+SURROGAT_MOEGLICH = re.compile(r"\\u[dD][89a-fA-F]|[\ud800-\udfff]")
 # Einträge in settings.json und der Unterbefehl, den jedes Ereignis aufruft
 HOOKS = {"Stop": "stop", "UserPromptSubmit": "prompt", "SessionStart": "start",
          "Notification": "notification", "PreToolUse": "frage", "PermissionRequest": "freigabe",
@@ -977,6 +982,25 @@ def _ohne_codebloecke(text: str) -> str:
         else:
             teile.append(zeile)
     return "".join(teile)
+
+
+def _ohne_surrogate(wert: object) -> object:
+    if isinstance(wert, str):
+        return SURROGAT.sub("", wert)
+    if isinstance(wert, list):
+        return [_ohne_surrogate(w) for w in wert]
+    if isinstance(wert, dict):
+        return {k: _ohne_surrogate(w) for k, w in wert.items()}
+    return wert
+
+
+def json_lesen(text: str) -> object:
+    """JSON von Claude Code (Eingabe eines Hooks, Zeile eines Transkripts) ohne einzelne
+    Surrogate in den Werten. Ein halbes Emoji (\\ud83d ohne das zweite Zeichen) lässt sich nicht
+    als UTF-8 schreiben, und der Hook endete mit einem Traceback statt mit der Antwort. Eingabe
+    und Transkript müssen es beide verlieren: Freigaben vergleichen ihre Aufrufe."""
+    wert = json.loads(text)
+    return _ohne_surrogate(wert) if SURROGAT_MOEGLICH.search(text) else wert
 
 
 def _marke_treffer(antwort: str, muster: re.Pattern = MARKE) -> re.Match | None:
@@ -3354,7 +3378,7 @@ def anzeige_befehl() -> int:
     endet immer mit 0, damit Claude Code bei jedem Fehler das Original zeigt. Einen Zwischensatz
     gibt er danach an einen eigenen Prozess (zwischensatz_anstossen)."""
     try:
-        eingabe = json.load(sys.stdin)
+        eingabe = json_lesen(sys.stdin.read())
     except ValueError:
         return 0
     try:
@@ -4780,7 +4804,7 @@ def _zug_rueckwaerts(transcript: str, fenster: int = ZUG_FENSTER):
         zeilen = datei.read().split(b"\n")
     for zeile in reversed(zeilen):
         try:
-            eintrag = json.loads(zeile.decode("utf-8", errors="replace"))
+            eintrag = json_lesen(zeile.decode("utf-8", errors="replace"))
         except ValueError:
             continue  # auch die angeschnittene erste Zeile des Fensters
         if not isinstance(eintrag, dict):
@@ -4926,7 +4950,7 @@ def aufrufe_der_freigabe(datei: str, eingabe: dict, start_ms: int) -> list[str]:
         if b'"tool_use"' not in zeile and b'"tool_result"' not in zeile:
             continue
         try:
-            eintrag = json.loads(zeile.decode("utf-8", errors="replace"))
+            eintrag = json_lesen(zeile.decode("utf-8", errors="replace"))
         except ValueError:
             continue  # auch die angeschnittene erste Zeile des Fensters
         nachricht = eintrag.get("message") if isinstance(eintrag, dict) else None
@@ -6016,15 +6040,18 @@ def _wort(roh: str) -> str:
 
 
 def _schutz(woerter: list[tuple[str, int, int]]) -> int:
-    """Zahl der Wörter des Schutzes, den hook_befehl vorn setzt, sonst 0:
-    [ -x PYTHON ] [&& [ -f SKRIPT ]] || exit 0 ;"""
+    """Zahl der Wörter des Schutzes, den hook_befehl oder mit_schutz vorn setzt, sonst 0:
+    [ -x PYTHON ] || exit 0 ;  oder  [ -x PYTHON ] && [ -f SKRIPT ] || exit 0 ;  oder
+    [ -f SKRIPT ] || exit 0 ;"""
     w = [x[0] for x in woerter]
-    if w[:2] != ["[", "-x"] or w[3:4] != ["]"]:
-        return 0
-    k = 4
-    if w[k:k + 3] == ["&&", "[", "-f"] and w[k + 4:k + 5] == ["]"]:
-        k += 5
-    return k + 4 if w[k:k + 4] == ["||", "exit", "0", ";"] else 0
+    k = 0
+    if w[:2] == ["[", "-x"] and w[3:4] == ["]"]:
+        k = 4
+        if w[k:k + 3] == ["&&", "[", "-f"] and w[k + 4:k + 5] == ["]"]:
+            k += 5
+    elif w[:2] == ["[", "-f"] and w[3:4] == ["]"] and _wort(w[2]).endswith(SKRIPT_ENDUNG):
+        k = 4  # nur mit diesem Skript: Eine andere Datei prüft der Nutzer selbst
+    return k + 4 if k and w[k:k + 4] == ["||", "exit", "0", ";"] else 0
 
 
 def eintrag_zerlegen(ereignis: str, gruppe: int, hook: int, befehl: str,
@@ -6127,11 +6154,14 @@ def hook_befehl(unterbefehl: str, praefix: str = "") -> str:
 def mit_schutz(e: Eintrag) -> str | None:
     """Befehl eines eigenen Eintrags mit dem Schutz vorn, für Python und Skript, die er schon
     aufruft; der Rest bleibt Text, wie er war. None, wenn er ihn schon hat oder keiner möglich
-    ist (Exec-Form ohne Shell). Ein Schutz nur mit [ -x PYTHON ] aus früheren Fassungen wird
-    ersetzt: Fehlt nur das Skript, endete der Hook sonst mit Exit 2."""
+    ist (Exec-Form ohne Shell). Zwei Formen aus früheren Fassungen werden ersetzt: Nur mit
+    [ -x PYTHON ] endete der Hook mit Exit 2, wenn das Skript fehlt, und [ -x python3 ] ohne
+    Pfad prüft eine Datei im Ordner des Projekts, der Hook endete also immer still."""
     woerter = _woerter(e.befehl)
     n = _schutz(woerter)
-    if e.exec_form or (n and woerter[4][0] == "&&"):
+    schutz = [text for text, _, _ in woerter[:n]]
+    ohne_pfad = schutz[1:2] == ["-x"] and PYTHON_NAME.fullmatch(_wort(schutz[2]))
+    if e.exec_form or ("-f" in schutz and not ohne_pfad):
         return None
     # Python und Skript als Rohtext, wie der Aufruf sie schreibt: Neu gequotet bliebe ein ~ oder
     # $HOME ungeöffnet, der Schutz schlüge immer an, und der Hook endete jedes Mal still
@@ -6140,9 +6170,29 @@ def mit_schutz(e: Eintrag) -> str | None:
         for name, wert in (("python", e.python), ("skript", e.skript)):
             if wert and name not in roh and _wort(text) == wert:
                 roh[name] = text
-    pruefen = [f"[ -x {roh['python']} ]"] if "python" in roh else []
+    pruefen = []
+    if PYTHON_NAME.fullmatch(e.python):
+        # Ohne Pfad gilt der Suchpfad. Steht vor dem Aufruf mehr als Zuweisungen oder eine an
+        # PATH, kann er dort ein anderer sein als im Schutz; dann prüft der nur das Skript
+        davor = e.befehl[e.anfang:e.aufruf[0]].strip()
+        if davor == e.praefix and not re.search(r"(?<!\w)PATH=", davor):
+            pruefen.append(f'[ -x "$(command -v {e.python})" ]')
+    elif "python" in roh:
+        pruefen.append(f"[ -x {roh['python']} ]")
     pruefen.append(f"[ -f {roh.get('skript', shlex.quote(e.skript))} ]")
     return " && ".join(pruefen) + " || exit 0; " + e.befehl[e.anfang:]
+
+
+def mit_unterbefehl(e: Eintrag) -> Eintrag | None:
+    """Der Eintrag mit dem Unterbefehl, den sein Ereignis braucht (HOOKS); None, wenn er einen
+    anderen hat und mehr enthält als den Aufruf oder in der Exec-Form steht. „Stop“ statt „stop“
+    übergeht main() still: Der Hook liefe jedes Mal, ohne etwas zu tun."""
+    richtig = HOOKS[e.ereignis]
+    if e.unterbefehl == richtig:
+        return e
+    if not e.einfach or e.exec_form:
+        return None
+    return eintrag_zerlegen(e.ereignis, e.gruppe, e.hook, f"{e.befehl[:e.aufruf[1]]} {richtig}")
 
 
 def umgestellt(e: Eintrag) -> str:
@@ -6289,11 +6339,11 @@ def plan_eintragen(daten: dict, ereignisse: list[str],
     schritte: list[dict] = []
     konflikte: list[str] = []
     beruehrt: set[tuple[str, int]] = set()
-    vorhanden = eintraege(neu)
+    # Der richtige Unterbefehl zuerst: Von mehreren Einträgen bleibt der erste
+    vorhanden = sorted(eintraege(neu), key=lambda e: e.unterbefehl != HOOKS.get(e.ereignis))
     # Ein neuer StopFailure-Eintrag spricht wie Stop und braucht dessen Variablen davor
     # (Fernbetrieb, Gerätewahl); sonst spielte er lokal, und pruefen meldete die Abweichung
-    stop_praefix = next((e.praefix for e in vorhanden
-                         if e.ereignis == "Stop" and e.unterbefehl == HOOKS["Stop"]), "")
+    stop_praefix = next((e.praefix for e in vorhanden if e.ereignis == "Stop"), "")
     for ereignis in ereignisse:
         hier = [e for e in vorhanden if e.ereignis == ereignis]
         eigene = [e for e in hier if e.eigen]
@@ -6304,25 +6354,29 @@ def plan_eintragen(daten: dict, ereignisse: list[str],
             continue
         # Zwei Einträge hießen: jede Antwort doppelt. Einer bleibt oder wird umgestellt, die
         # übrigen fallen weg
+        erster = (eigene + fremde)[0] if hier else None
+        berichtigt = mit_unterbefehl(erster) if erster else None
+        if erster and not berichtigt:
+            konflikte.append(f"{ereignis}: {erster.befehl} ruft „{erster.unterbefehl}“ auf statt "
+                             f"„{HOOKS[ereignis]}“; von Hand ändern")
+            continue
         if eigene:
             # Ein eigener Eintrag ohne Schutz (von Hand oder vor v0.21.0 eingetragen) bekommt ihn
-            geschuetzt = mit_schutz(eigene[0])
-            if geschuetzt is None:
-                schritte.append({"ereignis": ereignis, "aktion": "vorhanden",
-                                 "befehl": eigene[0].befehl})
+            befehl = mit_schutz(berichtigt) or berichtigt.befehl
+            if befehl == erster.befehl:
+                aktion = "vorhanden"
             else:
-                hooks[ereignis][eigene[0].gruppe]["hooks"][eigene[0].hook]["command"] = geschuetzt
-                schritte.append({"ereignis": ereignis, "aktion": "geschützt",
-                                 "befehl": geschuetzt})
+                aktion = "geschützt" if berichtigt is erster else "berichtigt"
+                hooks[ereignis][erster.gruppe]["hooks"][erster.hook]["command"] = befehl
+            schritte.append({"ereignis": ereignis, "aktion": aktion, "befehl": befehl})
             ueberzaehlig = eigene[1:] + fremde
         elif fremde:
-            erster = fremde[0]
             if erster.exec_form:
                 konflikte.append(f"{ereignis}: {erster.befehl} steht als command mit args da; "
                                  "von Hand umstellen")
             else:
                 hook = hooks[ereignis][erster.gruppe]["hooks"][erster.hook]
-                hook["command"] = umgestellt(erster)
+                hook["command"] = umgestellt(berichtigt)
                 schritte.append({"ereignis": ereignis, "aktion": "umgestellt",
                                  "befehl": hook["command"]})
             ueberzaehlig = fremde[1:]
@@ -6742,7 +6796,7 @@ def main() -> int:
         _aus_settings()
         _UHR = Stoppuhr()
         try:
-            zwischendurch(json.load(sys.stdin))
+            zwischendurch(json_lesen(sys.stdin.read()))
         except (OSError, ValueError, AttributeError) as e:
             log.error("Zwischensatz gescheitert: %s", e)
         return 0
@@ -6805,7 +6859,7 @@ def main() -> int:
         _UHR = Stoppuhr()
 
     try:
-        eingabe = json.load(sys.stdin)
+        eingabe = json_lesen(sys.stdin.read())
     except ValueError:
         eingabe = {}
     if not isinstance(eingabe, dict):

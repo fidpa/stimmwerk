@@ -6,6 +6,22 @@ dokumentiert.
 Das Format orientiert sich an [Keep a Changelog](https://keepachangelog.com/de/1.1.0/),
 und dieses Projekt folgt [Semantic Versioning](https://semver.org/lang/de/).
 
+## [0.60.1] - 2026-12-27: Der Installer schaltet keine Hooks mehr stumm
+
+### Behoben
+
+- **`eintragen` machte Hooks mit `python3` ohne Pfad stumm.** Der Schutz davor suchte Python im Ordner
+  des Projekts statt im Suchpfad, der Hook endete still, und keine Antwort klang mehr. So steht der
+  Aufruf in der Anleitung für den Fernbetrieb. Wer betroffen ist, führt `eintragen --anwenden` mit
+  denselben Optionen noch einmal aus, das repariert die Einträge.
+- **`eintragen` erkannte zwei Formen von Einträgen nicht richtig.** Rief ein Hook das Skript ohne Python
+  davor auf, legte jeder weitere Lauf einen neuen Hook daneben. Ein falscher Unterbefehl, etwa `Stop`
+  statt `stop`, galt als „Nichts zu tun“, obwohl der Hook nie sprach. Jetzt wird er berichtigt. Ruft der
+  Eintrag noch etwas anderes auf oder steht er mit `args` da, meldet `eintragen` einen Konflikt.
+- **Ein halbes Emoji machte die Antwort stumm.** Stand in der Antwort nur eine Hälfte des Zeichens
+  (`\ud83d`), brach der Hook ab. Er lässt sie jetzt weg, auch in Rückfragen, Freigaben und
+  Zwischensätzen.
+
 ## [0.60.0] - 2026-12-27: Hörbücher mit saubereren Satzenden und Prüfung jedes Stücks
 
 ### Hinzugefügt
@@ -2092,6 +2108,7 @@ es die Referenz bei jedem Satz neu kodiert.
 - **Test der Hörfassung** mit einem selbst erzeugten Test-PDF und erwarteter Ausgabe von
   `hoerfassung.py` und `pruefen.py`, als eigener Job in der CI
 
+[0.60.1]: https://github.com/fidpa/stimmwerk/releases/tag/v0.60.1
 [0.60.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.60.0
 [0.59.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.59.0
 [0.58.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.58.0

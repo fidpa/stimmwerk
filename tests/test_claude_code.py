@@ -909,8 +909,9 @@ class Hook(unittest.TestCase):
 
     def _transkript(self, *eintraege: dict) -> str:
         datei = self.tmp / "sitzung.jsonl"
+        # Ein halbes Emoji steht wie bei Claude Code als \ud83d da
         datei.write_text("".join(json.dumps(e, ensure_ascii=False) + "\n" for e in eintraege),
-                         encoding="utf-8")
+                         encoding="utf-8", errors="backslashreplace")
         return str(datei)
 
     @staticmethod
@@ -1343,6 +1344,42 @@ class Hook(unittest.TestCase):
         self.assertTrue(self._warten("frage", "AskUserQuestion", FARBE, START, eingabe, marke)
                         .startswith("Zwei Wege. Claude fragt:"))
         self.assertLess(time.monotonic() - beginn, 2.5)
+
+    def test_halbes_emoji_macht_nichts_stumm(self):
+        # Ein einzelnes Surrogat lässt sich nicht als UTF-8 schreiben: Der Hook endete mit
+        # Traceback. Ein ganzes Emoji besteht im JSON aus zwei und bleibt
+        halb, ganz = "\ud83d", "\U0001f600"
+        rc, aufruf = self._lauf("stop", {"last_assistant_message":
+            f"Text {halb}\n<!-- sprechen: Der Test {halb} ist fertig {ganz}. -->"})
+        self.assertEqual((rc, aufruf.split("\n", 1)[1]), (0, f"Der Test ist fertig {ganz}."))
+        rc, _ = self._lauf("prompt", {"session_id": "abc", "prompt": f"Psst {halb}"})
+        self.assertEqual(rc, 0)
+        # Aus dem Transkript, und in der Frage selbst
+        marke = {"type": "assistant", "message": {"role": "assistant", "content": [
+            {"type": "text", "text": f"<!-- sprechen: Zwei {halb} Wege. -->"}]}}
+        werte = json.loads(json.dumps(FARBE))
+        werte["questions"][0]["question"] = f"Welche {halb}Farbe?"
+        eingabe = {"type": "user", "message": {"role": "user", "content": "Weiter"}}
+        self.assertEqual(self._warten("frage", "AskUserQuestion", werte, START, eingabe, marke),
+                         "Zwei Wege. Claude fragt: Welche Farbe? Erstens: Rot, empfohlen. "
+                         "Zweitens: Blau.")
+
+    def test_halbes_emoji_im_aufruf_wird_im_transkript_gefunden(self):
+        # Hook-Eingabe und Transkript verlieren es beide, sonst passten sie nicht mehr zusammen
+        import claude_sprechen
+        befehl = {"command": "echo \ud83d", "liste": ["\ude00"]}
+        zeit = datetime.datetime.now(datetime.timezone.utc)
+        pfad = self.tmp / "t.jsonl"
+        pfad.write_text(json.dumps({
+            "type": "assistant", "timestamp": zeit.isoformat(),
+            "message": {"content": [{"type": "tool_use", "id": "toolu_1", "name": "Bash",
+                                     "input": befehl}]}}) + "\n", encoding="utf-8")
+        eingabe = claude_sprechen.json_lesen(
+            json.dumps({"tool_name": "Bash", "tool_input": befehl}))
+        self.assertEqual(eingabe["tool_input"], {"command": "echo ", "liste": [""]})
+        self.assertTrue(claude_sprechen.werkzeug_im_zug(str(pfad), eingabe))
+        self.assertEqual(list(claude_sprechen.aufrufe_der_freigabe(
+            pfad, eingabe, int(zeit.timestamp() * 1000))), ["toolu_1"])
 
     def test_frage_mit_nummerierten_optionen(self):
         self.assertEqual(self._warten("frage", "AskUserQuestion", FARBE),
@@ -4961,6 +4998,12 @@ class Zwischensatz(unittest.TestCase):
         dienst = (SKRIPT.parents[2] / "werkzeuge" / "sprechdienst.py").read_text(encoding="utf-8")
         self.assertIn(f"\nZWISCHEN_HOECHSTENS = {self.c.ZWISCHEN_HOECHSTENS}\n", dienst)
 
+    def test_halbes_emoji_im_zwischensatz(self):
+        lauf = self._lauf("zwischendurch", self._eingabe(
+            delta="Los \ud83d\n<!-- zwischendurch: Ich sehe \ud83d nach. -->"))
+        self.assertEqual((lauf.returncode, "Traceback" in lauf.stderr), (0, False), lauf.stderr)
+        self.assertTrue(self._aufruf().endswith("Ich sehe nach."))
+
 
 class Einrichtung(unittest.TestCase):
     """eintragen, austragen und einstellen gegen settings.json in einem eigenen
@@ -5420,7 +5463,10 @@ class Einrichtung(unittest.TestCase):
                 (f'export SPRECHEN_GERAETE="hier mb"; /alt/.venv/bin/python {alt} stop',
                  'export SPRECHEN_GERAETE="hier mb"; '),
                 (f"cd /tmp && nice -n 5 /alt/.venv/bin/python {alt} stop", "cd /tmp && nice -n 5 "),
-                (f"(cd /tmp; /alt/.venv/bin/python {alt} stop)", "(cd /tmp; ")):
+                (f"(cd /tmp; /alt/.venv/bin/python {alt} stop)", "(cd /tmp; "),
+                # Prüft der Nutzer selbst eine Datei, ist das nicht der Schutz
+                (f"[ -f /tmp/an ] || exit 0; /alt/.venv/bin/python {alt} stop",
+                 "[ -f /tmp/an ] || exit 0; ")):
             e = claude_sprechen.eintrag_zerlegen("Stop", 0, 0, befehl)
             neu = claude_sprechen.umgestellt(e)
             self.assertIn(bleibt, neu)
@@ -5473,6 +5519,57 @@ class Einrichtung(unittest.TestCase):
         self.assertEqual([s["aktion"] for s in zweiter["schritte"] if s["ereignis"] == "Stop"],
                          ["vorhanden"])
 
+    def test_falscher_unterbefehl_wird_berichtigt(self):
+        # argparse übergeht „Stop“ still: Der Hook liefe bei jeder Antwort und spräche nie
+        for alt, neu, aktion in (
+                (f"SPRECHEN_LAUTER=6 {sys.executable} {SKRIPT} Stop",
+                 f"SPRECHEN_LAUTER=6 {sys.executable} {SKRIPT} stop", "berichtigt"),
+                (f"{sys.executable} {SKRIPT}", f"{sys.executable} {SKRIPT} stop", "berichtigt"),
+                (f"{sys.executable} {SKRIPT} stop", f"{sys.executable} {SKRIPT} stop",
+                 "geschützt")):
+            with self.subTest(alt=alt):
+                self._schreiben({"hooks": {"Stop": [{"hooks": [
+                    {"type": "command", "async": True, "command": alt}]}]}})
+                for erwartet in (aktion, "vorhanden"):
+                    rc, ergebnis = self._json("eintragen", "--anwenden")
+                    self.assertEqual(rc, 0, ergebnis)
+                    self.assertEqual([s["aktion"] for s in ergebnis["schritte"]
+                                      if s["ereignis"] == "Stop"], [erwartet])
+                hooks = json.loads(self.settings.read_text(encoding="utf-8"))["hooks"]
+                hook, = hooks["Stop"][0]["hooks"]
+                self.assertTrue(hook["command"].endswith(f"exit 0; {neu}"), hook["command"])
+                self.assertTrue(hook["async"])
+                # StopFailure spricht wie Stop und übernimmt dessen Variablen
+                self.assertEqual("SPRECHEN_LAUTER=6 " in hooks["StopFailure"][0]["hooks"][0][
+                    "command"], "SPRECHEN_LAUTER=6 " in alt)
+
+    def test_falscher_unterbefehl_neben_dem_richtigen(self):
+        # Es bleibt der richtige mit seinem Präfix, gleich an welcher Stelle er steht
+        falsch, richtig = (f"{v}{sys.executable} {SKRIPT} {u}"
+                           for v, u in (("", "Stop"), ("SPRECHEN_LAUTER=6 ", "stop")))
+        self._schreiben({"hooks": {"Stop": [{"hooks": [
+            {"type": "command", "command": b} for b in (falsch, richtig)]}]}})
+        self.assertEqual(self._json("eintragen", "--anwenden")[0], 0)
+        hook, = json.loads(self.settings.read_text(encoding="utf-8"))["hooks"]["Stop"][0]["hooks"]
+        self.assertTrue(hook["command"].endswith(richtig), hook["command"])
+
+    def test_falscher_unterbefehl_in_fremdem_befehl_ist_ein_konflikt(self):
+        for hook in ({"command": f"{sys.executable} {SKRIPT} Stop; echo ok"},
+                     {"command": sys.executable, "args": [str(SKRIPT), "Stop"]}):
+            with self.subTest(hook=hook):
+                text = self._schreiben({"hooks": {"Stop": [{"hooks": [
+                    {"type": "command", **hook}]}]}})
+                rc, ergebnis = self._json("eintragen", "--anwenden")
+                self.assertEqual((rc, len(ergebnis["konflikte"])), (1, 1), ergebnis)
+                self.assertEqual(self.settings.read_text(encoding="utf-8"), text)
+
+    def test_umstellen_berichtigt_den_unterbefehl(self):
+        self._schreiben({"hooks": {"Stop": [{"hooks": [{"type": "command", "command":
+            "python3 /alt/integrationen/claude-code/claude_sprechen.py Stop"}]}]}})
+        self.assertEqual(self._json("eintragen", "--umstellen", "--anwenden")[0], 0)
+        hook, = json.loads(self.settings.read_text(encoding="utf-8"))["hooks"]["Stop"][0]["hooks"]
+        self.assertTrue(hook["command"].endswith(f"{SKRIPT} stop"), hook["command"])
+
     def test_schutz_nimmt_pfade_wie_geschrieben(self):
         # ~ und $HOME bleiben ungequotet, sonst prüfte der Schutz einen Pfad, den es nie gibt
         import claude_sprechen
@@ -5488,6 +5585,62 @@ class Einrichtung(unittest.TestCase):
                          f"[ -x /p/python ] && [ -f {skript} ] || exit 0; /p/python {skript} stop")
         self.assertIsNone(claude_sprechen.mit_schutz(
             claude_sprechen.eintrag_zerlegen("Stop", 0, 0, claude_sprechen.mit_schutz(alt))))
+
+    def test_schutz_findet_python_ohne_pfad_im_suchpfad(self):
+        # [ -x python3 ] prüfte eine Datei im Ordner des Projekts: Der Hook endete still, und
+        # die Sprachausgabe blieb stumm
+        import claude_sprechen
+        with tempfile.TemporaryDirectory() as t:
+            ordner = Path(t).resolve()
+            skript = ordner / "integrationen" / "claude-code" / "claude_sprechen.py"
+            python = ordner / "bin" / "python3"
+            for datei in (skript, python):
+                datei.parent.mkdir(parents=True)
+            skript.touch()
+            python.write_text("#!/bin/sh\necho lief\n", encoding="utf-8")
+            python.chmod(0o755)
+            (ordner / "leer").mkdir()
+            (ordner / "umgebung").write_text(f"PATH={python.parent}\n", encoding="utf-8")
+            mit, ohne = str(python.parent), str(ordner / "leer")
+            for befehl, suchpfad, erwartet in (
+                    (f"python3 {skript} stop", mit, "lief\n"),
+                    (f"python3 {skript} stop", ohne, ""),
+                    (f"SPRECHEN_ENTFERNT=mac 'python3' {skript} stop", mit, "lief\n"),
+                    # Der Schutz früherer Fassungen wird repariert
+                    (f"[ -x python3 ] && [ -f {skript} ] || exit 0; python3 {skript} stop",
+                     mit, "lief\n"),
+                    # Den Suchpfad setzt erst der Befehl selbst, der Schutz sieht ihn nicht
+                    (f"PATH={mit} python3 {skript} stop", ohne, "lief\n"),
+                    (f"export PATH={mit}; python3 {skript} stop", ohne, "lief\n"),
+                    (f". {ordner}/umgebung; python3 {skript} stop", ohne, "lief\n")):
+                with self.subTest(befehl=befehl, suchpfad=suchpfad):
+                    neu = claude_sprechen.mit_schutz(
+                        claude_sprechen.eintrag_zerlegen("Stop", 0, 0, befehl))
+                    lauf = subprocess.run(["/bin/sh", "-c", neu], capture_output=True, text=True,
+                                          cwd=ohne, env={"PATH": suchpfad}, timeout=10)
+                    self.assertEqual((lauf.returncode, lauf.stdout, lauf.stderr),
+                                     (0, erwartet, ""), neu)
+                    # Der nächste Lauf erkennt ihn und ändert nichts mehr
+                    e = claude_sprechen.eintrag_zerlegen("Stop", 0, 0, neu)
+                    self.assertEqual((e.skript, e.unterbefehl), (str(skript), "stop"))
+                    self.assertIsNone(claude_sprechen.mit_schutz(e))
+
+    def test_eintragen_zweimal_ergibt_einen_eintrag(self):
+        # Erkennt der zweite Lauf den Schutz des ersten nicht, spräche jede Antwort doppelt
+        for alt in (f"python3 {SKRIPT} stop", f"PATH=/x:$PATH python3 {SKRIPT} stop",
+                    f"{SKRIPT} stop"):
+            with self.subTest(alt=alt):
+                self._schreiben({"hooks": {"Stop": [{"hooks": [
+                    {"type": "command", "command": alt}]}]}})
+                for aktion in ("geschützt", "vorhanden"):
+                    rc, ergebnis = self._json("eintragen", "--anwenden")
+                    self.assertEqual(rc, 0, ergebnis)
+                    self.assertEqual([s["aktion"] for s in ergebnis["schritte"]
+                                      if s["ereignis"] == "Stop"], [aktion])
+                gruppen = json.loads(self.settings.read_text(encoding="utf-8"))["hooks"]["Stop"]
+                befehle = [h["command"] for g in gruppen for h in g["hooks"]]
+                self.assertEqual(len(befehle), 1)
+                self.assertTrue(befehle[0].endswith(f"exit 0; {alt}"), befehle[0])
 
     def test_eintrag_von_windows_wird_erkannt(self):
         # So schreibt eintragen unter Windows: python.exe und Pfade mit /
