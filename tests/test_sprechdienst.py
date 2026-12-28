@@ -4509,6 +4509,124 @@ class Streamen(unittest.TestCase):
         self.assertEqual(player.starts, 2)
         self.assertAlmostEqual(player.luecken, 0.25, delta=0.05)
 
+    def _mit_vergleich(self, vektor=None):
+        """Vergleich mit der Stimme an: Pegel 0,5 ist die eigene, alles andere fremd."""
+        np = self.np
+        self.dienst.stimme_pruefen = True
+
+        def nach_pegel(model, audio):
+            laut = float(np.abs(audio).max()) if audio.ndim else 0.5
+            return np.array([1.0, 0.0] if abs(laut - 0.5) < 0.01 else [0.9, 0.436])
+
+        for name, ersatz in (("stimmvektor", vektor or nach_pegel),
+                             ("stimmen_mitte", lambda model: np.zeros(2))):
+            patch = unittest.mock.patch.object(self.s.qwen, name, side_effect=ersatz)
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def _fassungen(self, *pegel):
+        """Quelle, die je Aufruf die nächste Fassung liefert; geschlossen zählt die Enden."""
+        self.gerechnet, self.geschlossen = 0, 0
+
+        def quelle(satz):
+            wert = pegel[self.gerechnet]
+            self.gerechnet += 1
+            try:
+                yield from self._bloecke(self._ton(wert=wert))
+            finally:
+                self.geschlossen += 1
+
+        return quelle
+
+    def test_fremder_anfang_klingt_nie(self):
+        self._mit_vergleich()
+        eingereiht, zeile = self._sprechen(self._auftrag(), self._fassungen(0.2, 0.5))
+        ton = self.np.concatenate(eingereiht)
+        self.assertFalse((abs(ton - 0.2) < 0.01).any())
+        self.assertEqual(int((abs(ton - 0.5) < 0.01).sum()), 48000)  # ganz und nur einmal
+        self.assertEqual((self.gerechnet, self.geschlossen), (2, 2))
+        self.assertEqual((len(zeile["stimme_fremd"]), len(zeile["stimme"])), (1, 1))
+        self.assertEqual(zeile["grund"], "fertig")
+
+    def test_eigene_stimme_ohne_zweite_fassung(self):
+        self._mit_vergleich()
+        _, zeile = self._sprechen(self._auftrag(), self._fassungen(0.5))
+        self.assertEqual(self.gerechnet, 1)
+        self.assertNotIn("stimme_fremd", zeile)
+
+    def test_lauter_fremde_fassungen_die_letzte_klingt_und_die_stimme_ist_ausgenommen(self):
+        self._mit_vergleich()
+        eingereiht, zeile = self._sprechen(self._auftrag(), self._fassungen(0.2, 0.3, 0.4))
+        self.assertAlmostEqual(float(self.np.concatenate(eingereiht).max()), 0.4, places=5)
+        self.assertEqual((len(zeile["stimme_fremd"]), zeile["grund"]), (3, "fertig"))
+        self._sprechen(self._auftrag(), self._fassungen(0.2))
+        self.assertEqual(self.gerechnet, 1)
+
+    def test_gescheiterter_vergleich_laesst_den_satz_klingen(self):
+        def kaputt(model, audio):
+            raise RuntimeError("Encoder fehlt")
+
+        self._mit_vergleich(kaputt)
+        eingereiht, zeile = self._sprechen(self._auftrag(), self._fassungen(0.2))
+        self.assertGreater(len(eingereiht), 2)
+        self.assertEqual(zeile["grund"], "fertig")
+        self.assertFalse(self.dienst.stimme_pruefen)
+
+    def test_abbruch_waehrend_des_vergleichs(self):
+        self._mit_vergleich()
+        auftrag = self._auftrag()
+
+        def quelle(satz):
+            self.gerechnet = getattr(self, "gerechnet", 0) + 1
+            for nummer, block in enumerate(self._bloecke(self._ton(wert=0.2))):
+                self.block = nummer
+                if nummer == 2:
+                    auftrag.abbruch.set()
+                yield block
+
+        eingereiht, zeile = self._sprechen(auftrag, quelle)
+        self.assertEqual((eingereiht, zeile["grund"], self.gerechnet), ([], "abgebrochen", 1))
+        self.assertEqual(self.block, 2)  # der Stopp wartet nicht auf genug Ton
+
+    def test_fremde_stimme_am_stueck(self):
+        self._mit_vergleich()
+        fassungen = [self._ton(wert=0.2), None, self._ton(wert=0.5)]
+        with unittest.mock.patch.object(self.s.qwen, "synthesize_chunk",
+                                        side_effect=fassungen) as chunk:
+            ton = self.dienst._am_stueck(None, self._auftrag(), "Ein Satz.", None, "")
+        self.assertEqual((float(ton.max()), chunk.call_count), (0.5, 3))
+        # Bringt ein späterer Versuch keinen Ton, bleibt die fremde Fassung statt Stille
+        with unittest.mock.patch.object(self.s.qwen, "synthesize_chunk",
+                                        side_effect=[self._ton(wert=0.2), None, None]):
+            ton = self.dienst._am_stueck(None, self._auftrag(), "Ein Satz.", None, "")
+        self.assertAlmostEqual(float(ton.max()), 0.2, places=5)
+
+    def test_grenzen_des_vergleichs(self):
+        """Roh und ohne das Gemeinsame: unter 0,945 fremd, unter 0,965 nur bei eigen unter 0,4."""
+        np = self.np
+
+        def fremd(roh, eigen, sekunden=1.5):
+            # Mitte m auf der ersten Achse. ref und ist auf Länge 1, sodass ihr Skalarprodukt roh
+            # und der Kosinus ihrer Abstände zu m eigen ist
+            self.dienst.stimme_pruefen = True
+            self.dienst._stimme_vektoren.clear()
+            c = (roh - eigen) / (1 - eigen)  # m = (sqrt(c), 0, 0), beide Abstände gleich lang
+            m, r = np.sqrt(c), np.sqrt(1 - c)
+            ref = np.array([m, r, 0.0])
+            ist = np.array([m, r * eigen, r * np.sqrt(1 - eigen ** 2)])
+            self.dienst._stimmen_mitte = np.array([m, 0.0, 0.0])
+            ton = np.ones(int(sekunden * 24000), np.float32)
+            with unittest.mock.patch.object(self.s.qwen, "stimmvektor",
+                                            side_effect=lambda model, a: ref if len(a) == 7
+                                            else ist):
+                return self.dienst._stimme_fremd(None, self._auftrag(), ton, np.zeros(7))
+
+        for roh, eigen, erwartet in ((0.944, 0.8, True), (0.946, 0.8, False), (0.964, 0.39, True),
+                                     (0.964, 0.41, False), (0.966, 0.1, False)):
+            with self.subTest(roh=roh, eigen=eigen):
+                self.assertIs(fremd(roh, eigen), erwartet)
+        self.assertFalse(fremd(0.8, 0.1, sekunden=1.4))
+
     def test_strom_moeglich_nach_version(self):
         meta = self.s.importlib.metadata
         for stand, erwartet in (("0.6.1", False), ("0.6.4", True), ("0.6.12", True),

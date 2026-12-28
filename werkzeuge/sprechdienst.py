@@ -84,6 +84,11 @@ Aufbau:
       Satz. Atem und Limiter rechnen über ein Fenster, der Dienst startet den Player selbst,
       auch nach einem Unterlauf. Ohne Streaming bleibt es beim ersten Auftrag nach dem Laden,
       bei festen Sätzen und wenn der Dienst zuletzt zu langsam rechnete (STROM_HOECHSTENS).
+    - Klingt ein Satz nach einem fremden Sprecher, rechnet der Dienst ihn neu, bevor er zu hören
+      ist (_stimme_fremd, nicht unter Windows). Die Zeile Auftrag nennt die Werte der
+      gesprochenen Sätze in stimme, die der verworfenen in stimme_fremd. Verglichen wird beim
+      Streaming nur der Anfang; Sätze unter 1,5 s, Laute und Satzteile neben einem Laut bleiben
+      ungeprüft.
     - Tempo wie in vorlesen.sh über ffmpeg atempo (Tonhöhe bleibt gleich); ohne ffmpeg
       rechnet es wsola in numpy. Atem wie dort über atem.py abgesenkt; --mit-atem lässt ihn
       unverändert. Die Gewichte der Erkennung lädt der Dienst beim Start nach dem Modell
@@ -411,6 +416,20 @@ STROM_VORLAUF = 0.5
 # spricht, reißt der Ton zwischen den Blöcken ab. Auf dem Mac mini Median 0,42, p90 0,73
 STROM_HOECHSTENS = 0.8
 STROM_AUFTRAEGE = 10
+# Fremde Stimme (_stimme_fremd): Selten spricht das Modell einen Satz mit einem anderen Sprecher.
+# Verglichen wird mit der Referenz, beim Streaming an den ersten qwen.STIMME_AB_SEKUNDEN, bevor
+# etwas klingt. Fremd ist ein Satz unter STIMME_FREMD, oder unter STIMME_FRAGLICH, wenn auch die
+# Ähnlichkeit ohne das Gemeinsame aller Stimmen (qwen.stimmen_mitte) unter STIMME_EIGEN liegt.
+# Die erste Schwelle allein ließe bei einer Frauenstimme einen Mann durch (bis 0,959), die dritte
+# allein träfe Stimmen nahe der Mitte (andacht, dozent ab 0,24). Gemessen am 28.12.2026: Von 788
+# Stücken einer geklonten Stimme trifft das die sieben, die im Ganzen unter 0,95 liegen; richtige
+# Sätze von kollegin-jung lagen ab 0,958 und 0,44. Eine ähnliche fremde Stimme bleibt unbemerkt:
+# kollegin gegen kollegin-jung erreicht 0,96 bis 0,98
+STIMME_FREMD = 0.945
+STIMME_FRAGLICH = 0.965
+STIMME_EIGEN = 0.4
+# So viele weitere Fassungen bekommt ein fremder Satz
+STIMME_VERSUCHE = 2
 
 # Laute (laute.py): Pause in Sekunden vor einem Laut mitten im Satz und nach jedem Laut; das Stück
 # danach beginnt mit höchstens vorrat.ANFANG_BEHALTEN Stille
@@ -1660,6 +1679,12 @@ class Dienst:
         # gesetzt mit attenuate. nach_laden: Der erste Auftrag nach dem Laden streamt nicht,
         # dort lag die Rechenzeit je Sekunde Ton in 14 % der Fälle über STROM_HOECHSTENS
         self.strom_an = False
+        # Vergleich mit der Stimme (_stimme_fremd), wie strom_an erst nach dem Laden an
+        self.stimme_pruefen = False
+        self._stimme_ausgenommen: set[str] = set()  # Stimmen, die er bis zum Neustart auslässt
+        # Je Referenz (Ton, Vektor); der Ton steht dabei, damit seine id nicht neu vergeben wird
+        self._stimme_vektoren: dict[int, tuple] = {}
+        self._stimmen_mitte = None  # qwen.stimmen_mitte, beim ersten Vergleich
         self.atem_verstaerkung = None
         self.nach_laden = False
         self._strom_faktoren: collections.deque = collections.deque(maxlen=STROM_AUFTRAEGE)
@@ -2434,6 +2459,7 @@ class Dienst:
         self.atem_verstaerkung = (getattr(sys.modules.get("atem"), "verstaerkung", None)
                                   if self.attenuate is not None else None)
         self.strom_an = strom_moeglich()
+        self.stimme_pruefen = not WINDOWS and hasattr(model, "extract_speaker_embedding")
         self.nach_laden = True
         if not WINDOWS:
             self._ton_abwarten()
@@ -3573,12 +3599,8 @@ class Dienst:
                                     model, text, r, w, abbruch=auftrag.abbruch)), satz)
                         if audio is None:
                             log.info("Füllsatz nicht abtrennbar, ohne ihn: %.40s", satz)
-                    for _ in range(qwen.MAX_ATTEMPTS if audio is None else 0):
-                        self._fortschritt = time.monotonic()
-                        audio = qwen.synthesize_chunk(model, satz, ref_audio, ref_text,
-                                                      abbruch=auftrag.abbruch)
-                        if audio is not None:
-                            break
+                    if audio is None:
+                        audio = self._am_stueck(model, auftrag, satz, ref_audio, ref_text)
                 except Exception:  # unter Windows endet ein Stopp mitten im Satz so
                     if not auftrag.vorbei(self.runde):
                         raise
@@ -3781,6 +3803,88 @@ class Dienst:
         self._start_grund("strom")
         player.start_stream()
 
+    # Fremde Stimme
+    def _stimme_fremd(self, model, auftrag: Auftrag, audio: np.ndarray, ref_audio) -> bool:
+        """Ob audio nach einem anderen Sprecher klingt als die Referenz. False auch, wenn der Ton
+        zu kurz ist oder der Vergleich nicht geht: Im Zweifel klingt der Satz."""
+        if (not self.stimme_pruefen or auftrag.stimme in self._stimme_ausgenommen
+                or len(audio) < qwen.STIMME_AB_SEKUNDEN * qwen.SAMPLE_RATE):
+            return False
+        try:
+            if self._stimmen_mitte is None:
+                self._stimmen_mitte = qwen.stimmen_mitte(model)
+            if id(ref_audio) not in self._stimme_vektoren:
+                self._stimme_vektoren[id(ref_audio)] = (
+                    ref_audio, qwen.stimmvektor(model, np.array(ref_audio)))
+            ref, ist = self._stimme_vektoren[id(ref_audio)][1], qwen.stimmvektor(model, audio)
+            aehnlich = float(ist @ ref)
+            a, b = ist - self._stimmen_mitte, ref - self._stimmen_mitte
+            eigen = float(a @ b / (np.linalg.norm(a) * np.linalg.norm(b) + 1e-9))
+        # Breit: Der Vergleich ist Beiwerk, ohne ihn klingt der Satz wie bisher
+        except Exception:
+            log.exception("Stimme nicht vergleichbar, bis zum Neustart des Dienstes aus")
+            self.stimme_pruefen = False
+            return False
+        fremd = aehnlich < STIMME_FREMD or (aehnlich < STIMME_FRAGLICH and eigen < STIMME_EIGEN)
+        auftrag.messung.setdefault("stimme_fremd" if fremd else "stimme", []).append(
+            [round(aehnlich, 3), round(eigen, 2)])
+        return fremd
+
+    def _stimme_ausnehmen(self, auftrag: Auftrag, satz: str) -> None:
+        """Nach lauter fremden Fassungen: Das liegt an der Stimme, nicht am Zufall. Ohne die
+        Ausnahme begänne jeder ihrer Sätze verspätet."""
+        self._stimme_ausgenommen.add(auftrag.stimme)
+        log.warning("Stimme %s klingt auch nach %d Fassungen fremd, Vergleich für sie bis zum "
+                    "Neustart des Dienstes aus: %.40s", auftrag.stimme, STIMME_VERSUCHE + 1, satz)
+
+    def _bloecke(self, model, auftrag: Auftrag, satz: str, ref_audio, ref_text: str):
+        """qwen.synthesize_stream, dessen Anfang geprüft ist: Die Blöcke gehen erst weiter, wenn
+        genug Ton für _stimme_fremd da ist. Ein fremder Anfang klingt nie, der Satz beginnt neu;
+        die letzte Fassung gilt immer."""
+        genug = qwen.STIMME_AB_SEKUNDEN * qwen.SAMPLE_RATE
+        for rest in range(STIMME_VERSUCHE, -1, -1):
+            erzeuger = qwen.synthesize_stream(model, satz, ref_audio, ref_text)
+            try:
+                if self.stimme_pruefen and auftrag.stimme not in self._stimme_ausgenommen:
+                    vorn: list = []
+                    for block in erzeuger:
+                        self._fortschritt = time.monotonic()
+                        vorn.append(block)
+                        if sum(map(len, vorn)) >= genug or auftrag.vorbei(self.runde):
+                            break
+                    if (vorn and not auftrag.vorbei(self.runde)
+                            and self._stimme_fremd(model, auftrag, np.concatenate(vorn),
+                                                   ref_audio)):
+                        if rest:
+                            continue
+                        self._stimme_ausnehmen(auftrag, satz)
+                    yield from vorn
+                yield from erzeuger
+                return
+            finally:
+                erzeuger.close()
+
+    def _am_stueck(self, model, auftrag: Auftrag, satz: str, ref_audio,
+                   ref_text: str) -> np.ndarray | None:
+        """Ein Stück über qwen.synthesize_chunk, bis zu qwen.MAX_ATTEMPTS Versuche ohne Ton und
+        STIMME_VERSUCHE weitere Fassungen bei fremder Stimme. None, wenn keiner Ton brachte."""
+        audio, leer, fremd = None, 0, 0
+        while leer < qwen.MAX_ATTEMPTS:
+            self._fortschritt = time.monotonic()
+            neu = qwen.synthesize_chunk(model, satz, ref_audio, ref_text, abbruch=auftrag.abbruch)
+            if neu is None:
+                leer += 1
+                continue
+            audio = neu
+            if auftrag.vorbei(self.runde) or not self._stimme_fremd(model, auftrag, audio,
+                                                                    ref_audio):
+                break
+            fremd += 1
+            if fremd > STIMME_VERSUCHE:
+                self._stimme_ausnehmen(auftrag, satz)
+                break
+        return audio
+
     def _streamen(self, model, auftrag: Auftrag, satz: str, absatzende: bool, ref_audio,
                   ref_text: str, eingereiht: list, rest: list, abgesenkt: bool,
                   pause: float, kuerzen: bool = False) -> Gestreamt:
@@ -3803,7 +3907,7 @@ class Dienst:
         eintrag: list | None = None
         alle: list = []  # jeder freigegebene Teil, für die Fortsetzung nach einer Pause
         pausiert = entgleist = False
-        erzeuger = qwen.synthesize_stream(model, satz, ref_audio, ref_text)
+        erzeuger = self._bloecke(model, auftrag, satz, ref_audio, ref_text)
         try:
             while not g.ende and not entgleist:
                 t = time.monotonic()

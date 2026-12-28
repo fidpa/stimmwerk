@@ -434,6 +434,13 @@ def stimmvektor(model, audio: np.ndarray) -> np.ndarray:
     return v / np.linalg.norm(v)
 
 
+def stimmen_mitte(model) -> np.ndarray:
+    """Mittel der Vektoren aller mitgelieferten Stimmen: was sie gemeinsam haben. Ohne diesen
+    Anteil liegen verschiedene Sprecher weiter auseinander als im Skalarprodukt von stimmvektor."""
+    return np.mean([stimmvektor(model, np.array(referenz_laden(model, wav.stem)[0]))
+                    for wav in sorted(VOICES_DIR.glob("*.wav"))], axis=0)
+
+
 def befehl_fragen(befehl: str, audio: np.ndarray, chunk: str) -> bool | None:
     """Das eigene Prüfprogramm fragen: befehl STUECK.wav TEXT.txt. True bei Exit 0 (in Ordnung),
     False bei 1 (beanstandet), None, wenn es nicht prüfen konnte."""

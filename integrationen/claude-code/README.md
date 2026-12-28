@@ -683,6 +683,14 @@ als 0,8 s Rechenzeit je Sekunde Ton), und unter Windows. Den Atem senkt der Dien
 Streaming ab; er hält dafür 0,6 s zurück, damit ein Atemzug, der über eine Blockgrenze reicht,
 ganz erkannt wird.
 
+**Fremde Stimme:** Selten spricht das Modell einen Satz mit einem anderen Sprecher. Der Dienst
+vergleicht deshalb die ersten 1,5 s jedes Satzes mit der Aufnahme der Stimme und rechnet ihn neu,
+bevor etwas zu hören ist, höchstens zweimal. Ein verworfener Anfang kostet ein bis zwei Sekunden, sonst
+kommt der erste Ton so früh wie ohne Vergleich (Mac mini M4 Pro, 28.12.2026). Klingen alle drei
+Fassungen fremd, spielt er die letzte und lässt die Stimme bis zum Neustart ungeprüft; das steht im
+Protokoll. Nicht erkannt werden eine sehr ähnliche Stimme (`kollegin` statt `kollegin-jung`), ein
+Wechsel mitten im Satz und Sätze unter 1,5 s. Unter Windows gibt es den Vergleich nicht.
+
 **Lautstärke:** Die Stimmen liegen bei rund −21 LUFS, Musik bei Streamingdiensten bei rund
 −14 LUFS. Mit 8 dB lag `marketing.wav` bei −14,0 LUFS (gemessen am 26.11.2026). Geht die Stimme
 neben lauter Musik trotzdem unter, `SPRECHEN_LAUTER` auf 12 setzen; darüber klingt sie zunehmend
@@ -1304,7 +1312,9 @@ Glieder. Der Hook gibt ihm eine Kennung mit (Umgebung `SPRECHEN_KETTE`, an den D
   Start des Players samt Grund und Pufferstand, erster hörbarer Ton am DAC (`ton_ms`) und die
   Stille am Anfang des Tons. Dazu `erstes_gestreamt`, die Rechenzeit je Sekunde Ton, nach der der
   Dienst über das Streaming entscheidet (`strom_faktor`), die Starts des Players (`starts`, mehr
-  als einer heißt Unterlauf) und die Zeit ohne Ton danach (`luecken_ms`). Wartet der Dienst auf
+  als einer heißt Unterlauf) und die Zeit ohne Ton danach (`luecken_ms`). `stimme` nennt je Satz die
+  Ähnlichkeit mit der Aufnahme der Stimme, roh und ohne das Gemeinsame aller Stimmen, `stimme_fremd`
+  dieselben Werte der verworfenen Fassungen. Wartet der Dienst auf
   das Ergebnis eines Aufrufs, steht im Eingang `beobachtet`; hat es die Ansage beendet, trägt die
   Endzeile `abgeloest` zusätzlich `erledigt`, und `ergebnis_ms` sagt, wann er es fand. Die Freigabe
   eines Subagenten trägt im Eingang `subagent`. Auch Aufträge ohne Kennung, etwa von anderen
@@ -1361,6 +1371,7 @@ Dienst auf einem anderen Gerät schreibt sein eigenes Protokoll ohne die Kennung
 | `wiedergabe.log`: `Wiedergabe auf … abgebrochen (Obergrenze)`, `Player ssh endete mit 255` oder `sprechen.sh auf … nach dem Player nicht, beendet` | Das Gerät schlief während der Wiedergabe ein, oder die Verbindung brach ab. ssh gibt nach etwa 15 s auf, sonst endet die Wiedergabe spätestens an der Obergrenze (zwei Minuten plus eine Viertelsekunde je Zeichen) | nichts zu tun, die nächste Antwort spielt wieder; tritt es oft auf, Schlafeinstellungen des Geräts prüfen |
 | Gerätewahl: Gerät gewählt, aber nichts zu hören | Der Player nimmt die Standardausgabe des Geräts, etwa einen Monitor statt der eingebauten Lautsprecher | Ausgabe am Gerät umstellen (macOS: Systemeinstellungen > Ton > Ausgabe) |
 | Erster Ton kommt nicht früher, obwohl mlx-audio ab 0.6.4 installiert ist | Tempo nicht 1,0, erster Auftrag nach dem Laden, oder der Dienst rechnete zuletzt zu langsam | `SPRECHEN_TEMPO=1.0`; Zeile `Auftrag:` im Protokoll des Dienstes zeigt `erstes_gestreamt` und `strom_faktor` |
+| Ein Satz klingt nach einer fremden Stimme | Der Vergleich mit der Stimme bemerkte es nicht, weil sie ihr zu ähnlich ist, erst mitten im Satz wechselte oder der Satz unter 1,5 s lang ist; oder die Stimme ist nach drei fremden Fassungen ausgenommen | Im Protokoll des Dienstes die Zeile `Auftrag:` lesen (`stimme`, `stimme_fremd`); steht dort „klingt auch nach 3 Fassungen fremd“, prüft `./sprechen.sh --beenden` ab dem nächsten Auftrag wieder |
 | Streaming: kurze Lücken mitten im Satz | Der Dienst rechnet kaum schneller, als die Stimme spricht | `kette.py`, Zeilen `unterlauf` und Lücken; bleibt es dabei, ein anderes Tempo als 1,0 schaltet das Streaming ab |
 | Windows, selbst gerechnet: Pausen zwischen den Sätzen | Die Karte rechnet langsamer, als der Ton klingt (`pruefen`, Zeile `Tempo`, Faktor unter 1,3) | hinnehmen, `SPRECHEN_TEMPO` senken oder Fernbetrieb |
 | Windows, selbst gerechnet: `Rechnen hier: … aus` und kein Ton | Der Dienst startete nicht oder endete wegen eines Fehlers im Rechenweg | Protokoll `%USERPROFILE%\.local\state\stimmwerk\sprechdienst.log`; `./sprechen.sh --datei 'Test.'` in Git Bash zeigt den Fehler direkt |

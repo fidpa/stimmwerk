@@ -6,6 +6,29 @@ dokumentiert.
 Das Format orientiert sich an [Keep a Changelog](https://keepachangelog.com/de/1.1.0/),
 und dieses Projekt folgt [Semantic Versioning](https://semver.org/lang/de/).
 
+## [0.61.0] - 2026-12-28: Der Gesprächsmodus verwirft Sätze mit fremder Stimme
+
+### Hinzugefügt
+
+- **Der Sprechdienst vergleicht jeden Satz mit der Aufnahme der Stimme, bevor er klingt.** Selten spricht
+  das Modell einen Satz mit einem anderen Sprecher. Der Dienst prüft die ersten 1,5 Sekunden und rechnet
+  einen fremden Satz bis zu zweimal neu. Das kostet dann ein bis zwei Sekunden, sonst kommt der erste Ton
+  so früh wie bisher (Mac mini M4 Pro, 28.12.2026).
+- **Klingen alle drei Fassungen fremd,** spielt der Dienst die letzte und prüft diese Stimme bis zum
+  Neustart nicht mehr. Das steht im Protokoll.
+- Das Protokoll des Dienstes nennt je Auftrag die Ähnlichkeit der gesprochenen Sätze (`stimme`) und der
+  verworfenen (`stimme_fremd`).
+
+Nicht erkannt werden eine sehr ähnliche Stimme (`kollegin` statt `kollegin-jung`), ein Wechsel mitten im
+Satz und Sätze unter 1,5 Sekunden. Unter Windows gibt es den Vergleich nicht.
+
+### Gemessen
+
+- Von 788 Stücken einer geklonten Stimme trifft die Regel genau die sieben, die im Ganzen auffällig sind.
+  Untergeschobene Sätze von vier anderen Stimmen verwarf der Dienst. Ein von selbst entstandener fremder
+  Satz kam im Gesprächsmodus während der Messung nicht vor.
+- `vorlesen.sh --stimme-pruefen` erkennt bei Frauenstimmen weniger, das README nennt die Werte.
+
 ## [0.60.1] - 2026-12-27: Der Installer schaltet keine Hooks mehr stumm
 
 ### Behoben
@@ -2108,6 +2131,7 @@ es die Referenz bei jedem Satz neu kodiert.
 - **Test der Hörfassung** mit einem selbst erzeugten Test-PDF und erwarteter Ausgabe von
   `hoerfassung.py` und `pruefen.py`, als eigener Job in der CI
 
+[0.61.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.61.0
 [0.60.1]: https://github.com/fidpa/stimmwerk/releases/tag/v0.60.1
 [0.60.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.60.0
 [0.59.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.59.0
