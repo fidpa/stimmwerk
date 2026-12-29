@@ -41,6 +41,12 @@ final class Menue: NSObject, NSMenuDelegate {
                                                Kennung.symbolAusreden)
     private lazy var mikrofonEintrag = eintrag(Texte.mikrofon, #selector(mikrofonSchalten),
                                                Kennung.symbolMikrofon)
+    private lazy var kopfhoererEintrag = eintrag(Texte.kopfhoerer, #selector(kopfhoererSchalten),
+                                                 Kennung.symbolKopfhoerer)
+    /// Nur sichtbar, solange der Schalter an ist und das Ausgabegerät sich nicht selbst als
+    /// Kopfhörer meldet
+    private lazy var hoererGeraetEintrag = eintrag(Texte.kopfhoererGeraet(""),
+                                                   #selector(hoererGeraetSchalten))
     private lazy var markeEintrag = eintrag(Texte.marke, #selector(markeSchalten),
                                             Kennung.symbolMarke)
     private lazy var vorratEintrag = eintrag(Texte.vorratAn, #selector(vorratSchalten),
@@ -79,6 +85,12 @@ final class Menue: NSObject, NSMenuDelegate {
                                                     Kennung.symbolDienstBeenden)
     private lazy var protokollEintrag = eintrag(Texte.protokollOeffnen, #selector(protokoll),
                                                 Kennung.symbolProtokoll)
+    /// „Pause“ oder „Weiter“, je nach Zustandsdatei des Dienstes
+    private lazy var pauseEintrag = eintrag(Texte.pause, #selector(pauseUmschalten),
+                                            Kennung.symbolPause)
+    /// Verpasste Antworten nachhören; der Titel nennt die Anzahl aus nachhoeren --json
+    private lazy var nachhoerenEintrag = eintrag(Texte.nachhoeren(nil), #selector(nachhoeren),
+                                                 Kennung.symbolNachhoeren)
     private let verlaufMenue = NSMenu()
     /// Zuletzt gelesener Verlauf (verlauf --json): Das Menü zeigt ihn sofort und baut das
     /// Untermenü nur neu, wenn sich etwas änderte; sonst sprängen die Einträge unter dem
@@ -173,8 +185,10 @@ final class Menue: NSObject, NSMenuDelegate {
         menue.addItem(untermenue(projekteEintrag, projekteMenue, Kennung.symbolProjekte))
         projekteFuellen()
         menue.addItem(.separator())
+        menue.addItem(pauseEintrag)
         menue.addItem(eintrag(Texte.stopp, #selector(stopp), Kennung.symbolStopp))
         menue.addItem(eintrag(Texte.nochmal, #selector(nochmal), Kennung.symbolNochmal))
+        menue.addItem(nachhoerenEintrag)
         menue.addItem(untermenue(NSMenuItem(title: Texte.verlauf, action: nil, keyEquivalent: ""),
                                  verlaufMenue, Kennung.symbolVerlauf))
         verlaufFuellen()
@@ -186,6 +200,11 @@ final class Menue: NSObject, NSMenuDelegate {
         ausredenEintrag.toolTip = Texte.ausredenHilfe
         menue.addItem(ausredenEintrag)
         menue.addItem(mikrofonEintrag)
+        kopfhoererEintrag.toolTip = Texte.kopfhoererHilfe
+        menue.addItem(kopfhoererEintrag)
+        hoererGeraetEintrag.toolTip = Texte.kopfhoererGeraetHilfe
+        hoererGeraetEintrag.isHidden = true
+        menue.addItem(hoererGeraetEintrag)
         menue.addItem(daempfenEintrag)
         let zeile = daempfungEintrag()
         daempfungZeile = zeile
@@ -333,6 +352,7 @@ final class Menue: NSObject, NSMenuDelegate {
 
     private func symbolSetzen() {
         item.button?.image = Symbol.orgelpfeifen(zustand.lage, stumm: zustand.stumm,
+                                                 ohneKopfhoerer: zustand.kopfhoererFehlt,
                                                  gestoert: zustand.gestoert,
                                                  solo: zustand.soloBis != nil)
     }
@@ -345,10 +365,15 @@ final class Menue: NSObject, NSMenuDelegate {
         if !lautstaerkeLaeuft {
             lautstaerkeRegler.integerValue = Zustand.lautstaerkeLesen()
         }
+        pauseEintrag.title = zustand.pausiert ? Texte.weitersprechen : Texte.pause
+        pauseEintrag.toolTip = zustand.pausiert ? nil : Texte.pauseHilfe
+        Menue.symbol(pauseEintrag, zustand.pausiert ? Kennung.symbolWeiter : Kennung.symbolPause)
         stummEintrag.state = zustand.stumm ? .on : .off
         stummEintrag.title = zustand.stummBis.map(Texte.stummBis) ?? Texte.stumm
         ausredenEintrag.state = Zustand.ausredenAn() ? .on : .off
         mikrofonEintrag.state = Zustand.mikrofonAn() ? .on : .off
+        kopfhoererEintrag.state = Zustand.nurKopfhoererAn() ? .on : .off
+        kopfhoererLesen()
         markeEintrag.state = Zustand.markeAn() ? .on : .off
         vorratEintrag.state = Zustand.vorratAn() ? .on : .off
         // Der Schalter kann auch im Terminal gewechselt haben
@@ -372,7 +397,43 @@ final class Menue: NSObject, NSMenuDelegate {
         projekteFuellen()
         projekteLesen()
         verlaufLesen()
+        nachhoerenLesen()
         Zustand.status { [weak self] status in self?.statuszeileSetzen(status) }
+    }
+
+    // MARK: Nachhören
+
+    /// Liest im Hintergrund, wie viele Antworten verpasst sind. Ohne verpasste ist der Eintrag
+    /// grau. Ist die Liste nicht lesbar, bleibt er wählbar: Der Klick meldet dann den Grund
+    private func nachhoerenLesen() {
+        hook(["nachhoeren", "--json"]) { lauf in
+            let json = lauf.json
+            guard let liste = json["eintraege"] as? [[String: Any]] else {
+                self.nachhoerenEintrag.title = Texte.nachhoeren(nil)
+                self.nachhoerenEintrag.toolTip = lauf.rc == 0 ? Texte.nachhoerenKernZuAlt
+                    : lauf.meldung
+                self.nachhoerenEintrag.action = #selector(self.nachhoeren)
+                return
+            }
+            let laeuft = json["laeuft"] as? Bool == true
+            self.nachhoerenEintrag.title = laeuft ? Texte.nachhoerenLaeuft
+                : Texte.nachhoeren(liste.count)
+            self.nachhoerenEintrag.toolTip = Texte.nachhoerenHilfe(
+                ausgelassen: json["ausgelassen"] as? Int ?? 0)
+            self.nachhoerenEintrag.action = laeuft || liste.isEmpty ? nil
+                : #selector(self.nachhoeren)
+        }
+    }
+
+    /// Ein neuer Kern sagt immer einen Satz; ein Kern ohne den Befehl endet still mit 0
+    @objc private func nachhoeren() {
+        hook(["nachhoeren"]) { lauf in
+            if lauf.rc != 0 {
+                self.melden(Texte.fehlerTitel, lauf.meldung)
+            } else if lauf.aus.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                self.melden(Texte.fehlerTitel, Texte.nachhoerenKernZuAlt)
+            }
+        }
     }
 
     // MARK: Verlauf
@@ -799,6 +860,16 @@ final class Menue: NSObject, NSMenuDelegate {
            let belegt = mikrofon["belegt"] as? [String], !belegt.isEmpty {
             lage = Texte.dienstAngehalten(belegt)
         }
+        // Nur mit Kopfhörer, und keiner ist da: Das sieht sonst aus wie ein Defekt
+        if let kopfhoerer = status["kopfhoerer"] as? [String: Any],
+           kopfhoerer["an"] as? Bool == true, kopfhoerer["da"] as? Bool == false {
+            lage = Texte.kopfhoererFehlt
+        }
+        // Die Pause von Hand geht vor: Nur sie beendet der Nutzer selbst
+        if let pause = status["pause"] as? [String: Any] {
+            lage = Texte.dienstPausiert(warten: pause["warten"] as? Int ?? 0,
+                                        rueckfragen: pause["rueckfragen"] as? Int ?? 0)
+        }
         // Gestörte oder hängende Tonausgabe geht vor: Jede Antwort, die hier spielen soll, bleibt
         // still. Ein älterer Kern kennt das Feld nicht
         var hilfe = ""
@@ -919,6 +990,41 @@ final class Menue: NSObject, NSMenuDelegate {
         hook(["mikrofon", Zustand.mikrofonAn() ? "aus" : "an", "--json"]) { lauf in
             if lauf.json["mikrofon"] is Bool { return }
             self.melden(Texte.fehlerTitel, lauf.rc != 0 ? lauf.meldung : Texte.mikrofonKernZuAlt)
+        }
+    }
+
+    /// Nur mit Kopfhörer sprechen ein oder aus; das Häkchen liest menuWillOpen aus der Datei
+    @objc private func kopfhoererSchalten() {
+        kopfhoererRufen(Zustand.nurKopfhoererAn() ? "aus" : "an")
+    }
+
+    /// Das jetzige Ausgabegerät als Kopfhörer merken oder wieder vergessen
+    @objc private func hoererGeraetSchalten() {
+        kopfhoererRufen(hoererGeraetEintrag.state == .on ? "geraet-aus" : "geraet-an")
+    }
+
+    private func kopfhoererRufen(_ aktion: String) {
+        hook(["kopfhoerer", aktion, "--json"]) { lauf in
+            if lauf.json["kopfhoerer"] is Bool { return }
+            self.melden(Texte.fehlerTitel,
+                        lauf.rc != 0 ? lauf.meldung : Texte.kopfhoererKernZuAlt)
+        }
+    }
+
+    /// Fragt nur bei eingeschaltetem Schalter, wohin der Ton jetzt ginge
+    private func kopfhoererLesen() {
+        guard Zustand.nurKopfhoererAn() else {
+            hoererGeraetEintrag.isHidden = true
+            return
+        }
+        hook(["kopfhoerer", "--json"]) { lauf in
+            let json = lauf.json
+            let bestaetigt = json["bestaetigt"] as? Bool == true
+            let geraet = json["geraet"] as? String ?? ""
+            self.hoererGeraetEintrag.title = Texte.kopfhoererGeraet(geraet)
+            self.hoererGeraetEintrag.state = bestaetigt ? .on : .off
+            self.hoererGeraetEintrag.isHidden = geraet.isEmpty
+                || !(bestaetigt || json["da"] as? Bool == false)
         }
     }
 
@@ -1081,6 +1187,17 @@ final class Menue: NSObject, NSMenuDelegate {
             self.item.menu?.cancelTracking()
             let text = lauf.rc != 0 ? lauf.meldung : Texte.lautstaerkeKernZuAlt
             DispatchQueue.main.async { self.melden(Texte.fehlerTitel, text) }
+        }
+    }
+
+    /// Ein neuer Kern sagt immer einen Satz; ein Kern ohne den Befehl endet still mit 0
+    @objc private func pauseUmschalten() {
+        hook(["taste-pause"]) { lauf in
+            if lauf.rc != 0 {
+                self.melden(Texte.fehlerTitel, lauf.meldung)
+            } else if lauf.aus.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                self.melden(Texte.fehlerTitel, Texte.pauseKernZuAlt)
+            }
         }
     }
 

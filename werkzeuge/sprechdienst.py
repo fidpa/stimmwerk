@@ -107,6 +107,15 @@ Aufbau:
       SPRECHEN_AUSGABE (ausgabe_waehlen), sonst dem Standardgerät. Lässt sich der Stream nicht
       öffnen, startet der Dienst PortAudio einmal je Auftrag neu und versucht es noch einmal;
       eine Folge solcher Aufträge meldet er als gestört (AUSGABE_NEUSTART).
+    - Unter macOS folgt er dem Standardgerät: PortAudio liest die Geräte nur beim Start. Eine Wache
+      (_ausgabe_wache) fragt über kopfhoerer.py, wohin der Ton jetzt ginge, und zwischen zwei
+      Aufträgen startet der Dienst PortAudio neu, wenn das nicht mehr stimmt (_ausgabe_folgen).
+      Was schon klingt, bleibt auf seinem Gerät.
+    - Liegt die Datei NUR_KOPFHOERER neben STUMM (kopfhoerer an im Hook-Skript, Menü der App),
+      spricht er nur, solange der Ton auf einem Kopfhörer landet, auch Rückfragen. Geprüft wird
+      vor dem Rechnen (_kopfhoerer_still) und vor jedem Öffnen eines Streams (_ausgabe_pruefen);
+      ohne frische Antwort bleibt es still. So ein Auftrag endet mit grund still und gilt im
+      Verlauf als verpasst. Lieferungen prüft das Gerät, das spielt.
     - Kehrt ein Aufruf an die Tonausgabe nicht zurück, hängt der Neustart von PortAudio oder kommt
       ein eigener Auftrag nicht weiter (stillstand.py: AUFRUF_FRIST, FORTSCHRITT_FRIST), startet
       der Dienst sich neu (_aufsicht, _erholen): Er legt einen Mitschnitt neben das Protokoll,
@@ -125,7 +134,7 @@ Aufbau:
       Warteschlange und Stopp je Quelle gelten weiter. Kommt ein solcher Aufruf über ssh und mit
       --quelle, schreibt er den Text in den Verlauf dieses Rechners (fremden_auftrag_merken),
       damit die Antworten der anderen Geräte auch hier im Menü der App stehen; eine Wiederholung
-      aus dem Verlauf (Quelle VERLAUF_QUELLE) nicht.
+      aus dem Verlauf (Quelle VERLAUF_QUELLE oder NACHHOEREN_QUELLE) nicht.
       Mit --datei legt der Aufruf den Ton als MP3 (über soundfile, sonst als WAV) in
       DATEI_ORDNER ab und gibt den Pfad aus, für Oberflächen, die eine Audiodatei in der
       Antwort abspielen (etwa T3 Code am Handy). Was der Dienst selbst abspielt, legt er als
@@ -173,6 +182,13 @@ Aufbau:
       angefangenen Satz von vorn weiter. In der Pause hält er SPERRE, beendet einen Player, der
       sie hält (die Antwort eines anderen Rechners), und beginnt keinen Auftrag, auch keinen
       gelieferten. Wer länger als MIKROFON_HOECHSTENS wartet, verfällt (_pause_aufraeumen).
+    - Pause von Hand (--pause, --weiter, --pause-umschalten; taste-pause im Hook-Skript): dieselbe
+      Pause mit eigenem Grund (pause_gruende). Beide können zugleich gelten, gesprochen wird erst,
+      wenn keine mehr gilt. Sie endet spätestens nach HAND_HOECHSTENS; dann verfallen die wartenden
+      Antworten, und nur die jüngste Rückfrage je Sitzung klingt noch (_hand_ablaufen). Ein Stopp
+      verwirft in ihr die angehaltene Antwort, die Pause bleibt; ein Stopp für alle beendet sie.
+      Ein gelieferter Auftrag verfällt in jeder Pause nach _lieferfrist. Was verfällt, vermerkt der
+      Verlauf als still (--verlauf-kennung).
     - Metal steht in einer macOS-Sandbox nicht zur Verfügung. Wer den Dienst aus einer
       Sandbox heraus startet (etwa aus einem Agenten-Werkzeug), bekommt eine Fehlermeldung
       statt Sprache; Hooks oder ein Terminal starten ihn außerhalb. Unter Linux rechnet MLX
@@ -189,9 +205,12 @@ Protokoll: eine JSON-Zeile je Verbindung, eine JSON-Zeile als Antwort.
      "quelle": "", "ansage": "", "mit_atem": false, "warten": false, "vorrang": false,
      "projekt": "", "herkunft": "", "fest": "", "abloesen": 0, "zwischen": 0,
      "ergebnis_datei": "", "ergebnis_id": "", "kennung_datei": "", "nur_erfolg": false,
-     "ergebnis_ab": 0, "subagent": false, "kette": "", "kette_senden_ms": 0,
-     "kette_dienst_gestartet": false}
+     "ergebnis_ab": 0, "subagent": false, "verlauf_kennung": "", "kette": "",
+     "kette_senden_ms": 0, "kette_dienst_gestartet": false}
     {"cmd": "stopp", "quelle": "", "sonst_aktuell": false} | {"cmd": "status"} | {"cmd": "beenden"}
+    {"cmd": "pause", "aktion": "an" | "aus" | "um"}: Pause von Hand. Die Antwort nennt pause (ob sie
+    jetzt gilt) und grund, warum sich nichts änderte: "leer" (nichts klingt oder wartet), "fremd"
+    (hier spielt ein anderer Rechner), "schon", sonst "".
     kette und die beiden Felder danach dienen nur dem Protokoll; ein kette, das nicht dem Muster
     "<8 Hex> <13 Ziffern>" folgt, übergeht der Dienst, ohne den Auftrag abzuweisen.
     Die Antwort auf status nennt zustand, fehler, ladezeit_s, spricht, warteschlange,
@@ -200,7 +219,10 @@ Protokoll: eine JSON-Zeile je Verbindung, eine JSON-Zeile als Antwort.
     dazu mikrofon mit an (Schalter), abfrage ("ok", "unbekannt", "fehlt"; "ungeprüft" vor der
     ersten Abfrage), belegt (Programme, nur in der Pause) und seit_s (Dauer der Pause oder null),
     dazu projekt: das Projekt des Auftrags, der gerade spricht, wie die Ansage es nennt (sonst ""),
-    und ausreden: true, wenn eine laufende Antwort vor einem Vorrang ausredet (_ausreden).
+    und ausreden: true, wenn eine laufende Antwort vor einem Vorrang ausredet (_ausreden),
+    dazu pause (von Hand): null oder seit_ms, bis_ms (Epoch-ms), warten und rueckfragen (Aufträge
+    in der Warteschlange ohne und mit Vorrang), und kopfhoerer mit an (Schalter NUR_KOPFHOERER), da
+    (ob der Ton auf einem Kopfhörer landet; null: unbekannt) und geraet (Name, sonst "").
     ausgabe nennt die eigene Tonausgabe: gestoert (ab AUSGABE_GESTOERT_AB lokalen Aufträgen in
     Folge ohne Stream), fehler_in_folge, seit_ms (Epoch-ms des ersten davon oder null), meldung
     (die letzte), neustarts (geglückte Neustarts von PortAudio seit dem Start) und haengt
@@ -230,12 +252,16 @@ Protokoll: eine JSON-Zeile je Verbindung, eine JSON-Zeile als Antwort.
     abgeloest und "erledigt": true; "nur_erfolg" lässt ein Ergebnis mit is_error nicht zählen,
     "ergebnis_ab" (Epoch-ms, 0 aus) keines von davor. Statt "ergebnis_id" geht "kennung_datei":
     Der Dienst liest die Kennung dort, sobald sie dasteht (--kennung-aus).
+    "verlauf_kennung" nennt den Eintrag im Verlauf, in dem der Dienst vermerkt, dass der Auftrag
+    ungehört verfiel; eine Kennung, die keine ist, übergeht er.
     Unter Windows trägt jede Anfrage zusätzlich "token" aus der Adressdatei.
     Neben dem Socket liegt, solange der Dienst läuft, sprechdienst.zustand mit einer JSON-Zeile
     {"zustand": "lädt" | "bereit" | "spricht" | "fehler", "pid": ..., "version": ..., "kern": ...},
     dazu "core_audio" wie im Status, in der Pause bei belegtem Mikrofon zusätzlich
-    "mikrofon_belegt": [Programme], bei gestörter oder hängender Tonausgabe
+    "mikrofon_belegt": [Programme], in der Pause von Hand "pause": {"seit_ms": ..., "bis_ms": ...},
+    bei gestörter oder hängender Tonausgabe
     "ausgabe_gestoert": {"seit_ms": ..., "fehler_in_folge": ...},
+    solange NUR_KOPFHOERER gilt und keiner da ist, "kopfhoerer_fehlt": true,
     ersetzt bei jedem Wechsel und beim Ende gelöscht. Die Mac-App beobachtet sie; nach einem
     Absturz bleibt sie liegen, die pid zeigt dann auf keinen Prozess mehr.
     Ein stopp mit quelle bricht nur die Aufträge mit derselben quelle ab, ohne quelle alle.
@@ -283,6 +309,7 @@ import time
 import wave
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import NamedTuple
 
 import laute
 import numpy as np
@@ -327,6 +354,14 @@ AUSGABE_NAME = "SPRECHEN_AUSGABE"
 AUSGABE_NEUSTART = True
 AUSGABE_GESTOERT_AB = 2
 PORTAUDIO_FRIST = 5.0
+# Wache über das Ausgabegerät (_ausgabe_wache): Sekunden zwischen zwei Abfragen (rund 4 ms), wie
+# lange ein Wechsel bestehen muss, bevor der Dienst ihm folgt, und wie alt eine Antwort sein darf.
+# Während AirPods kamen oder gingen, dauerte eine Abfrage aller Geräte bis 3,1 s (29.12.2026);
+# deshalb wartet ein Auftrag bei eingeschaltetem NUR_KOPFHOERER so lange auf eine frische
+AUSGABE_RUNDE = 0.5
+AUSGABE_RUHE = 0.5
+AUSGABE_FRISCH = 2.0
+AUSGABE_WARTEN = 5.0
 DEFAULT_TEMPO = 1.20  # wie vorlesen.sh: rund 150 Woerter pro Minute
 LEERLAUF = 20 * 60  # Sekunden ohne Auftrag, danach beendet sich der Dienst
 # Abweichende Leerlaufzeit (leerlauf_vorgabe): aus der Umgebung oder aus der Einstellungsdatei
@@ -447,6 +482,8 @@ VERLAUF_GEMERKT = "SPRECHEN_VERLAUF_GEMERKT"  # wie im Hook-Skript
 # Quelle, mit der das Hook-Skript einen Eintrag des Verlaufs neu vertont (VERLAUF_QUELLE dort).
 # Eigene Konstante, weil das Hook-Skript erst geladen wird, wenn ein Eintrag fällig ist
 VERLAUF_QUELLE = "verlauf"
+NACHHOEREN_QUELLE = "nachhoeren"  # ebenso für verpasste Antworten (nachhoeren_befehl dort)
+VERLAUF_KENNUNG = re.compile(r"\d+-\d+")  # wie dort; sie wird zu einem Dateinamen
 # Ansage der Hooks (ansage im Hook-Skript): „Aus <Projekt>.“
 ANSAGE_PROJEKT = re.compile(r"Aus (.+?)\.?")
 # Stummschalter des Hook-Skripts (/sprechen stumm), im selben Ordner wie LETZTE_PCM: Solange
@@ -467,6 +504,12 @@ SOLO_PROJEKTE = "solo-projekte"
 HERKUNFT_VARIABLE = "SPRECHEN_HERKUNFT"  # wie im Hook-Skript
 SOLO_RC = 77  # wie im Hook-Skript: Auftrag nicht angenommen, das Projekt ist nicht im Solo
 STILL_SOLO = "solo"  # Vermerk im Verlauf, wie im Hook-Skript
+STILL_STUMM = "stumm"  # ebenso: der Stummschalter warf den wartenden Auftrag aus der Schlange
+STILL_PAUSE = "pause"  # ebenso: in einer Pause verfallen
+STILL_KOPFHOERER = "kopfhoerer"  # ebenso: Schalter NUR_KOPFHOERER, und keiner war da
+# Nur mit Kopfhörer sprechen: Datei neben STUMM, wie im Hook-Skript (kopfhoerer_befehl)
+NUR_KOPFHOERER = "nur-kopfhoerer"
+PAUSE_RC = 79  # wie im Hook-Skript: Die Lieferung verfiel in einer Pause
 # Dateiname zu (Kennung der Datei, Schlüssel zu Frist), _fristen
 _fristen_stand: dict[str, tuple] = {}
 # Messpunkte der Kette vom Hook bis zum ersten Ton: Kennung je Auftrag aus dem Hook-Skript,
@@ -593,6 +636,25 @@ def lautstaerke_faktor(prozent: int) -> float:
     return (max(0, min(prozent, 100)) / 100.0) ** 2
 
 
+class KeinKopfhoerer(Exception):
+    """Der Ton landete nicht auf einem Kopfhörer, und NUR_KOPFHOERER gilt. Kein Fehler der
+    Tonausgabe: Der Auftrag endet still."""
+
+
+class Ausgabestand(NamedTuple):
+    """Letzte Antwort der Wache über das Ausgabegerät; Zeiten monotonic."""
+
+    geraet: object  # kopfhoerer.Geraet oder None
+    seit: float  # so lange schon dasselbe Gerät mit derselben Kennung
+    gelesen: float
+
+
+def _geraet_schluessel(geraet) -> tuple[int, str] | None:
+    """Woran der Dienst einen Wechsel erkennt. Die Kennung gehört dazu: Kommt dasselbe Gerät
+    wieder, hat es eine neue, und PortAudio kennt nur die alte."""
+    return None if geraet is None else (geraet.id, geraet.uid)
+
+
 def mit_lautstaerke(basis):
     """Unterklasse des AudioPlayer von mlx-audio, die im callback mit faktor (Lautstärke) mal
     blende (Pause bei belegtem Mikrofon) multipliziert. Ein neuer Wert gilt ab dem nächsten Block
@@ -625,8 +687,10 @@ def mit_lautstaerke(basis):
             # oeffnen_fehler ist die Ausnahme, mit der das Öffnen zuletzt scheiterte; an ihr
             # erkennt der Dienst einen Auftrag ohne Stream. gesperrt: PortAudio hing beim
             # Neustart, jeder weitere Aufruf könnte ebenso hängen
+            # pruefen() läuft vor jedem Öffnen und wirft KeinKopfhoerer, wenn es unterbleiben soll
             self.neu_starten = None
             self.geoeffnet = None
+            self.pruefen = None
             self.neustart_versucht = False
             self.oeffnen_fehler = None
             self.gesperrt = False
@@ -636,6 +700,11 @@ def mit_lautstaerke(basis):
             self.aufrufe = {}
             self.letzter_block = 0.0
             self._ausgeklungen = None  # der Stream, auf dessen Ende _ausklingen schon wartete
+            # Für einen Stream, dessen Gerät verschwand (Dienst._abriss_aufraeumen): die Zeiten der
+            # letzten callbacks, das gemeldete Ende und wie viele Blöcke danach noch kamen
+            self.bloecke = collections.deque(maxlen=60)
+            self.beendet = 0.0
+            self.nach_ende = 0
 
         @contextlib.contextmanager
         def _aufruf(self, name):
@@ -687,6 +756,8 @@ def mit_lautstaerke(basis):
                 self.oeffnen_fehler = OSError("PortAudio hing beim Neustart, der Dienst öffnet "
                                               "keinen Stream mehr; sprechen.sh --beenden")
                 raise self.oeffnen_fehler
+            if self.pruefen is not None:
+                self.pruefen()
             try:
                 super().start_stream()
             # Jeder Fehler beim Öffnen: PortAudioError, ValueError bei einem unbekannten Gerät
@@ -699,6 +770,10 @@ def mit_lautstaerke(basis):
                     raise
                 # Der Neustart hat seine eigene Frist (PORTAUDIO_FRIST) und zählt hier nicht mit
                 self.aufrufe[threading.get_ident()] = ("starten", time.monotonic())
+                if self.pruefen is not None:
+                    # Das neue PortAudio nimmt vielleicht ein anderes Gerät
+                    self.oeffnen_fehler = None
+                    self.pruefen()
                 try:
                     super().start_stream()
                 except Exception as e2:  # wie oben, nach dem Neustart
@@ -709,6 +784,8 @@ def mit_lautstaerke(basis):
                 self.geoeffnet()
 
         def start_stream(self):
+            self.nach_ende = 0
+            self.bloecke.clear()
             # Die Messung in eigenen try-Blöcken vor und nach dem Start: Sie darf ihn nie
             # verhindern. Der Start selbst steht außerhalb, ein Fehler dort (kein Ausgabegerät)
             # soll den Auftrag scheitern lassen, nach einem Neustart von PortAudio (_oeffnen)
@@ -742,8 +819,20 @@ def mit_lautstaerke(basis):
                 except Exception:  # Gerätename und Latenz sind nur Beiwerk
                     pass
 
+        def _on_stream_finished(self):
+            self.beendet = time.monotonic()
+            super()._on_stream_finished()
+
         def callback(self, outdata, frames, time_info, status):
             self.letzter_block = time.monotonic()
+            self.bloecke.append(self.letzter_block)
+            if self.beendet and not getattr(self, "playing", True):
+                # Das Ende ist gemeldet, und der callback läuft weiter: Das Gerät verschwand, und
+                # macOS schickt den Ton inzwischen auf das nächste, meist den Lautsprecher (gehört
+                # am 29.12.2026 beim Einlegen von AirPods). Der Puffer bleibt, wie er ist
+                self.nach_ende += 1
+                outdata.fill(0)
+                return
             if self.erster_block is None:
                 # Nur Zeiten merken, sonst nichts, und nie eine Ausnahme: sounddevice legt den
                 # callback mit error=paAbort an, der Stream bräche für alle Sitzungen ab
@@ -806,6 +895,16 @@ MIKROFON_ENTPRELLEN = 0.5  # zweiter Treffer frühestens danach; erst zwei hinte
 MIKROFON_NACHLAUF = 3.0  # so lange ohne Treffer, bevor der Dienst weiterspricht
 MIKROFON_HOECHSTENS = 300.0  # so lange wartet ein Auftrag in der Pause, dann verfällt er
 MIKROFON_HOECHSTENS_VORRANG = 1800.0  # ebenso für Rückfragen, je Quelle die jüngste
+# Pause von Hand: der Grund in pause_gruende neben MIKROFON, und nach wie vielen Sekunden eine
+# vergessene endet (Setzung)
+HAND = "hand"
+HAND_HOECHSTENS = 1800.0
+# So lange wartet das Hook-Skript auf eine Lieferung (OBERGRENZE_GRUND und OBERGRENZE_JE_ZEICHEN
+# dort, ein Test hält sie gleich). In einer Pause gibt der Dienst sie LIEFER_VORSPRUNG Sekunden
+# früher auf: So erfährt der Aufrufer den Grund, statt selbst abzubrechen
+LIEFER_GRUND = 120
+LIEFER_JE_ZEICHEN = 0.25
+LIEFER_VORSPRUNG = 20
 # So alt darf ein Zwischensatz sein (Feld zwischen), wenn er an die Reihe kommt; danach verfällt
 # er. Wie im Hook-Skript, ein Test hält beide gleich
 ZWISCHEN_HOECHSTENS = 20
@@ -986,14 +1085,19 @@ def leerlauf_vorgabe() -> float:
     return sekunden
 
 
+def ausgabe_wunsch() -> str:
+    """AUSGABE_NAME aus der Umgebung, sonst aus der Einstellungsdatei; leer: das Standardgerät."""
+    return os.environ.get(AUSGABE_NAME) or _aus_konfig(AUSGABE_NAME) or ""
+
+
 def ausgabe_waehlen() -> None:
     """Setzt das Ausgabegerät von sounddevice auf AUSGABE_NAME (Umgebung, sonst
     Einstellungsdatei), eine Zahl als Nummer, sonst als Name. Ohne Wert bleibt das Standardgerät.
     Ein unbekanntes Gerät meldet erst die Wiedergabe; das steht dann im Protokoll. Nach einem
     Neustart von PortAudio liest es die Einstellung neu; nennt sie kein Gerät mehr, gilt wieder
     das Standardgerät."""
-    wert = os.environ.get(AUSGABE_NAME) or _aus_konfig(AUSGABE_NAME) or None
-    if wert is None:
+    wert = ausgabe_wunsch()
+    if not wert:
         sd = sys.modules.get("sounddevice")
         if sd is not None:
             sd.default.device = (None, None)
@@ -1555,6 +1659,12 @@ class Auftrag:
         return self.runde != runde or self.abbruch.is_set()
 
     @property
+    def verlauf_kennung(self) -> str:
+        """Eintrag im Verlauf aus der Anfrage; eine Fortsetzung hat dieselbe Anfrage."""
+        kennung = self.anfrage.get("verlauf_kennung")
+        return kennung if isinstance(kennung, str) and VERLAUF_KENNUNG.fullmatch(kennung) else ""
+
+    @property
     def zeit_ms(self) -> int:
         """Wann der Auftrag entstand, für „älter“ beim Ablösen: der Start des Hooks, sonst die
         Uhrzeit des Aufrufs aus kette, sonst der Eingang; nie nach dem Eingang. Eine
@@ -1700,8 +1810,11 @@ class Dienst:
         self.mikrofon_abfrage = None
         self.mikrofon_stand = "ungeprüft"  # "ok", "unbekannt", "fehlt"
         self.mikrofon_bestaetigt = 0.0  # letzte Runde der Wache (monotonic)
-        self.pause = False
+        self.pause = False  # gilt, solange pause_gruende etwas nennt (MIKROFON, HAND)
+        self.pause_gruende: set[str] = set()
         self.pause_seit = 0.0
+        self.hand_seit = 0.0  # Beginn der Pause von Hand (monotonic)
+        self._hand_wechsel = threading.Lock()  # ein Umschalten nach dem anderen
         self.mikrofon_belegt: list[str] = []  # Anzeigenamen der Programme, die es belegen
         self._mikrofon_treffer = 0.0  # erster Treffer, der noch nicht bestätigt ist; 0: keiner
         self._pausiert: Auftrag | None = None  # die Fortsetzung, die auf das Ende der Pause wartet
@@ -1719,6 +1832,11 @@ class Dienst:
         self.portaudio_neustarts = 0
         self.portaudio_haengt = False
         self._portaudio_seit = 0.0  # Beginn des Neustarts, der hing (monotonic)
+        # Ausgabegerät (_ausgabe_wache): kopfhoerer.py oder ein Ersatz der Tests mit ausgabe und
+        # bestaetigte, die letzte Antwort, und womit PortAudio zuletzt startete
+        self.kopfhoerer_abfrage = None
+        self._ausgabe_stand: Ausgabestand | None = None
+        self._ausgabe_offen: tuple[int, str] | None = None
         self._beaufsichtigt = False  # _aufsicht läuft
         # Import der Tonausgabe im eigenen Thread (_ton_importieren): Beginn (monotonic, 0: läuft
         # nicht), Ergebnis, Meldung und Zeit des letzten Fehlers. ohne_ton: Der Dienst ist bereit,
@@ -1884,9 +2002,13 @@ class Dienst:
             zustand = "spricht" if self.spricht and self.zustand == "bereit" else self.zustand
             inhalt = {"zustand": zustand, "pid": os.getpid(), "version": self.version,
                       "kern": str(SCRIPT)}
-            if self.pause:
+            if MIKROFON in self.pause_gruende:
                 inhalt["mikrofon_belegt"] = list(self.mikrofon_belegt)
+            if (hand := self._hand_zeiten()) is not None:
+                inhalt["pause"] = hand
             steht = self._stillstand()
+            if self._kopfhoerer_status()["da"] is False and self._nur_kopfhoerer():
+                inhalt["kopfhoerer_fehlt"] = True
             inhalt["core_audio"] = core_audio = self._core_audio_status()
             if steht is not None or core_audio["haengt"] or self._ausgabe_gestoert():
                 seit = (_ms_epoch() - steht["seit_s"] * 1000 if steht is not None
@@ -1904,8 +2026,9 @@ class Dienst:
 
     def _leerlauf_vorbei(self) -> bool:
         # Hängt coreaudiod, bleibt der Dienst: Ein neuer käme nicht an den Ton, und mit dem Ende
-        # verschwände die Meldung
+        # verschwände die Meldung. In der Pause von Hand auch, sonst höbe sein Ende sie auf
         return (not self.spricht and self.auftraege.empty() and not self.core_audio.haengt
+                and HAND not in self.pause_gruende
                 and time.monotonic() - self.aktiv > self.leerlauf)
 
     def _kern_ersetzt(self) -> bool:
@@ -1915,6 +2038,7 @@ class Dienst:
         nach dem letzten Auftrag: Zwischen dem Herausnehmen aus der Warteschlange und
         spricht = True ist die Warteschlange leer, ohne dass der Dienst frei ist."""
         return (bool(self.version) and not self.spricht and self.auftraege.empty()
+                and HAND not in self.pause_gruende
                 and time.monotonic() - self.aktiv > KERN_RUHE
                 and kern_version() != self.version)
 
@@ -1955,7 +2079,8 @@ class Dienst:
                     "warteschlange": self.auftraege.qsize(), "letzter_auftrag": self.letzter,
                     "version": self.version, "kern": str(SCRIPT), "atem": self.atem,
                     "mikrofon": self._mikrofon_status(), "projekt": self._sprechendes_projekt(),
-                    "ausreden": _ausreden(),
+                    "kopfhoerer": self._kopfhoerer_status(),
+                    "ausreden": _ausreden(), "pause": self._hand_status(),
                     "ausgabe": self._ausgabe_status(), "stillstand": self._stillstand(),
                     "core_audio": self._core_audio_status(), "erholt": self.erholt}
         if cmd == "stopp":
@@ -1964,7 +2089,14 @@ class Dienst:
                 sonst_aktuell = _feld(anfrage, "sonst_aktuell", bool, False)
             except TypeError as e:
                 return {"ok": False, "fehler": str(e)}
-            return {"ok": True, "getroffen": self._stoppen(quelle, sonst_aktuell)}
+            getroffen = self._stoppen(quelle, sonst_aktuell)
+            if not quelle:
+                # Erst danach: Beide nehmen die Player-Sperre. Verworfen ist schon alles, die Pause
+                # hielte sonst die nächste Antwort fest, wenn der Ton wieder an ist
+                self._pause_beenden("alles gestoppt", HAND)
+            return {"ok": True, "getroffen": getroffen}
+        if cmd == "pause":
+            return self._hand_schalten(anfrage.get("aktion"))
         if cmd == "beenden":
             if anfrage.get("nur_fehler") is True and self.zustand != "fehler":
                 return {"ok": False, "fehler": "Der Dienst hat keinen Ladefehler"}
@@ -2217,6 +2349,21 @@ class Dienst:
             self._gestoppt[quelle] = time.monotonic()
         else:
             self._stopp_alle = time.monotonic()
+        verworfen: list[Auftrag] = []
+        try:
+            return self._stoppen_gesperrt(quelle, sonst_aktuell, verworfen)
+        finally:
+            # Der Stummschalter leert die Schlange mit einem Stopp für alle. Wer ihn umlegt, will
+            # Ruhe, nicht löschen: Was wartete, gilt als verpasst. Ohne die Sperre, es schreibt
+            # Dateien
+            if verworfen and _stumm():
+                for auftrag in verworfen:
+                    _still_vermerken(auftrag, STILL_STUMM)
+
+    def _stoppen_gesperrt(self, quelle: str, sonst_aktuell: bool,
+                          verworfen: list[Auftrag]) -> str:
+        """Der Teil von _stoppen unter der Player-Sperre; verworfen bekommt, was ein Stopp für
+        alle aus der Warteschlange nimmt."""
         with self._player_sperre:
             if quelle:
                 # Zeitpunkt zuerst: Ein Auftrag, den der Sprecher schon aus der Warteschlange
@@ -2266,6 +2413,7 @@ class Dienst:
                         wartend.ergebnis["fehler"] = self.fehler
                     self._ende(wartend, "fehler" if self.zustand == "fehler" else "gestoppt")
                     wartend.fertig.set()
+                    verworfen.append(wartend)
                 aktuell = self.aktuell
                 if aktuell is not None:
                     # Unter Windows bricht das die Erzeugung schon mitten im Satz ab
@@ -2487,6 +2635,8 @@ class Dienst:
                 else:
                     auftrag = self.auftraege.get(timeout=1.0)
             except queue.Empty:
+                # Jetzt, damit der nächste Auftrag nicht darauf wartet
+                self._ausgabe_folgen()
                 continue
             # Messpunkte: abgeholt beim ersten Abholen, mikrofon nach dem Zurückstellen, das ihn
             # durchlässt (zurueck zählt die Runden davor), uebernahme danach
@@ -2503,6 +2653,9 @@ class Dienst:
                 self.in_arbeit = None
                 continue
             auftrag.zeiten["mikrofon"] = time.monotonic()
+            if auftrag.ziel is None and self._kopfhoerer_still(auftrag):
+                self.in_arbeit = None
+                continue
             if not self._uebernehmen(auftrag):
                 self.in_arbeit = None
                 continue
@@ -2538,6 +2691,13 @@ class Dienst:
                                None if auftrag.mit_atem else self.attenuate, haltungen)
                 if auftrag.ergebnis.get("audio_s"):
                     self.letzte_quelle = auftrag.quelle
+            except KeinKopfhoerer as e:
+                # Er verschwand zwischen der Prüfung und dem Öffnen oder mitten in der Antwort
+                self._ohne_kopfhoerer_beenden(auftrag, str(e))
+                if self.player.stream is not None:
+                    self._abriss_aufraeumen()
+                with self._player_sperre:
+                    self.player.flush()
             except Exception as e:
                 # Ohne das endete der Sprecher-Thread, etwa wenn kein Ausgabegeraet da ist,
                 # und der Dienst naehme weiter Auftraege an, ohne je zu sprechen
@@ -2579,6 +2739,9 @@ class Dienst:
 
         def laden() -> None:
             try:
+                # Vor dem Import, der PortAudio startet: Wechselt das Gerät dazwischen, folgt der
+                # Dienst einmal zu viel statt einmal zu wenig
+                self._ausgabe_offen = self._ausgabe_lesen()
                 from mlx_audio.tts.audio_player import AudioPlayer
                 ausgabe_waehlen()
                 self._ton_klasse = AudioPlayer
@@ -2613,6 +2776,7 @@ class Dienst:
         self.player = mit_lautstaerke(self._ton_klasse)(sample_rate=qwen.SAMPLE_RATE)
         self.player.neu_starten = self._portaudio_neu
         self.player.geoeffnet = self._ausgabe_geoeffnet
+        self.player.pruefen = self._ausgabe_pruefen
         if not self.ausgabe_fehler:
             self.ausgabe_seit_ms = None
         if self.plattform == "darwin" and self.core_audio.haengt is None:
@@ -2622,6 +2786,8 @@ class Dienst:
             # Lädt mikrofon.py im eigenen Thread; der Sprecher fragt Core Audio nie selbst
             if self._mikrofon_laden() is not None:
                 threading.Thread(target=self._mikrofon_wache, daemon=True).start()
+            if self._kopfhoerer_laden() is not None:
+                threading.Thread(target=self._ausgabe_wache, name="ausgabe", daemon=True).start()
         else:
             self.mikrofon_stand = "unbekannt"
         return True
@@ -2780,6 +2946,8 @@ class Dienst:
         offen = self._offene_auftraege()
         stillstand.uebergeben(self.pfad, {
             "auftraege": offen, "letzte_quelle": self.letzte_quelle,
+            "hand_rest_s": (max(0.0, HAND_HOECHSTENS - (time.monotonic() - self.hand_seit))
+                            if HAND in self.pause_gruende else None),
             "neustarts": [*frueher, jetzt],
             "erholt": {"zeit_ms": _ms_epoch(), "aufruf": befund["aufruf"],
                        "mitschnitt": str(datei) if datei is not None else ""}})
@@ -2809,6 +2977,12 @@ class Dienst:
         self.erholt = erholt if isinstance(erholt, dict) else None
         auftraege = inhalt.get("auftraege") or []
         log.info("Vorgänger hing, %d Auftrag/Aufträge übernommen", len(auftraege))
+        rest = inhalt.get("hand_rest_s")
+        if isinstance(rest, (int, float)) and not isinstance(rest, bool):
+            # Vor den Aufträgen, sonst spräche der erste schon
+            self._pause_beginnen([], HAND)
+            self.hand_seit = time.monotonic() - (HAND_HOECHSTENS - rest)
+            self._zustand_melden()
         for anfrage in auftraege:
             antwort = self._bearbeiten(anfrage)
             if not (antwort or {}).get("ok"):
@@ -2839,23 +3013,169 @@ class Dienst:
         if war_gestoert:
             self._zustand_melden()
 
+    # Ausgabegerät: folgen und nur mit Kopfhörer (NUR_KOPFHOERER)
+    def _kopfhoerer_laden(self):
+        """kopfhoerer.py, oder None, wenn es fehlt; ein Ersatz aus den Tests bleibt."""
+        if self.kopfhoerer_abfrage is None:
+            try:
+                import kopfhoerer
+            # Breit wie bei mikrofon.py: Der Dienst spricht dann weiter, nur ohne zu folgen, und
+            # mit NUR_KOPFHOERER bleibt er still
+            except Exception as e:
+                log.warning("Ausgabegerät nicht abfragbar: %s", e)
+                return None
+            self.kopfhoerer_abfrage = kopfhoerer
+        return self.kopfhoerer_abfrage
+
+    def _nur_kopfhoerer(self) -> bool:
+        return self.plattform == "darwin" and LETZTE_PCM.with_name(NUR_KOPFHOERER).exists()
+
+    def _ausgabe_lesen(self) -> tuple[int, str] | None:
+        """Das Gerät, das PortAudio nähme, wenn es jetzt startete. Fragt Core Audio, also nur aus
+        einem Thread, der hängen darf."""
+        if self.plattform != "darwin" or (abfrage := self._kopfhoerer_laden()) is None:
+            return None
+        try:
+            return _geraet_schluessel(abfrage.ausgabe(ausgabe_wunsch()))
+        # Breit wie in _ausgabe_wache; die Tonausgabe soll daran nicht scheitern
+        except Exception as e:
+            log.warning("Ausgabegerät nicht gelesen: %s", e)
+            return None
+
+    def _ausgabe_wache(self) -> None:
+        """Fragt alle AUSGABE_RUNDE, wohin der Ton jetzt ginge. Ein eigener Thread neben
+        _mikrofon_wache: Deren Abfrage der Prozesse dauert unter Last Sekunden, und diese Antwort
+        muss frisch sein. Hängt coreaudiod, hängt nur er, und die Antwort veraltet."""
+        abfrage = self.kopfhoerer_abfrage
+        fehlte = gescheitert = False
+        while not self.ende.is_set():
+            geraet = None
+            try:
+                geraet = abfrage.ausgabe(ausgabe_wunsch(),
+                                         abfrage.bestaetigte(str(LETZTE_PCM.parent)))
+                gescheitert = False
+            # Breit, weil ctypes und Core Audio auf vielerlei Art scheitern können; ohne Antwort
+            # folgt der Dienst nicht, und mit NUR_KOPFHOERER bleibt er still
+            except Exception:
+                if not gescheitert:
+                    log.exception("Abfrage des Ausgabegeräts gescheitert")
+                gescheitert = True
+            jetzt = time.monotonic()
+            alt = self._ausgabe_stand
+            gleich = (alt is not None
+                      and _geraet_schluessel(alt.geraet) == _geraet_schluessel(geraet))
+            self._ausgabe_stand = Ausgabestand(geraet, alt.seit if gleich else jetzt, jetzt)
+            fehlt = self._nur_kopfhoerer() and not (geraet is not None and geraet.hoerer)
+            if fehlt != fehlte:
+                fehlte = fehlt
+                self._zustand_melden()
+            self.ende.wait(AUSGABE_RUNDE)
+
+    def _ausgabe_frisch(self) -> Ausgabestand | None:
+        """Die letzte Antwort der Wache, wenn sie höchstens AUSGABE_FRISCH alt ist."""
+        stand = self._ausgabe_stand
+        if stand is None or time.monotonic() - stand.gelesen > AUSGABE_FRISCH:
+            return None
+        return stand
+
+    def _kopfhoerer_status(self) -> dict:
+        stand = self._ausgabe_frisch()
+        geraet = stand.geraet if stand is not None else None
+        return {"an": self._nur_kopfhoerer(),
+                "da": None if stand is None else geraet is not None and geraet.hoerer,
+                "geraet": geraet.name if geraet is not None else ""}
+
+    def _ausgabe_folgen(self) -> None:
+        """Im Sprecher, zwischen zwei Aufträgen: Ist das Ausgabegerät seit AUSGABE_RUHE ein
+        anderes als beim Start von PortAudio, startet es neu. Fragt Core Audio nicht selbst. Nicht,
+        solange coreaudiod hängen könnte: Der Neustart hinge dann ebenso."""
+        stand = self._ausgabe_frisch()
+        if (stand is None or stand.geraet is None or self.player is None
+                or not AUSGABE_NEUSTART or self.portaudio_haengt or self.core_audio.offen()
+                or stand.gelesen - stand.seit < AUSGABE_RUHE
+                or _geraet_schluessel(stand.geraet) == self._ausgabe_offen):
+            return
+        with self._player_sperre:
+            if getattr(self.player, "stream", None) is None:
+                log.info("Ausgabegerät gewechselt auf %s, PortAudio startet neu",
+                         stand.geraet.name)
+                self._portaudio_starten()
+
+    def _kopfhoerer_still(self, auftrag: Auftrag) -> bool:
+        """Vor dem Rechnen: dem Ausgabegerät folgen; gilt NUR_KOPFHOERER und ist keiner da, endet
+        der Auftrag still. True, wenn er beendet ist. Wartet dann bis AUSGABE_WARTEN auf eine
+        frische Antwort, denn während ein Gerät kommt oder geht, antwortet Core Audio zäh."""
+        self._ausgabe_folgen()
+        if not self._nur_kopfhoerer():
+            return False
+        frist = time.monotonic() + AUSGABE_WARTEN
+        while not self._ist_gestoppt(auftrag) and not self.ende.is_set():
+            stand = self._ausgabe_frisch()
+            if stand is not None and stand.gelesen - stand.seit >= AUSGABE_RUHE:
+                self._ausgabe_folgen()
+                break
+            if time.monotonic() >= frist:
+                break
+            time.sleep(0.05)
+        else:
+            return False  # _uebernehmen beendet ihn
+        try:
+            self._ausgabe_pruefen()
+        except KeinKopfhoerer as e:
+            self._ohne_kopfhoerer_beenden(auftrag, str(e))
+            auftrag.fertig.set()
+            return True
+        return False
+
+    def _ausgabe_pruefen(self) -> None:
+        """Vom Player vor jedem Öffnen eines Streams, unter _player_sperre, deshalb nur mit der
+        letzten Antwort der Wache. PortAudio öffnet das Gerät von seinem Start: Nur wenn das noch
+        dasselbe ist, landet der Ton auf dem geprüften."""
+        if not self._nur_kopfhoerer():
+            return
+        stand = self._ausgabe_frisch()
+        if stand is None:
+            raise KeinKopfhoerer("Core Audio nennt das Ausgabegerät gerade nicht")
+        if stand.geraet is None or not stand.geraet.hoerer:
+            raise KeinKopfhoerer("Ausgabe auf "
+                                 f"{stand.geraet.name if stand.geraet else 'unbekanntem Gerät'}")
+        if _geraet_schluessel(stand.geraet) != self._ausgabe_offen:
+            raise KeinKopfhoerer("Das Ausgabegerät hat eben gewechselt")
+
+    def _ohne_kopfhoerer_beenden(self, auftrag: Auftrag, grund: str) -> None:
+        log.info("Nur mit Kopfhörer, Auftrag bleibt still: %s", grund)
+        self._ende(auftrag, "still")
+        _still_vermerken(auftrag, STILL_KOPFHOERER)
+        # An Ort und Stelle: Eine Fortsetzung teilt das Ergebnis mit dem Original
+        auftrag.ergebnis.clear()
+        auftrag.ergebnis.update({"abgebrochen": True, "still": STILL_KOPFHOERER})
+
     def _portaudio_neu(self, fehler: Exception) -> bool:
         """Vom Player, wenn ein Stream nicht aufging (unter _player_sperre, also ohne offenen
         Stream): PortAudio beenden und neu starten, damit es die Geräteliste neu liest, und das
-        Ausgabegerät neu setzen. True, wenn ein zweiter Versuch lohnt. Nachgestellt am
+        Ausgabegerät neu setzen. True, wenn ein zweiter Versuch lohnt."""
+        if not AUSGABE_NEUSTART or self.portaudio_haengt:
+            return False
+        log.warning("Stream nicht geöffnet (%s), PortAudio startet neu", fehler)
+        return self._portaudio_starten()
+
+    def _portaudio_starten(self) -> bool:
+        """PortAudio neu starten, unter _player_sperre und ohne offenen Stream; True, wenn es
+        gelang. Nachgestellt am
         17.12.2026 mit einem Aggregatgerät, das gelöscht und neu angelegt wurde: dieselben
         Meldungen wie am 10.12. ("!obj", -10851, -9986), nach dem Neustart ging der Stream
         auf. Rund 0,2 s; in einem eigenen Thread mit PORTAUDIO_FRIST, weil Core Audio hängen
         kann (03.12.2026)."""
         sd = sys.modules.get("sounddevice")
-        if not AUSGABE_NEUSTART or self.portaudio_haengt or sd is None:
+        if sd is None:
             return False
-        log.warning("Stream nicht geöffnet (%s), PortAudio startet neu", fehler)
         start = time.monotonic()
         ergebnis: list = []
 
         def neu() -> None:
             try:
+                # Zuerst, wie beim Import
+                self._ausgabe_offen = self._ausgabe_lesen()
                 sd._terminate()
                 sd._initialize()
                 ausgabe_waehlen()
@@ -3100,7 +3420,7 @@ class Dienst:
         grund "vorrang": hinter einen wartenden Vorrang, nur mit AUSREDEN_AUS. Ein begonnener
         Satz ist im Puffer ein neues Stück (der Player schneidet ab, was er abgespielt hat) und
         bleibt; zurück geht, was unverändert dort liegt (Identität).
-        grund MIKROFON: für die Pause bei belegtem Mikrofon. Die Wache hat den Puffer schon
+        grund MIKROFON: für jede Pause, auch die von Hand. Wer sie begann, hat den Puffer schon
         geleert und vorgemerkt, was zurückgeht, samt dem Satz, der gerade klang; er kommt danach
         von vorn. Gilt auch für Aufträge mit Vorrang, die Fortsetzung behält ihn. Ist auftrag
         schon für einen Vorrang angehalten, kommt das Vorgemerkte vorn in dessen Fortsetzung."""
@@ -3120,8 +3440,7 @@ class Dienst:
                         vorhanden.plan[0:0] = plan
                         vorhanden.text = " ".join(e[0] for e in vorhanden.plan)
                     self._pausiert = vorhanden
-                    log.info("Mikrofon belegt, %d Stück(e) vor die wartende Fortsetzung",
-                             len(plan))
+                    log.info("Pause, %d Stück(e) vor die wartende Fortsetzung", len(plan))
                     return True
         else:
             player = self.player
@@ -3168,7 +3487,7 @@ class Dienst:
         auftrag.angehalten = True
         if grund == MIKROFON:
             self._pausiert = fortsetzung
-            log.info("Mikrofon belegt, angehalten, %d Stück(e) folgen danach", len(plan))
+            log.info("Pause, angehalten, %d Stück(e) folgen danach", len(plan))
         else:
             log.info("Für eine Ansage angehalten, %d Stück(e) folgen danach", len(plan))
         return True
@@ -3204,9 +3523,83 @@ class Dienst:
         return LETZTE_PCM.with_name(MIKROFON).exists()
 
     def _mikrofon_status(self) -> dict:
+        belegt = MIKROFON in self.pause_gruende
         return {"an": self._mikrofon_an(), "abfrage": self.mikrofon_stand,
-                "belegt": list(self.mikrofon_belegt) if self.pause else [],
-                "seit_s": round(time.monotonic() - self.pause_seit) if self.pause else None}
+                "belegt": list(self.mikrofon_belegt) if belegt else [],
+                "seit_s": round(time.monotonic() - self.pause_seit) if belegt else None}
+
+    # Pause von Hand
+    def _hand_zeiten(self) -> dict | None:
+        """Beginn und spätestes Ende der Pause von Hand in Epoch-ms; None ohne."""
+        if HAND not in self.pause_gruende:
+            return None
+        seit = _ms_epoch() - round((time.monotonic() - self.hand_seit) * 1000)
+        return {"seit_ms": seit, "bis_ms": seit + round(HAND_HOECHSTENS * 1000)}
+
+    def _hand_status(self) -> dict | None:
+        zeiten = self._hand_zeiten()
+        if zeiten is None:
+            return None
+        with self.auftraege.mutex:
+            offen = [a for a in self.auftraege.queue if not a.vorbei(self.runde)]
+        fragen = sum(a.vorrang for a in offen)
+        return {**zeiten, "warten": len(offen) - fragen, "rueckfragen": fragen}
+
+    def _hand_schalten(self, aktion) -> dict:
+        """Befehl pause: "an", "aus" oder "um" (umschalten)."""
+        if aktion not in ("an", "aus", "um"):
+            return {"ok": False, "fehler": "aktion muss an, aus oder um sein"}
+        if WINDOWS:
+            return {"ok": False, "fehler": "Unter Windows spielt der Dienst nicht selbst ab, "
+                                           "dort gibt es keine Pause"}
+        with self._hand_wechsel:
+            an = HAND in self.pause_gruende
+            soll = not an if aktion == "um" else aktion == "an"
+            if soll == an:
+                return {"ok": True, "pause": an, "grund": "schon"}
+            if not soll:
+                self._pause_beenden("weiter", HAND)
+                return {"ok": True, "pause": False, "grund": ""}
+            if not any(not a.vorbei(self.runde) for a in list(self._angenommen.values())):
+                return {"ok": True, "pause": False, "grund": "leer"}
+            # Die Sperre vor der Pause: Spielt hier ein anderer Rechner, hielte sie ihn nicht an,
+            # und die Pause bei belegtem Mikrofon beendete ihn. Ohne nutzbare Sperrdatei (None)
+            # gilt die Pause nur für den Dienst selbst
+            if self.geraetesperre.nehmen("pause")[0] is False:
+                return {"ok": True, "pause": False, "grund": "fremd"}
+            self._pause_beginnen([], HAND)
+            return {"ok": True, "pause": True, "grund": ""}
+
+    def _hand_ablaufen(self) -> None:
+        """Im Sprecher: Die Pause von Hand gilt schon HAND_HOECHSTENS. Sonst spräche plötzlich
+        alles, was sich angesammelt hat. Es verfallen die wartenden Antworten; je Sitzung bleibt
+        die jüngste Rückfrage oder Freigabe, die eines Subagenten getrennt von der des
+        Hauptfadens, denn dort wartet jemand. Lieferungen haben ihre eigene Frist."""
+        weg, verfallen = [], []
+        with self.auftraege.mutex:
+            juengste: dict[tuple, Auftrag] = {}
+            offen = [a for a in self.auftraege.queue if a.ziel is None]
+            for a in offen:
+                if a.vorrang and not self._ist_gestoppt(a):
+                    schluessel = (a.quelle or id(a), a.subagent)
+                    if a.nummer > getattr(juengste.get(schluessel), "nummer", 0):
+                        juengste[schluessel] = a
+            bleiben = {id(a) for a in juengste.values()}
+            for a in offen:
+                if id(a) in bleiben:
+                    continue
+                if not self._ist_gestoppt(a):
+                    a.abbruch.set()
+                    verfallen.append(a)
+                weg.append(a)
+                self.auftraege.queue.remove(a)
+        # Vor dem Ende der Pause: Danach griffe der Sprecher oder ein anderer Rechner zu
+        self._verfallen_lassen(weg, verfallen, "Pause von Hand")
+        self._pause_beenden(f"{HAND_HOECHSTENS / 60:g} Minuten vorbei", HAND)
+
+    def _ist_gestoppt(self, auftrag: Auftrag) -> bool:
+        return auftrag.vorbei(self.runde) or bool(
+            auftrag.quelle and auftrag.eingang <= self._gestoppt.get(auftrag.quelle, -1.0))
 
     def _mikrofon_laden(self):
         """mikrofon.py, oder None, wenn es fehlt; ein Ersatz aus den Tests bleibt."""
@@ -3258,7 +3651,7 @@ class Dienst:
                     self._mikrofon_treffer = 0.0
                     geraet_lief = False
                     frei = True
-                    if self.pause:
+                    if MIKROFON in self.pause_gruende:
                         self._pause_beenden("Schalter aus" if not self._mikrofon_an()
                                             else "nichts mehr zu tun")
                     continue
@@ -3282,14 +3675,16 @@ class Dienst:
                 self.mikrofon_stand = ("ok" if geraet is not None and prozesse_bekannt
                                        else "unbekannt")
                 if frei:
-                    if self.pause and jetzt - letzter_treffer >= MIKROFON_NACHLAUF:
-                        self._pause_beenden("Mikrofon frei")
-                    elif not self.pause and self._mikrofon_treffer:
+                    if MIKROFON in self.pause_gruende:
+                        if jetzt - letzter_treffer >= MIKROFON_NACHLAUF:
+                            self._pause_beenden("Mikrofon frei")
+                    elif self._mikrofon_treffer:
                         log.info("Mikrofon nur kurz belegt, keine Pause")
                         self._mikrofon_treffer = 0.0
-                if self.pause and "pause" not in self.geraetesperre.halter:
+                if (MIKROFON in self.pause_gruende
+                        and "pause" not in self.geraetesperre.halter):
                     with self._pause_wechsel:
-                        if self.pause:
+                        if MIKROFON in self.pause_gruende:
                             self._pause_sperre_nehmen()
             # Breit, weil ctypes und Core Audio auf vielerlei Art scheitern können; jeder Fehler
             # soll die Pause beenden und die Stimme freigeben, nicht die Wache oder den Dienst
@@ -3299,7 +3694,7 @@ class Dienst:
                 self._mikrofon_treffer = 0.0
                 geraet_lief = False
                 frei = True
-                if self.pause:
+                if MIKROFON in self.pause_gruende:
                     self._pause_beenden("Fehler in der Abfrage")
                 self.ende.wait(1.0)
             finally:
@@ -3309,7 +3704,7 @@ class Dienst:
     def _mikrofon_getroffen(self, namen: list[str], jetzt: float) -> None:
         """Ein Treffer der Prozessabfrage: der erste merkt sich die Zeit, der zweite nach
         MIKROFON_ENTPRELLEN beginnt die Pause; in der Pause nur die Namen erneuern."""
-        if self.pause:
+        if MIKROFON in self.pause_gruende:
             if namen != self.mikrofon_belegt:
                 self.mikrofon_belegt = namen
                 self._zustand_melden()
@@ -3318,20 +3713,31 @@ class Dienst:
         elif jetzt - self._mikrofon_treffer >= MIKROFON_ENTPRELLEN:
             self._pause_beginnen(namen)
 
-    def _pause_beginnen(self, namen: list[str]) -> None:
+    def _pause_beginnen(self, namen: list[str], grund: str = MIKROFON) -> None:
         """Ton weg, was im Puffer liegt, zurück an den Sprecher (_puffer_zuruecknehmen), dann
-        SPERRE für die Pause halten, damit auch kein anderer Rechner hier spielt."""
+        SPERRE für die Pause halten, damit auch kein anderer Rechner hier spielt. Gilt schon eine
+        Pause aus dem anderen Grund, kommt dieser nur dazu. namen: die Programme am Mikrofon."""
         with self._pause_wechsel:
-            if self.pause:
+            if grund in self.pause_gruende:
                 return
-            with self._player_sperre:
-                self.pause = True
-                self.pause_seit = time.monotonic()
+            jetzt = time.monotonic()
+            if grund == HAND:
+                self.hand_seit = jetzt
+            else:
+                self.pause_seit = jetzt
                 self.mikrofon_belegt = namen
                 self._mikrofon_treffer = 0.0
-                self._puffer_zuruecknehmen()
-            log.info("Mikrofon belegt von %s, Pause", ", ".join(namen))
-            self._pause_sperre_nehmen()
+            with self._player_sperre:
+                self.pause_gruende.add(grund)
+                if not self.pause:
+                    self.pause = True
+                    self._puffer_zuruecknehmen()
+            if grund == HAND:
+                log.info("Pause von Hand")
+                self.geraetesperre.nehmen("pause")
+            else:
+                log.info("Mikrofon belegt von %s, Pause", ", ".join(namen))
+                self._pause_sperre_nehmen()
         self._zustand_melden()
 
     def _puffer_zuruecknehmen(self) -> None:
@@ -3387,37 +3793,65 @@ class Dienst:
                 return False
             time.sleep(MIKROFON_SPERRE_RUNDE)
 
-    def _pause_beenden(self, grund: str) -> None:
+    def _pause_beenden(self, anlass: str, grund: str = MIKROFON) -> None:
         """Einziger Weg aus der Pause: von der Wache (frei, Schalter aus, nichts mehr zu tun,
-        Fehler) oder vom Sprecher (Wache meldet sich nicht)."""
+        Fehler), vom Sprecher (Wache meldet sich nicht, HAND_HOECHSTENS vorbei) oder von Hand. Gilt
+        noch der andere Grund, fällt nur dieser weg, und es bleibt still."""
         with self._pause_wechsel:
-            if not self.pause:
+            if grund not in self.pause_gruende:
                 return
-            # Die Sperre zuerst: Wer pause False sieht, findet sie schon frei
-            self.geraetesperre.freigeben("pause")
-            with self._player_sperre:
-                self._fortschritt = time.monotonic()
-                self.pause = False
-                if self.player is not None and hasattr(self.player, "blende"):
-                    self.player.blende = 1.0
-            dauer = time.monotonic() - self.pause_seit
-            self.mikrofon_belegt = []
-            self._pausiert = None
-        log.info("Pause nach %.0f s beendet: %s", dauer, grund)
+            jetzt = time.monotonic()
+            dauer = jetzt - (self.hand_seit if grund == HAND else self.pause_seit)
+            bleibt = len(self.pause_gruende) > 1
+            if grund == HAND:
+                # Die Fristen am Mikrofon zählen ab jetzt: Sonst verfiele beim nächsten Telefonat
+                # sofort, was in der Pause von Hand gewartet hat
+                with self.auftraege.mutex:
+                    for a in self.auftraege.queue:
+                        if a.ziel is None:
+                            a.wartet_seit = jetzt
+            else:
+                self.mikrofon_belegt = []
+            if bleibt:
+                self.pause_gruende.discard(grund)
+            else:
+                # Die Sperre zuerst: Wer pause False sieht, findet sie schon frei
+                self.geraetesperre.freigeben("pause")
+                with self._player_sperre:
+                    self._fortschritt = jetzt
+                    self.pause_gruende.discard(grund)
+                    self.pause = False
+                    if self.player is not None and hasattr(self.player, "blende"):
+                        self.player.blende = 1.0
+                self._pausiert = None
+        log.info("Pause%s nach %.0f s beendet: %s", " von Hand" if grund == HAND else "", dauer,
+                 anlass)
         self._geweckt.set()
         self._zustand_melden()
 
     def _mikrofon_haelt_an(self) -> bool:
-        """Im Sprecher vor dem nächsten Auftrag: True, solange die Pause gilt oder ein erster
+        """Im Sprecher vor dem nächsten Auftrag: True, solange eine Pause gilt oder ein erster
         Treffer auf seine Bestätigung wartet. Räumt dann die Warteschlange auf und wartet eine
-        Runde. Meldet sich die Wache nicht mehr, endet die Pause hier."""
+        Runde. Meldet sich die Wache nicht mehr, endet deren Pause hier, ebenso eine vergessene
+        von Hand."""
         if not self.pause and not self._mikrofon_treffer:
             return False
-        if time.monotonic() - self.mikrofon_bestaetigt > MIKROFON_VERALTET:
+        if ((MIKROFON in self.pause_gruende or self._mikrofon_treffer)
+                and time.monotonic() - self.mikrofon_bestaetigt > MIKROFON_VERALTET):
             log.warning("Wache des Mikrofons meldet sich nicht, spreche weiter")
             self._mikrofon_treffer = 0.0
             self._pause_beenden("Wache meldet sich nicht")
-            return False
+            if not self.pause:
+                return False
+        if HAND in self.pause_gruende:
+            if time.monotonic() - self.hand_seit >= HAND_HOECHSTENS:
+                self._hand_ablaufen()
+                return self.pause
+            if "pause" not in self.geraetesperre.halter:
+                # Nach einer Übernahme hielt sie noch der Vorgänger
+                with self._pause_wechsel:
+                    if HAND in self.pause_gruende:
+                        self.geraetesperre.nehmen("pause")
         if self.pause:
             self._pause_aufraeumen()
         self._geweckt.wait(MIKROFON_RUNDE)
@@ -3428,7 +3862,8 @@ class Dienst:
         """In der Pause: gestoppte Aufträge beenden, damit --warten zurückkehrt, und solche
         verfallen lassen, die länger als MIKROFON_HOECHSTENS warten. Rückfragen
         (Stufe VORRANG) erst nach MIKROFON_HOECHSTENS_VORRANG, und nur die jüngste je Quelle:
-        So leert sich die Warteschlange auch, wenn das Mikrofon dauerhaft belegt ist."""
+        So leert sich die Warteschlange auch, wenn das Mikrofon dauerhaft belegt ist. In der Pause
+        von Hand verfällt vor ihrem Ende nur eine Lieferung (_lieferfrist)."""
         self._wartende_aufraeumen()
 
     def _wartende_aufraeumen(self, nur_lokale: bool = False) -> None:
@@ -3444,23 +3879,36 @@ class Dienst:
             for a in self.auftraege.queue:
                 if nur_lokale and a.ziel is not None:
                     continue
-                if a.vorbei(self.runde) or (
-                        a.quelle and a.eingang <= self._gestoppt.get(a.quelle, -1.0)):
+                if self._ist_gestoppt(a):
                     weg.append(a)
                     continue
-                grenze = (MIKROFON_HOECHSTENS_VORRANG if juengste.get(a.quelle) is a
-                          else MIKROFON_HOECHSTENS)
+                if a.ziel is not None:
+                    grenze = _lieferfrist(a.text)
+                elif HAND in self.pause_gruende:
+                    continue
+                else:
+                    grenze = (MIKROFON_HOECHSTENS_VORRANG if juengste.get(a.quelle) is a
+                              else MIKROFON_HOECHSTENS)
                 if jetzt - a.wartet_seit > grenze:
                     a.abbruch.set()
                     weg.append(a)
                     verfallen.append(a)
             for a in weg:
                 self.auftraege.queue.remove(a)
+        self._verfallen_lassen(weg, verfallen, "ohne Tonausgabe" if nur_lokale else "Pause",
+                               vermerken=not nur_lokale)
+
+    def _verfallen_lassen(self, weg: list[Auftrag], verfallen: list[Auftrag], wobei: str,
+                          vermerken: bool = True) -> None:
+        """Aufträge beenden, die nicht mehr in der Warteschlange stehen; verfallen sind die davon,
+        die niemand gestoppt hat. Mit vermerken gelten sie im Verlauf als in der Pause verpasst."""
         for a in verfallen:
-            log.info("Auftrag nach %.0f s %s verfallen: %.60s", jetzt - a.wartet_seit,
-                     "ohne Tonausgabe" if nur_lokale else "Pause", a.text)
+            log.info("Auftrag nach %.0f s %s verfallen: %.60s",
+                     time.monotonic() - a.wartet_seit, wobei, a.text)
             # Vor _uebernehmen, das sonst gestoppt meldete; eine Endzeile je Auftrag
             self._ende(a, "verfallen")
+            if vermerken:
+                _still_vermerken(a, STILL_PAUSE)
         for a in weg:
             self._uebernehmen(a)
 
@@ -3469,10 +3917,13 @@ class Dienst:
         bittet die Wache um eine sofortige Runde und wartet höchstens MIKROFON_VORAB; sonst
         klänge der erste Satz in ein Telefonat, das schon läuft. Ein Treffer stellt nur
         zurück, die Pause beginnt erst nach der Entprellung der Wache."""
-        if (self.mikrofon_abfrage is None or auftrag.vorbei(self.runde)
-                or not self._mikrofon_an()
-                or (auftrag.quelle and auftrag.eingang <= self._gestoppt.get(auftrag.quelle,
-                                                                               -1.0))):
+        if self._ist_gestoppt(auftrag):
+            return False
+        if HAND in self.pause_gruende:
+            # Die Pause begann, als der Sprecher ihn schon abgeholt hatte
+            self.auftraege.put(auftrag)
+            return True
+        if self.mikrofon_abfrage is None or not self._mikrofon_an():
             return False
         if not self.pause and not self._mikrofon_treffer:
             self._abfrage_fertig.clear()
@@ -3717,6 +4168,15 @@ class Dienst:
                     self.player.start_stream()
             if not auftrag.vorbei(self.runde):
                 self._ablaufen(auftrag, eingereiht, anhalten)
+            if (not auftrag.vorbei(self.runde) and not self.pause
+                    and self.player.buffered_samples() > 0):
+                # Der Stream endete vor dem Ton, etwa weil sein Gerät verschwand. Der Rest zählt
+                # nicht als gesprochen und klänge sonst mit dem nächsten Auftrag
+                self._abriss_aufraeumen()
+                if self._nur_kopfhoerer():
+                    raise KeinKopfhoerer("Das Ausgabegerät verschwand mitten in der Antwort")
+                log.warning("Tonausgabe endete vor der Antwort, der Rest entfällt")
+                auftrag.abbruch.set()
             while True:
                 if self.pause:
                     # Die Pause begann, während der Rest ablief: Was die Wache vorgemerkt hat,
@@ -3763,6 +4223,26 @@ class Dienst:
             self._strom_faktoren.append(rechnen / gerechnet_s)
         self.nach_laden = False
         self._ende(auftrag, grund, werte)
+
+    def _abriss_aufraeumen(self) -> None:
+        """Stream schließen, dessen Gerät verschwand, erst danach den Puffer leeren. PortAudio meldet
+        das Ende, ruft den callback aber noch auf. Ein leerer Puffer ließe ihn den Stream selbst
+        stoppen, während er hier geschlossen wird, und beide hingen in Core Audio (gemessen am
+        29.12.2026 mit AirPods: flush leert zuerst, der Dienst stand 11 s und startete neu). Die
+        Stille hält den Puffer so lange gefüllt."""
+        player = self.player
+        if beendet := getattr(player, "beendet", 0.0):
+            zeiten = list(player.bloecke)
+            log.info("Stream riss ab: %d Blöcke danach stumm, Abstände der letzten davor in ms: %s",
+                     player.nach_ende,
+                     [round((b - a) * 1000) for a, b in itertools.pairwise(zeiten)
+                      if b <= beendet + 0.02][-12:])
+        with self._player_sperre:
+            with player.buffer_lock:
+                player.audio_buffer.append(np.zeros(2 * qwen.SAMPLE_RATE, np.float32))
+            player.stop_stream(abort=True)
+            with player.buffer_lock:
+                player.audio_buffer.clear()
 
     def _angleichen(self, audio: np.ndarray, stimme: str,
                     hoechstens: float = ANGLEICHEN_HOECHSTENS) -> float:
@@ -4017,19 +4497,30 @@ def _hook_modul():
     return modul
 
 
+def _lieferfrist(text: str) -> float:
+    """So lange wartet eine Lieferung in einer Pause, in Sekunden (LIEFER_GRUND)."""
+    return LIEFER_GRUND + LIEFER_JE_ZEICHEN * len(text) - LIEFER_VORSPRUNG
+
+
+def _still_vermerken(auftrag: Auftrag, grund: str) -> None:
+    """Im Dienst: Der Auftrag verfiel ungehört; sein Eintrag im Verlauf gilt damit als verpasst."""
+    _fremd_still_vermerken(auftrag.verlauf_kennung, grund)
+
+
 def fremden_auftrag_merken(text: str, stimme: str, quelle: str, ansage: str,
                            projekt: str = "", still: str = "") -> str:
     """Auftrag eines anderen Geräts in den Verlauf dieses Rechners (VERLAUF_SKRIPT,
     verlauf_merken): Die Sitzung läuft dort, ihr Hook schreibt den Verlauf dort, und im Menü der
     App hier fehlte sie sonst. Nur über ssh (SSH_CONNECTION), nur mit Quelle (eine Antwort, keine
     Probe) und nicht, wenn ein Hook dieses Rechners aufruft (VERLAUF_GEMERKT): Der hat den
-    Eintrag schon. Ebenso nicht mit VERLAUF_QUELLE: nochmal N auf dem anderen Gerät vertont einen
-    Eintrag neu, der schon im Verlauf steht. Das Projekt ist das Merkmal einer fertigen Antwort
-    (PROJEKT_VARIABLE), sonst kommt es aus der Ansage („Aus Notizen.“), die auch Hooks vor diesem
-    Stand mitschicken. still vermerkt, dass die Antwort still bleibt (STILL_PROJEKT). Gibt die
-    Kennung des Eintrags zurück, leer ohne. Ein Fehler kostet nur den Eintrag."""
-    if (not quelle or quelle == VERLAUF_QUELLE or not os.environ.get("SSH_CONNECTION")
-            or os.environ.get(VERLAUF_GEMERKT)):
+    Eintrag schon. Ebenso nicht mit VERLAUF_QUELLE und NACHHOEREN_QUELLE: Das andere Gerät vertont
+    einen Eintrag neu, der dort schon im Verlauf steht. Das Projekt ist das Merkmal einer
+    fertigen Antwort (PROJEKT_VARIABLE), sonst kommt es aus der Ansage („Aus Notizen.“), die auch
+    Hooks vor diesem Stand mitschicken. still vermerkt, dass die Antwort still bleibt
+    (STILL_PROJEKT). Gibt die Kennung des Eintrags zurück, leer ohne. Ein Fehler kostet nur den
+    Eintrag."""
+    if (not quelle or quelle in (VERLAUF_QUELLE, NACHHOEREN_QUELLE)
+            or not os.environ.get("SSH_CONNECTION") or os.environ.get(VERLAUF_GEMERKT)):
         return ""
     if not projekt:
         treffer = ANSAGE_PROJEKT.fullmatch(ansage.strip())
@@ -4577,6 +5068,38 @@ def dienst_starten(warten: bool = True, gestartet: list | None = None) -> bool:
     return False
 
 
+def pause_befehl(aktion: str) -> int:
+    """--pause, --weiter, --pause-umschalten: schalten und das Ergebnis als Satz ausgeben. Exit 1,
+    wenn die Pause nicht begann, obwohl sie sollte, oder der Dienst nicht antwortet."""
+    antwort = {"ok": True, "pause": False, "grund": "schon" if aktion == "aus" else "leer"}
+    if _erreichbar(socket_pfad()):
+        try:
+            antwort = senden({"cmd": "pause", "aktion": aktion})
+        except (OSError, ValueError) as e:
+            log.error("Dienst antwortet nicht: %s", e or type(e).__name__)
+            return 1
+    if not antwort.get("ok"):
+        fehler = str(antwort.get("fehler") or "unbekannter Fehler")
+        if fehler.startswith("Unbekannter Befehl"):
+            fehler = ("Der laufende Dienst kennt die Pause noch nicht, sprechen.sh --beenden "
+                      "startet ihn neu")
+        log.error("%s", fehler)
+        return 1
+    grund = antwort.get("grund")
+    if grund == "leer":
+        log.error("Gerade klingt und wartet nichts, das sich anhalten ließe")
+        return 1
+    if grund == "fremd":
+        log.error("Hier spielt gerade ein anderer Rechner, den hält die Pause nicht an")
+        return 1
+    if antwort.get("pause"):
+        print(f"Angehalten. Nach {HAND_HOECHSTENS / 60:g} Minuten endet die Pause von selbst, "
+              "wartende Antworten gelten dann als verpasst.")
+    else:
+        print("Es ist nichts angehalten." if grund == "schon" else "Es geht weiter.")
+    return 0
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Qwen3-TTS-Sprechdienst: Text sofort sprechen")
     parser.add_argument("text", nargs="?", help="zu sprechender Text; fehlt er oder ist er -, "
@@ -4602,6 +5125,13 @@ def main() -> int:
     gruppe = parser.add_mutually_exclusive_group()
     gruppe.add_argument("--stopp", action="store_true", help="Ausgabe abbrechen, Warteschlange leeren")
     gruppe.add_argument("--status", action="store_true", help="Zustand des Dienstes zeigen")
+    gruppe.add_argument("--pause", action="store_true",
+                        help="anhalten, was hier klingt und wartet; sie endet nach "
+                             f"{HAND_HOECHSTENS / 60:g} Minuten")
+    gruppe.add_argument("--weiter", action="store_true",
+                        help="nach --pause mit dem angefangenen Satz weitersprechen")
+    gruppe.add_argument("--pause-umschalten", action="store_true",
+                        help="--pause oder --weiter, je nachdem, was gerade gilt")
     gruppe.add_argument("--beenden", action="store_true", help="Dienst beenden")
     gruppe.add_argument("--vorstart", action="store_true",
                         help="Dienst starten, falls er nicht läuft, und sofort zurückkehren; "
@@ -4660,6 +5190,9 @@ def main() -> int:
     parser.add_argument("--ergebnis-ab", type=int, default=0, metavar="MS",
                         help="mit --bis-ergebnis: nur ein Ergebnis ab MS (Epoch-Millisekunden) "
                              "beendet den Auftrag, etwa ab dem Start des Hooks")
+    parser.add_argument("--verlauf-kennung", default="", metavar="ID",
+                        help="Eintrag im Verlauf des Hook-Skripts, den der Dienst als verpasst "
+                             "vermerkt, wenn der Auftrag in einer Pause verfällt")
     parser.add_argument("--fest", default="", metavar="TEIL",
                         help="fester Teil des Textes, etwa der Anfang einer Freigabe: Der Dienst "
                              "spielt ihn aus dem Vorrat, sobald er einmal gerechnet ist")
@@ -4698,6 +5231,9 @@ def main() -> int:
 
     if args.beenden:
         return beenden(socket_pfad())
+
+    if args.pause or args.weiter or args.pause_umschalten:
+        return pause_befehl("an" if args.pause else "aus" if args.weiter else "um")
 
     if args.stopp or args.status:
         sonst = args.stopp and args.sonst_aktuell
@@ -4797,6 +5333,8 @@ def main() -> int:
         anfrage["abloesen"] = args.abloesen
     if args.subagent:
         anfrage["subagent"] = True
+    if args.verlauf_kennung:
+        anfrage["verlauf_kennung"] = args.verlauf_kennung
     zwischen = args.zwischen
     if args.liefern and not zwischen and re.fullmatch(r"[0-9]{1,15}",
                                                       os.environ.get(ZWISCHEN_VARIABLE, "")):
@@ -4820,6 +5358,7 @@ def main() -> int:
     if args.liefern:
         kennung = fremden_auftrag_merken(text, args.stimme, args.quelle, args.ansage, herkunft)
         gezaehlt: list = []
+        beginn = time.monotonic()
         try:
             if os.environ.get(GANZ_VARIABLE) == "1":
                 ton = ganz_holen(anfrage)
@@ -4844,6 +5383,12 @@ def main() -> int:
                      herkunft)
             _fremd_still_vermerken(kennung, STILL_SOLO)
             return solo_rc
+        if (rc == 0 and not sum(gezaehlt)
+                and time.monotonic() - beginn >= _lieferfrist(text.strip())):
+            # So lange wartet eine Lieferung ohne einen Ton nur in einer Pause (_lieferfrist)
+            log.info("Auftrag in einer Pause des Dienstes verfallen")
+            _fremd_still_vermerken(kennung, STILL_PAUSE)
+            return PAUSE_RC
         return rc
     if args.datei:
         try:

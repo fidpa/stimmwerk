@@ -4,7 +4,8 @@
 // Pfeifen stehen für die Stimmen. Gezeichnet als Template-Bild (nur Schwarz und
 // Transparenz), damit macOS es in hellem und dunklem Modus selbst einfärbt. 18 × 18 Punkte,
 // Koordinaten von oben nach unten. Zustände ohne Farbe: Umriss (Dienst aus oder Fehler),
-// gefüllt (bereit), Punkt links oben (lädt oder spricht), Schrägstrich (stumm), Ausrufezeichen
+// gefüllt (bereit), Punkt links oben (lädt oder spricht), Schrägstrich (stumm oder nur mit
+// Kopfhörer, und keiner ist da: Beides heißt, hier klingt nichts), Ausrufezeichen
 // rechts oben über der kürzesten Pfeife (Tonausgabe gestört). Solange Solo gilt, bleibt nur die
 // höchste Pfeife kräftig, die anderen sind blass: Eine Stimme spricht allein. Wie die Solo-Lampe
 // am Mischpult soll ein vergessenes Solo nicht wie ein Defekt aussehen.
@@ -25,13 +26,15 @@ enum Symbol {
     private static let soloBlass: CGFloat = 0.3
 
     static func orgelpfeifen(_ lage: Lage = .bereit, stumm: Bool = false,
-                             gestoert: Bool = false, solo: Bool = false) -> NSImage {
+                             ohneKopfhoerer: Bool = false, gestoert: Bool = false,
+                             solo: Bool = false) -> NSImage {
+        let still = stumm || ohneKopfhoerer
         let gefuellt = lage == .bereit || lage == .spricht
         let punkt = lage == .laedt || lage == .spricht
         let bild = NSImage(size: NSSize(width: 18, height: 18), flipped: true) { rahmen in
             NSColor.black.set()
             NSGraphicsContext.saveGraphicsState()
-            if stumm {
+            if still {
                 // Die Pfeifen sparen ein Band um den Strich aus; so bleibt er auch auf gefüllten
                 // Pfeifen sichtbar
                 let maske = NSBezierPath(rect: rahmen)
@@ -70,7 +73,7 @@ enum Symbol {
                 NSBezierPath(ovalIn: NSRect(x: 1.2, y: 1.2, width: 3.2, height: 3.2)).fill()
             }
             NSGraphicsContext.restoreGraphicsState()
-            if stumm {
+            if still {
                 let strich = NSBezierPath()
                 strich.move(to: NSPoint(x: 1.5, y: 16.5))
                 strich.line(to: NSPoint(x: 16.5, y: 1.5))
@@ -89,6 +92,7 @@ enum Symbol {
         }
         bild.isTemplate = true
         bild.accessibilityDescription = gestoert ? Texte.symbolGestoert
+            : ohneKopfhoerer && !stumm ? Texte.symbolOhneKopfhoerer
             : solo ? Texte.symbolSolo : Texte.symbolBeschreibung
         return bild
     }

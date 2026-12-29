@@ -236,6 +236,8 @@ class OhneTon(MitDienst):
         self.dienst.plattform = "darwin"
         self._probe("")  # antwortet sofort; nie die echte, die Core Audio fragt
         self.dienst.mikrofon_abfrage = types.SimpleNamespace(geraet_laeuft=lambda: False)
+        self.dienst.kopfhoerer_abfrage = types.SimpleNamespace(ausgabe=lambda *_: None,
+                                                               bestaetigte=lambda _: ())
         self.frei = threading.Event()
         self.addCleanup(self.frei.set)
         self.importe, self.importfehler, self.gesprochen = [], [], []

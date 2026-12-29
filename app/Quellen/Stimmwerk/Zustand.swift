@@ -26,6 +26,10 @@ final class Zustand {
     /// Ob coreaudiod hängt (haengt unter core_audio in der Zustandsdatei); nil: unbekannt, kein
     /// Dienst oder einer, der das Feld nicht kennt
     private(set) var coreAudioHaengt: Bool?
+    /// Pause von Hand (pause in der Zustandsdatei); die bei belegtem Mikrofon zählt nicht
+    private(set) var pausiert = false
+    /// Nur mit Kopfhörer sprechen gilt, und keiner ist da (kopfhoerer_fehlt); ohne Dienst nein
+    private(set) var kopfhoererFehlt = false
     private(set) var stumm = false
     /// Ende der Frist des Stummschalters; nil ohne Frist oder wenn nicht stumm
     private(set) var stummBis: Date?
@@ -57,6 +61,8 @@ final class Zustand {
     func lesen() {
         var neu = Lage.aus
         var neuGestoert = false
+        var neuPausiert = false
+        var neuOhneKopfhoerer = false
         var neuCoreAudio: Bool?
         let datei = Kennung.dienstOrdner.appendingPathComponent(Kennung.zustandDatei)
         if let daten = try? Data(contentsOf: datei),
@@ -70,15 +76,21 @@ final class Zustand {
             default: neu = .aus
             }
             neuGestoert = objekt["ausgabe_gestoert"] is [String: Any]
+            neuPausiert = objekt["pause"] is [String: Any]
+            neuOhneKopfhoerer = objekt["kopfhoerer_fehlt"] as? Bool == true
             neuCoreAudio = (objekt["core_audio"] as? [String: Any])?["haengt"] as? Bool
         }
         let (neuStumm, neuBis) = Zustand.stummLesen()
         let neuSolo = Zustand.soloLesen()
         fristStellen([neuBis, neuSolo].compactMap { $0 }.min())
-        if neu != lage || neuGestoert != gestoert || neuCoreAudio != coreAudioHaengt || neuStumm != stumm || neuBis != stummBis
+        if neu != lage || neuGestoert != gestoert || neuPausiert != pausiert
+            || neuOhneKopfhoerer != kopfhoererFehlt
+            || neuCoreAudio != coreAudioHaengt || neuStumm != stumm || neuBis != stummBis
             || neuSolo != soloBis {
             lage = neu
             gestoert = neuGestoert
+            pausiert = neuPausiert
+            kopfhoererFehlt = neuOhneKopfhoerer
             coreAudioHaengt = neuCoreAudio
             stumm = neuStumm
             stummBis = neuBis
@@ -146,6 +158,12 @@ final class Zustand {
     static func mikrofonAn() -> Bool {
         FileManager.default.fileExists(
             atPath: Kennung.stummOrdner.appendingPathComponent(Kennung.mikrofonDatei).path)
+    }
+
+    /// Nur mit Kopfhörer sprechen an: Die Datei liegt (nur_kopfhoerer_an im Hook-Skript)
+    static func nurKopfhoererAn() -> Bool {
+        FileManager.default.fileExists(
+            atPath: Kennung.stummOrdner.appendingPathComponent(Kennung.nurKopfhoererDatei).path)
     }
 
     /// Sprechmarke in Apps zeigen an: Die Datei liegt (marke_zeigen_an im Hook-Skript)

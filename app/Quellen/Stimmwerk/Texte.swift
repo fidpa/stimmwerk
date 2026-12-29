@@ -21,6 +21,15 @@ enum Texte {
         programme.isEmpty ? "Angehalten, Mikrofon belegt"
             : "Angehalten, Mikrofon belegt von \(programme.joined(separator: ", "))"
     }
+    /// Statuszeile in der Pause von Hand: „Angehalten, 4 warten, 1 Rückfrage“
+    static func dienstPausiert(warten: Int, rueckfragen: Int) -> String {
+        var teile = ["Angehalten"]
+        if warten > 0 { teile.append(warten == 1 ? "1 wartet" : "\(warten) warten") }
+        if rueckfragen > 0 {
+            teile.append(rueckfragen == 1 ? "1 Rückfrage" : "\(rueckfragen) Rückfragen")
+        }
+        return teile.joined(separator: ", ")
+    }
     static let dienstFehler = "Dienst meldet einen Fehler"
     /// Statuszeile, solange der Dienst die Tonausgabe als gestört meldet (Feld ausgabe im
     /// Status): „Tonausgabe gestört seit 09:38, Antworten hier bleiben still“
@@ -59,6 +68,7 @@ enum Texte {
         + "kannst du Core Audio neu starten."
     static let symbolGestoert = "Stimmwerk, Tonausgabe gestört"
     static let symbolSolo = "Stimmwerk, Solo"
+    static let symbolOhneKopfhoerer = "Stimmwerk, still ohne Kopfhörer"
     static let ausDerApp = "aus der App"
     static let ausDemKlon = "aus dem Klon"
     static let stumm = "Stumm"
@@ -128,8 +138,28 @@ enum Texte {
     static func projekteWeitere(_ n: Int) -> String { "und \(n) weitere" }
     static let projekteKernZuAlt = "Die eingetragene Installation kennt stumme Projekte noch "
         + "nicht. Aktualisiere sie oder stelle im Gesprächsmodus auf die App um."
+    static let pause = "Pause"
+    static let weitersprechen = "Weiter"
+    static let pauseHilfe = "Hält an, was auf diesem Mac spricht und wartet. „Weiter“ beginnt mit "
+        + "dem angefangenen Satz. Nach 30 Minuten endet die Pause, wartende Antworten gelten dann "
+        + "als verpasst."
+    static let pauseKernZuAlt = "Die eingetragene Installation kennt die Pause noch nicht. "
+        + "Aktualisiere sie oder stelle im Gesprächsmodus auf die App um."
     static let stopp = "Stopp"
     static let nochmal = "Nochmal"
+    /// Mit der Anzahl, nil solange sie nicht gelesen ist
+    static func nachhoeren(_ anzahl: Int?) -> String {
+        guard let anzahl else { return "Verpasstes nachhören" }
+        return anzahl == 0 ? "Nichts verpasst" : "Verpasstes nachhören (\(anzahl))"
+    }
+    static let nachhoerenLaeuft = "Nachhören läuft"
+    static func nachhoerenHilfe(ausgelassen: Int) -> String {
+        "Spielt je Sitzung die letzte Antwort der vergangenen zwölf Stunden, wenn sie still blieb, "
+            + "weil niemand da, das Gerät stumm oder kein Kopfhörer verbunden war. Stopp beendet es."
+            + (ausgelassen == 0 ? "" : " Aus stillen Projekten bleibt aus: \(ausgelassen).")
+    }
+    static let nachhoerenKernZuAlt = "Die eingetragene Installation kennt das Nachhören noch "
+        + "nicht. Aktualisiere sie oder stelle im Gesprächsmodus auf die App um."
     static let verlauf = "Verlauf"
     static let verlaufLaedt = "Lädt …"
     static let verlaufLeer = "Noch nichts gesprochen"
@@ -221,6 +251,17 @@ enum Texte {
     static let mikrofon = "Pause bei Mikrofon"
     static let mikrofonKernZuAlt = "Die eingetragene Installation kennt die Pause bei belegtem "
         + "Mikrofon noch nicht. Aktualisiere sie oder stelle im Gesprächsmodus auf die App um."
+    static let kopfhoerer = "Nur mit Kopfhörer sprechen"
+    static let kopfhoererHilfe = "Ohne Kopfhörer bleibt auf diesem Mac alles still, auch "
+        + "Rückfragen. Was du verpasst, spielt „Verpasstes nachhören“. Gilt ab der nächsten "
+        + "Antwort."
+    static let kopfhoererFehlt = "Kein Kopfhörer, Antworten hier bleiben still"
+    /// Bestätigt das jetzige Ausgabegerät: „EDIFIER ist ein Kopfhörer“
+    static func kopfhoererGeraet(_ name: String) -> String { "\(name) ist ein Kopfhörer" }
+    static let kopfhoererGeraetHilfe = "Das Gerät meldet sich nicht selbst als Kopfhörer. Mit "
+        + "Häkchen spricht Stimmwerk trotzdem darauf."
+    static let kopfhoererKernZuAlt = "Die eingetragene Installation kennt „Nur mit Kopfhörer "
+        + "sprechen“ noch nicht. Aktualisiere sie oder stelle im Gesprächsmodus auf die App um."
     static let marke = "Sprechmarke in Apps zeigen"
     static let markeHilfe = "Zeigt in Apps wie T3 Code, was Stimmwerk vorliest, als Zeile mit "
         + "Lautsprecher unter der Antwort. Im Terminal bleibt die Marke, wie sie ist."

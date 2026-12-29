@@ -53,6 +53,8 @@ Von oben nach unten, die erste zutreffende Zeile gilt. Weitere Funde im Bericht 
 | `Stumm` nennt dieses Gerät | Global stumm geschaltet | Nicht aufheben, `/sprechen laut` nennen |
 | `Stumm` nennt das Projekt oder ein Solo ohne dieses Projekt | Dieses Projekt schweigt | Nicht aufheben, `/sprechen laut projekt` oder `/sprechen solo aus` nennen |
 | `Mikrofon` mit `angehalten` | Ein Programm nimmt auf, der Dienst wartet | Programm nennen; die Antwort kommt danach |
+| `Rechnen` mit `von Hand angehalten`, `"pause"` ist nicht `null` | Jemand hat die Pause eingeschaltet | Nicht aufheben, „Weiter“ im Menü der App oder `taste-pause` nennen; sie endet spätestens nach 30 Minuten |
+| `Kopfhörer` mit `bleibt alles still`, letzte Zeile `Auftrag` mit `"grund": "still"` | „Nur mit Kopfhörer sprechen“ ist an, und die Ausgabe ist keiner | Nicht aufheben. Das Gerät nennen, dazu `kopfhoerer aus`; ist es doch ein Kopfhörer, `kopfhoerer geraet-an` |
 | `Lautstärke` mit 0 % | Der Regler von Stimmwerk steht auf null | `lautstaerke 100` nennen |
 | `Hooks` mit `FEHLER` | Die Antwort erreicht den Dienst nicht | Fehlende Einträge nennen, `eintragen` vorschlagen |
 | `Gerät` nennt für dieses Gerät eine Leerlaufzeit, bei der es nicht spräche, oder ein anderes Gerät ist aktiver | Die Antwort ging an ein anderes Gerät | Gerät nennen |

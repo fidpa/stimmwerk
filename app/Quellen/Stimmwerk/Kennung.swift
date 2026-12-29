@@ -52,13 +52,17 @@ enum Kennung {
     static let symbolProjekte = "folder.badge.minus"
     static let symbolAusreden = "ellipsis.bubble"
     static let symbolMikrofon = "mic.slash"
+    static let symbolKopfhoerer = "headphones"
     static let symbolMarke = "quote.bubble"
     static let symbolDaempfen = "music.note"
     static let symbolVorrat = "tray.full"
     static let symbolVorratLetzte = "arrow.uturn.backward"
     static let symbolVorratAlle = "arrow.triangle.2.circlepath"
+    static let symbolPause = "pause"
+    static let symbolWeiter = "playpause"
     static let symbolStopp = "stop"
     static let symbolNochmal = "arrow.counterclockwise"
+    static let symbolNachhoeren = "text.badge.checkmark"
     static let symbolVerlauf = "clock.arrow.circlepath"
     static let symbolStimme = "person.wave.2"
     static let symbolTempo = "metronome"
@@ -94,6 +98,9 @@ enum Kennung {
     /// Schalter der Pause bei belegtem Mikrofon, im selben Ordner (MIKROFON in
     /// claude_sprechen.py und sprechdienst.py)
     static let mikrofonDatei = "mikrofon"
+    /// Schalter „Nur mit Kopfhörer sprechen“, im selben Ordner (NUR_KOPFHOERER in
+    /// claude_sprechen.py und sprechdienst.py)
+    static let nurKopfhoererDatei = "nur-kopfhoerer"
     /// Schalter „Sprechmarke in Apps zeigen“, im selben Ordner (MARKE_ZEIGEN in
     /// claude_sprechen.py)
     static let markeDatei = "marke"

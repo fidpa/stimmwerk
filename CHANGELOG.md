@@ -6,6 +6,41 @@ dokumentiert.
 Das Format orientiert sich an [Keep a Changelog](https://keepachangelog.com/de/1.1.0/),
 und dieses Projekt folgt [Semantic Versioning](https://semver.org/lang/de/).
 
+## [0.62.0] - 2026-12-29: Pause, Nachhören und nur mit Kopfhörer sprechen
+
+### Hinzugefügt
+
+- **Verpasstes nachhören.** `/sprechen nachhören`, `claude_sprechen.py nachhoeren` oder „Verpasstes
+  nachhören“ in der Mac-App spielt je Sitzung die letzte Antwort, wenn sie still blieb, weil kein Gerät in
+  Benutzung oder das Gerät stumm war. Die älteste kommt zuerst, jede mit ihrem Projekt. Beantwortete
+  Sitzungen und alles über zwölf Stunden bleiben aus, ebenso stumme Projekte. Stopp beendet es ganz.
+- **Pause von Hand.** `claude_sprechen.py taste-pause`, „Pause“ in der Mac-App oder `sprechen.sh --pause`
+  hält an, was der Sprechdienst spielt und was wartet. „Weiter“ beginnt mit dem angefangenen Satz. Nach 30
+  Minuten endet die Pause. Wartende Antworten gelten dann als verpasst, nur die jüngste Rückfrage je
+  Sitzung klingt noch.
+- **Nur mit Kopfhörer sprechen** (nur macOS, ab Werk aus). `claude_sprechen.py kopfhoerer an` oder der
+  Schalter in der Mac-App: Landet der Ton nicht auf einem Kopfhörer, bleibt auf diesem Mac alles still,
+  auch Rückfragen, und gilt als verpasst. Trennst du den Kopfhörer mitten in der Antwort, wandert sie
+  nicht auf den Lautsprecher. Ein Gerät, das sich nicht selbst als Kopfhörer meldet, bestätigt
+  `kopfhoerer geraet-an`. Auf einem MacBook ist der Schalter noch nicht geprüft.
+
+### Geändert
+
+- **Der Sprechdienst folgt dem Ausgabegerät von macOS.** Verbindest du AirPods oder wählst eine andere
+  Ausgabe, spricht er die nächste Antwort dort. Bisher blieb er bei dem Gerät, das bei seinem Start
+  galt, bis dieses nicht mehr aufging.
+- **Bricht die Tonausgabe mitten in einer Antwort ab,** meldet der Dienst sie als abgebrochen statt als
+  fertig, und der Rest klingt nicht mehr mit der nächsten Antwort.
+- **Stopp beendet auch einen Player, der hängt.** Bisher konnte er die Ausgabe auf dem Gerät danach
+  blockieren.
+- **Was in einer Pause verfällt, gilt als verpasst** und lässt sich nachhören, auch bei belegtem Mikrofon.
+  Dasselbe gilt für Antworten, die beim Stummschalten noch warteten.
+- **„Nochmal“ lehnt in einer Pause ab,** statt unbemerkt auf ihr Ende zu warten.
+- **Ein Stoppwort beginnt keinen neuen Zug.** Bisher galt „Psst“ intern als Antwort auf die Sitzung.
+- **Das README beginnt mit der Installation der Mac-App.** Der „Schnellstart“ folgt auf das Video und
+  führt von Homebrew oder dem DMG bis zur ersten gesprochenen Antwort. Der Klon für Hörbücher kommt
+  danach, die Beschreibung des App-Menüs steht unter „Verwendung“.
+
 ## [0.61.0] - 2026-12-28: Der Gesprächsmodus verwirft Sätze mit fremder Stimme
 
 ### Hinzugefügt
@@ -2131,6 +2166,7 @@ es die Referenz bei jedem Satz neu kodiert.
 - **Test der Hörfassung** mit einem selbst erzeugten Test-PDF und erwarteter Ausgabe von
   `hoerfassung.py` und `pruefen.py`, als eigener Job in der CI
 
+[0.62.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.62.0
 [0.61.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.61.0
 [0.60.1]: https://github.com/fidpa/stimmwerk/releases/tag/v0.60.1
 [0.60.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.60.0

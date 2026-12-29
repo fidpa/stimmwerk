@@ -298,6 +298,9 @@ ihn beendet; den nächsten Start übernimmt der Hook.
 | Ein Projekt eine Weile nicht hören, die anderen schon | `/sprechen stumm projekt 30m` für das Projekt dieser Sitzung, zurück mit `/sprechen laut projekt`; in der Mac-App das Menü „Projekte“. Rückfragen, Freigaben und Abbrüche kommen durch, siehe unten |
 | Eine Weile nur ein Projekt hören, auch neue schweigen | `/sprechen solo 2h` in einer Sitzung dieses Projekts, `/sprechen solo` in einer weiteren nimmt deren Projekt dazu; zurück mit `/sprechen solo aus`. In der Mac-App ⌥ im Menü „Projekte“. Aus allen anderen Projekten schweigt alles, auch Rückfragen, siehe unten |
 | Die letzte Antwort ganz hören, etwa wenn du nicht vor dem Bildschirm sitzt | `/sprechen ganz`: Claude spricht sie einmal ausführlich, bis rund 600 Wörter, Tabellen als Sätze; der Modus bleibt. Im Modus aus, im Datei-Modus, bei stummem Gerät oder Projekt antwortet nur der Hook. Ohne Zug an Claude: `nochmal --ganz` (siehe Verlauf) oder in der Mac-App ⌥ im Menü „Verlauf“ |
+| Hören, was du verpasst hast, während du weg warst oder das Gerät stumm war | `/sprechen nachhören` oder in der Mac-App „Verpasstes nachhören“; „Psst“ oder Stopp beendet es ganz, siehe Verlauf |
+| Kurz anhalten und später weiterhören | `claude_sprechen.py taste-pause` als Tastenkürzel oder in der Mac-App „Pause“, siehe Pause von Hand |
+| Nur hören, wenn du einen Kopfhörer trägst, etwa im Büro | `claude_sprechen.py kopfhoerer an` oder in der Mac-App „Nur mit Kopfhörer sprechen“; zurück mit `kopfhoerer aus`, siehe Nur mit Kopfhörer |
 | Weiterfragen | einfach eingeben: Die laufende Antwort spricht zu Ende, die nächste folgt danach |
 | Rückfragen anderer Sitzungen sollen eine laufende Antwort unterbrechen | `claude_sprechen.py ausreden aus` oder in der Mac-App „Antworten ausreden lassen“ ausschalten; zurück mit `ausreden an`. Standard ist an, siehe unten |
 | Die Stimme bleibt still, und der Grund ist unklar | `/stimmwerk-debug` (verlinkt wie oben unter 3.): prüft Stummschalter, Mikrofonpause, Ausgabe und Dienst, startet einen hängenden Dienst neu und nennt die Ursache |
@@ -913,7 +916,7 @@ an beiden Stellen, gilt auch für das Stoppwort das Präfix vor dem Stop-Hook.
 
 ## Tastenkürzel: Stopp, Nochmal und Stumm
 
-Drei Befehle für Tastenkürzel auf dem Gerät, das spielt. Sie lesen kein stdin und brauchen nur
+Befehle für Tastenkürzel auf dem Gerät, das spielt. Sie lesen kein stdin und brauchen nur
 `python3` (ab 3.9) und einen Klon dieses Repos auf dem Gerät:
 
 | Befehl | Wirkung |
@@ -921,6 +924,8 @@ Drei Befehle für Tastenkürzel auf dem Gerät, das spielt. Sie lesen kein stdin
 | `python3 <REPO>/integrationen/claude-code/claude_sprechen.py taste-stopp` | beendet, was auf diesem Gerät klingt: den Player, der die Sperre hält, und, wo der Dienst läuft, dessen eigene Wiedergabe. Wartende Antworten bleiben |
 | `python3 <REPO>/integrationen/claude-code/claude_sprechen.py nochmal` | spielt die letzte Antwort, die dieses Gerät gespielt hat, noch einmal, unter derselben Sperre; kehrt sofort zurück. Bei stummem Gerät nicht. Ältere Antworten: Verlauf (unten) |
 | `python3 <REPO>/integrationen/claude-code/claude_sprechen.py nochmal --ganz` | liest die ganze neueste Antwort im Verlauf vor, aufbereitet zum Hören (Verlauf, unten); auf dem Rechner, auf dem Claude Code läuft |
+| `python3 <REPO>/integrationen/claude-code/claude_sprechen.py taste-pause` | hält an, was der Dienst dieses Geräts spielt und was bei ihm wartet, und spricht beim nächsten Mal weiter (Pause von Hand, unten) |
+| `python3 <REPO>/integrationen/claude-code/claude_sprechen.py nachhoeren` | spielt nacheinander, was still blieb (Verlauf, unten); auf dem Rechner, auf dem Claude Code läuft. Kehrt sofort zurück |
 | `python3 <REPO>/integrationen/claude-code/claude_sprechen.py taste-stumm` | legt den Stummschalter um wie `/sprechen stumm` und `/sprechen laut`, je nachdem, ob dieses Gerät gerade stumm ist (eine abgelaufene Frist gilt als laut), und gibt die Meldung aus. Stumm schaltet es mit `SPRECHEN_STUMM_DAUER` aus der Einstellungsdatei, sonst ohne Frist. Mit Dauer (`taste-stumm 30m`, `taste-stumm bis 17:30`, wie bei `/sprechen stumm`) schaltet es immer stumm, mit dieser Frist ab jetzt; was keine Dauer ist, schaltet nichts und endet mit Exit 2. Die Geräte liest es aus der Einstellungsdatei und aus `settings.json`; ssh muss ohne Rückfrage durchgehen |
 
 Die Lautstärke dieses Geräts stellt
@@ -1129,9 +1134,9 @@ Einstellungsdatei, und der Dienst liest ihn bei jeder Abfrage neu. `com.rogueamo
   dort fragt niemand. Ebenso ein Player, der hier spielt, dessen Ton aber ein anderer Rechner
   gerechnet hat, solange die Pause nicht schon läuft.
 - Während der Pause wartet die ganze Warteschlange, auch Antworten, die hier nie klingen
-  (`/sprechen datei`, Antworten für ein anderes Gerät), und „Nochmal“ wartet auf die Sperre.
-  Antworten, die länger als 5 Minuten warten, verfallen, Rückfragen nach 30 Minuten; ihr Text
-  bleibt im Verlauf.
+  (`/sprechen datei`, Antworten für ein anderes Gerät), und „Nochmal“ lehnt ab.
+  Antworten, die länger als 5 Minuten warten, verfallen, Rückfragen nach 30 Minuten, Antworten für
+  ein anderes Gerät nach zwei bis drei. Sie gelten als verpasst, `nachhoeren` spielt sie.
 - Ein anderer Rechner, dessen Player auf die Sperre wartet, gibt nach seiner eigenen Frist auf,
   rund zwei bis drei Minuten. Endet die Pause knapp davor, bricht die Antwort mitten im Satz ab.
 - Wird ein Auftrag für ein anderes Gerät beim Beginn der Pause gerade gerechnet, rechnet er
@@ -1141,6 +1146,67 @@ Einstellungsdatei, und der Dienst liest ihn bei jeder Abfrage neu. `com.rogueamo
   bei „Hey Siri“ den Eingang dauerhaft hält.
 - Hängt Core Audio (gesehen nach dem Trennen von AirPods), endet die Pause nach 5 s ohne Antwort,
   und der Dienst spricht ohne Abfrage weiter.
+
+## Pause von Hand
+
+`python3 <REPO>/integrationen/claude-code/claude_sprechen.py taste-pause` oder „Pause“ im Menü der
+Mac-App hält an, was der Sprechdienst dieses Geräts spielt und was bei ihm wartet. Derselbe Befehl
+oder „Weiter“ spricht mit dem angefangenen Satz von vorn weiter. Wartet eine Rückfrage, kommt sie
+zuerst. Aus einem Terminal geht es auch mit `./sprechen.sh --pause` und `--weiter`.
+
+- Klingt und wartet nichts, sagt der Befehl das und schaltet nichts. Ebenso, wenn hier gerade ein
+  anderer Rechner spielt: Dessen Ton liegt schon im Player.
+- Stopp und „Psst“ verwerfen in der Pause die angehaltene Antwort. Die Pause bleibt, sonst spräche
+  sofort die nächste Sitzung los. Stumm verwirft alles, was wartet, und beendet die Pause. Was dabei
+  verworfen wird, gilt als verpasst.
+- Nach 30 Minuten endet eine vergessene Pause. Die wartenden Antworten verfallen dann und gelten als
+  verpasst. Je Sitzung klingt nur die jüngste offene Rückfrage oder Freigabe, die eines Subagenten
+  getrennt von der des Hauptfadens.
+- Auch Antworten, die dieses Gerät für ein anderes rechnet, warten. Nach zwei bis drei Minuten
+  verfallen sie und stehen im Verlauf der sendenden Sitzung als verpasst.
+- „Nochmal“ und `nachhoeren` lehnen in der Pause ab. Beginnt sie, während das Nachhören läuft, geht
+  es danach weiter.
+- `./sprechen.sh --beenden` verwirft die Pause samt allem, was wartet.
+- Die Pause gibt es nur, wo der Dienst selbst spielt, also nicht auf einem Gerät, das nur abspielt,
+  und nicht unter Windows. Die Medientaste der Tastatur steuert weiter die Musik.
+
+## Nur mit Kopfhörer
+
+`python3 <REPO>/integrationen/claude-code/claude_sprechen.py kopfhoerer an` oder „Nur mit Kopfhörer
+sprechen“ in der Mac-App (nur macOS, ab Werk aus). Solange der Schalter an ist, klingt auf diesem Mac
+nur etwas, wenn der Ton auf einem Kopfhörer landet. Sonst bleibt alles still, auch Rückfragen und
+Freigaben. Was still blieb, gilt als verpasst und lässt sich nachhören. `kopfhoerer` ohne Angabe nennt
+den Stand und das Ausgabegerät, mit `--json` für die Mac-App.
+
+- Der Schalter ist die Datei `~/.cache/stimmwerk/nur-kopfhoerer` und gilt nur für das Gerät, auf dem er
+  liegt. Er wirkt ab der nächsten Antwort, was schon klingt, spielt zu Ende.
+- Es zählt das Gerät, das macOS als Ausgabe benutzt, nicht, ob irgendwo ein Kopfhörer steckt. Als
+  Kopfhörer gilt, was sich bei Core Audio so meldet. Geprüft sind AirPods Pro und ein Kabel in der
+  Buchse eines Mac mini (macOS 27.3, 29.12.2026). Bluetooth allein genügt nicht, auch Lautsprecher und
+  Autos nutzen es.
+- Meldet sich dein Kopfhörer nicht als solcher, wähle ihn als Ausgabe und bestätige ihn mit `kopfhoerer
+  geraet-an` oder in der Mac-App mit „… ist ein Kopfhörer“; `geraet-aus` nimmt es zurück. Die Liste liegt
+  mit Rechten 600 in `~/.cache/stimmwerk/kopfhoerer-geraete`, bei Bluetooth enthält sie die Adresse des
+  Geräts.
+- Trennst du den Kopfhörer mitten in der Antwort, wandert der Ton nicht auf den Lautsprecher. Die Antwort
+  endet und gilt als verpasst.
+- Lässt sich das Ausgabegerät nicht bestimmen, bleibt es still.
+
+**Grenzen:**
+
+- Liegen AirPods neben dem Ohr, bleiben sie verbunden, und die Antwort klingt in ihnen. Auch im
+  geschlossenen Etui sprechen sie noch weiter, bis macOS sie trennt. Klingt sie dort zu Ende, gilt sie als
+  gespielt.
+- SoundSource kann Stimmwerk auf ein anderes Gerät umleiten. Das sieht der Schalter nicht, `pruefen` weist
+  darauf hin.
+- Antworten, die ein anderer Rechner über ssh hierher spielt, prüft dieses Gerät nur, wenn der Rechner
+  einen Stand mit dem Schalter hat. Ein älterer spielt trotzdem. Nötig sind hier `python3` und `ffmpeg`
+  oder die Mac-App, mit `ffplay` allein bleibt es still.
+- Auf einem MacBook ist der Schalter noch nicht geprüft.
+
+**Der Dienst folgt dem Ausgabegerät**, auch ohne den Schalter: Verbindest du AirPods oder wählst in macOS
+eine andere Ausgabe, spricht er die nächste Antwort dort. Eine laufende bleibt, wo sie ist. Mit
+`SPRECHEN_AUSGABE` bleibt er bei dem Gerät, das dort steht.
 
 ## Verlauf: frühere Antworten noch einmal
 
@@ -1177,6 +1243,7 @@ nennt ein Satz vorab die Dauer. In der Mac-App wird mit ⌥ jeder Eintrag im Men
 | `claude_sprechen.py nochmal N` | vertont Eintrag N neu (1 ist der neueste) |
 | `claude_sprechen.py nochmal --kennung ID` | vertont den Eintrag mit dieser Kennung neu |
 | `claude_sprechen.py nochmal --ganz [N \| --kennung ID]` | liest die ganze Antwort des Eintrags vor, ohne N die des neuesten; fehlt sie dort, sagt der Befehl das, statt eine ältere zu nehmen |
+| `claude_sprechen.py nachhoeren [--json]` | spielt die verpassten Antworten, siehe unten; mit `--json` nur die Liste |
 | `claude_sprechen.py verlauf --loeschen` | löscht den ganzen Verlauf |
 
 Abgespielt wird nicht der Ton von damals, sondern der Text neu vertont: mit der Stimme des
@@ -1186,6 +1253,18 @@ Eine abgebrochene Antwort kommt so ganz. Gespielt wird über die Gerätewahl wie
 auf dem Gerät, das zuletzt benutzt wurde, und das ist bei einem Klick im Menü dieses. Ein Stumm
 gilt auch hier, Stoppwort und `taste-stopp` brechen ab. Unter Windows geht der Verlauf ebenso, nur
 `nochmal` ohne Argument nicht.
+
+**Verpasstes nachhören.** `nachhoeren` spielt je Sitzung die letzte Antwort, wenn sie still blieb,
+weil kein Gerät in Benutzung, das Gerät stumm oder kein Kopfhörer da war, oder wenn sie in einer Pause verfiel. Die
+älteste kommt zuerst, vor jeder steht „Aus Projekt X.“, vor der ersten auch die Anzahl.
+
+- Eine Sitzung fällt heraus, sobald du dort etwas eingegeben oder eine neuere Antwort gehört hast,
+  ebenso nach zwölf Stunden. Im Verlauf steht die Antwort weiter.
+- Projekte, die du stumm geschaltet oder per Solo ausgeblendet hast, bleiben aus. Der Befehl und der
+  Tooltip in der Mac-App nennen, wie viele das sind.
+- Stopp, „Psst“ und Stumm beenden das Nachhören ganz. Nur was zu Ende klang, gilt danach als gehört.
+- Es fehlt, was auf einem anderen Rechner verpasst wurde, denn das steht nur in dessen Verlauf. Es
+  fehlen auch Antworten ohne Sprechmarke und die Ansagen von Rückfragen und Freigaben.
 
 Der Verlauf liegt in `~/.cache/stimmwerk/verlauf/` auf dem Rechner, auf dem Claude Code läuft,
 eine Datei je Antwort mit Rechten 600, der Ordner mit 700. Was älter als sieben Tage ist, löscht
@@ -1261,6 +1340,7 @@ unter `env`, darüber die vor dem Befehl des Stop-Hooks. Je Zeile meldet er:
 | `Stumm` | als Hinweis jedes stumme Gerät, seit wann und bis wann, und eine abgelaufene Frist, deren Datei noch liegt; als Hinweis jedes stumme Projekt mit Frist (nur auf dem Gerät, das rechnet), als Fehler eine unlesbare `stumm-projekte`; als Hinweis ein laufendes Solo mit Frist und Projekten, als Fehler eine unlesbare `solo-projekte`; als Fehler ein `SPRECHEN_STUMM_DAUER` in der Datei, das keine Dauer ist, als Hinweis eines in `settings.json`, wo es nicht gilt |
 | `Lautstärke` | als Hinweis eine Lautstärke dieses Geräts unter 100 %, bei 0 % mit „also still“ |
 | `Mikrofon` | nur mit `mikrofon an`: ob der Dienst hier gerade angehalten hat und von wem, sonst was `mikrofon.py` meldet; als Hinweis, wo die Pause nicht wirkt (kein eigener Dienst, kein macOS ab 14.2) oder ein laufender Dienst sie noch nicht kennt; als Fehler ein Kern ohne `mikrofon.py` |
+| `Kopfhörer` | nur mit `kopfhoerer an`: das Ausgabegerät; als Hinweis, wenn es kein Kopfhörer oder nicht bestimmbar ist und deshalb alles still bleibt, wenn SoundSource läuft oder der laufende Dienst den Schalter noch nicht kennt; als Fehler ein Kern ohne `kopfhoerer.py` |
 | `Ausreden` | nur als Hinweis: bei `ausreden aus`, dass Rückfragen und Freigaben laufende Antworten unterbrechen, oder dass der Schalter hier nicht wirkt, weil kein eigener Dienst spielt; bei `ausreden an`, dass der laufende Dienst älter ist und noch unterbricht |
 | `Dämpfen` | nur mit `daempfen an`, als Hinweis: wie laut andere Töne beim Sprechen bleiben und ob die Mac-App gerade dämpft; ohne laufende Wache, dass es nur mit der App wirkt; bei laufendem SoundSource, dass es ruht und warum; außerhalb von macOS, dass es dort nicht geht |
 | `Marke` | nur mit `marke an`: dass die Sprechmarke in Apps als Zitatzeile erscheint, als Hinweis, wenn der Hook MessageDisplay fehlt |

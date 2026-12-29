@@ -69,6 +69,7 @@ startet die Webseite nur bei Bedarf und beendet sie danach.
 | Mitschnitte eines hängenden Sprechdienstes: Stapel aller Threads mit Pfaden und geladenen Bibliotheken, ohne die gesprochenen Texte | `haenger-<Zeit>-<PID>.txt` neben den Protokollen | Vorgabe des Systems | die letzten drei |
 | Übergabe an den Nachfolger eines hängenden Sprechdienstes: die Texte der wartenden Aufträge im Wortlaut | `sprechdienst.uebergabe` neben dem Socket | Datei 600 | bis zum nächsten Start des Dienstes, meist wenige Sekunden; älter als zwei Minuten verfällt sie dort ungesprochen |
 | Zustand des Gesprächsmodus: Modus je Sitzung, stumme und Solo-Projekte mit Namen, Protokoll `wiedergabe.log` ohne die gesprochenen Texte | `~/.cache/stimmwerk/`, unter Linux zum Teil `$XDG_RUNTIME_DIR/stimmwerk/` | Vorgabe des Systems | `wiedergabe.log` höchstens vier Dateien zu 2 MB |
+| Kopfhörer, die du mit `kopfhoerer geraet-an` bestätigt hast: ihre Kennung, bei Bluetooth mit der Adresse des Geräts; ins Protokoll kommt sie nicht | `~/.cache/stimmwerk/kopfhoerer-geraete` | Datei 600 | bis `kopfhoerer geraet-aus` |
 | eigene Stimmen: Aufnahme und gesprochener Text | `~/.config/stimmwerk/stimmen/` | wie von dir angelegt | bis du sie löschst |
 
 „Vorgabe des Systems“ heißt meist: Andere Konten dürfen die Datei lesen, sofern sie in dein

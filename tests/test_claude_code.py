@@ -15,10 +15,12 @@ import importlib.util
 import io
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -151,6 +153,12 @@ ZITAT_EXTRA = (
     ("text-in-der-zeile", "<!-- sprechen: Erst. --> und weiter", "> 🔊 Erst.\n\nund weiter"),
     ("ueber-codeblock", f"<!-- sprechen: a\n{ZAUN3}\nx\n{ZAUN3}\n-->", None),
 )
+
+
+def ohne_kennung(aufruf: str) -> str:
+    """Aufruf von sprechen.sh ohne --verlauf-kennung: Ihr Wert ist die Uhrzeit des Laufs. Dass sie
+    ankommt, prüft Pause.test_antwort_traegt_ihre_kennung."""
+    return re.sub(r" --verlauf-kennung \d+-\d+", "", aufruf, count=1)
 
 
 class Marke(unittest.TestCase):
@@ -718,7 +726,7 @@ class Hook(unittest.TestCase):
             self.abloesen = int(kopf[i + 1])
             del kopf[i:i + 2]
             aufruf = "\n".join([" ".join(kopf), *teile[1:]])
-        return lauf.returncode, aufruf
+        return lauf.returncode, ohne_kennung(aufruf)
 
     def test_stop_spricht_den_markierten_text(self):
         rc, aufruf = self._lauf("stop", {"last_assistant_message": "Text\n<!-- sprechen: Hallo. -->"})
@@ -2925,7 +2933,7 @@ class Einstellungsdatei(unittest.TestCase):
                               "SPRECHEN_LAUTER = 12  # neben Musik\n", encoding="utf-8")
         lauf = self._stop()
         self.assertEqual(lauf.returncode, 0)
-        self.assertEqual(self.protokoll.read_text(encoding="utf-8"),
+        self.assertEqual(ohne_kennung(self.protokoll.read_text(encoding="utf-8")),
                          "-v dozent -t 1.0 --lauter 12 -\nJa.")
         self._stop({"SPRECHEN_STIMME": "erzaehler"})
         self.assertTrue(self.protokoll.read_text(encoding="utf-8").startswith("-v erzaehler "))
@@ -2956,7 +2964,7 @@ class Einstellungsdatei(unittest.TestCase):
         lauf = self._stop()
         self.assertEqual(lauf.returncode, 0)
         # SPRECHEN_AUS aus der Datei macht nicht stumm, der Rest gilt
-        self.assertEqual(self.protokoll.read_text(encoding="utf-8"),
+        self.assertEqual(ohne_kennung(self.protokoll.read_text(encoding="utf-8")),
                          "-v kollege -t 1.3 --lauter 8 -\nJa.")
         self.assertIn("Einstellungen: Zeile 1", lauf.stderr)
 
@@ -2964,7 +2972,7 @@ class Einstellungsdatei(unittest.TestCase):
         self.datei.unlink(missing_ok=True)
         lauf = self._stop()
         self.assertEqual((lauf.returncode, lauf.stderr), (0, ""))
-        self.assertEqual(self.protokoll.read_text(encoding="utf-8"),
+        self.assertEqual(ohne_kennung(self.protokoll.read_text(encoding="utf-8")),
                          "-v kollege -t 1.0 --lauter 8 -\nJa.")
 
     def test_unlesbare_datei(self):
@@ -2996,7 +3004,7 @@ class Einstellungsdatei(unittest.TestCase):
         lauf = self._stop()
         self.assertEqual(lauf.returncode, 0, lauf.stderr)
         self.assertIn("Nullzeichen", lauf.stderr)
-        self.assertEqual(self.protokoll.read_text(encoding="utf-8"),
+        self.assertEqual(ohne_kennung(self.protokoll.read_text(encoding="utf-8")),
                          "-v kollege -t 1.3 --lauter 8 -\nJa.")
 
     def test_stoppwort_nimmt_das_praefix_des_stop_hooks_vor_der_datei(self):
@@ -3466,6 +3474,425 @@ class Verlauf(unittest.TestCase):
         eintraege = {e["text"] + e["quelle"]: e.get("antwort") for e in self._eintraege()}
         self.assertEqual(eintraege, {"Frage?abc": "Ganze Antwort.", "Frage?andere": None,
                                      "Alt?abc": None})
+
+
+class Pause(unittest.TestCase):
+    """taste-pause und was in der Pause des Dienstes anders ist. HOME im Testordner, ein falsches
+    sprechen.sh; die Zustandsdatei des Dienstes schreibt der Test."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="pause"))
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.protokoll = self.tmp / "aufruf.txt"
+        self.zustand = self.tmp / "dienst.zustand"
+        self._dienst('echo "Angehalten."')
+        (self.tmp / "bin").mkdir()
+        # Dieses Gerät ist gerade in Benutzung, auch in der CI
+        self._programm("ioreg", "echo '\"HIDIdleTime\" = 1000000000'")
+        self.env = {"STIMMWERK_DIR": str(self.tmp), "PATH": f"{self.tmp / 'bin'}:/usr/bin:/bin",
+                    "HOME": str(self.tmp),
+                    "XDG_RUNTIME_DIR": str(self.tmp / "run"),
+                    "SPRECHDIENST_SOCKET": str(self.tmp / "dienst.sock")}
+
+    def _dienst(self, rumpf: str) -> None:
+        (self.tmp / "sprechen.sh").write_text(
+            f'printf "%s\\n" "$*" >> "{self.protokoll}"\n{rumpf}\n', encoding="utf-8")
+
+    def _programm(self, name: str, rumpf: str) -> None:
+        datei = self.tmp / "bin" / name
+        datei.write_text(f"#!/bin/sh\n{rumpf}\n", encoding="utf-8")
+        datei.chmod(0o755)
+
+    def _python(self) -> None:
+        (self.tmp / ".venv" / "bin").mkdir(parents=True)
+        (self.tmp / ".venv" / "bin" / "python").write_text("", encoding="utf-8")
+
+    def _pausiert(self, feld: str = "pause", pid: int | None = None) -> None:
+        self.zustand.write_text(json.dumps({"pid": pid or os.getpid(), feld: {}}),
+                                encoding="utf-8")
+
+    def _lauf(self, *argumente: str, eingabe: dict | None = None) -> subprocess.CompletedProcess:
+        return subprocess.run([sys.executable, str(SKRIPT), *argumente],
+                              input=json.dumps(eingabe or {}), text=True, capture_output=True,
+                              env=self.env, timeout=30)
+
+    def test_taste_pause_reicht_satz_und_ablehnung_weiter(self):
+        # Ohne .venv läuft hier kein Dienst, etwa auf einem Gerät, das nur abspielt
+        lauf = self._lauf("taste-pause")
+        self.assertEqual((lauf.returncode, lauf.stdout, self.protokoll.exists()), (1, "", False))
+        self.assertIn("nur auf einem Gerät", lauf.stderr)
+        self._python()
+        lauf = self._lauf("taste-pause")
+        self.assertEqual((lauf.returncode, lauf.stdout), (0, "Angehalten.\n"))
+        self.assertEqual(self.protokoll.read_text(encoding="utf-8"), "--pause-umschalten\n")
+        self._dienst('echo "12:00:00 Davor" >&2; echo "12:00:01 Nichts da" >&2; exit 1')
+        lauf = self._lauf("taste-pause")
+        self.assertEqual((lauf.returncode, lauf.stdout, lauf.stderr), (1, "", "Nichts da\n"))
+
+    def test_antwort_traegt_ihre_kennung(self):
+        for geraete in (None, "hier"):
+            with self.subTest(geraete=geraete):
+                self.protokoll.unlink(missing_ok=True)
+                shutil.rmtree(self.tmp / ".cache", ignore_errors=True)
+                if geraete:
+                    self.env["SPRECHEN_GERAETE"] = geraete
+                self._lauf("stop", eingabe={"session_id": "a", "last_assistant_message":
+                                            "<!-- sprechen: Hallo. -->"})
+                frist = time.monotonic() + 15
+                while not self.protokoll.exists() and time.monotonic() < frist:
+                    time.sleep(0.05)
+                [eintrag] = (self.tmp / ".cache" / "stimmwerk" / "verlauf").glob("*.json")
+                self.assertIn(f"--verlauf-kennung {eintrag.stem} ",
+                              self.protokoll.read_text(encoding="utf-8"))
+
+    def test_nochmal_und_nachhoeren_warten_auf_das_ende(self):
+        ordner = self.tmp / ".cache" / "stimmwerk"
+        (ordner / "verlauf").mkdir(parents=True)
+        (ordner / "letzte.pcm").write_bytes(b"PCM")
+        (ordner / "verlauf" / "1-1.json").write_text(json.dumps(
+            {"zeit": time.time(), "projekt": "a", "stimme": "kollege", "quelle": "a",
+             "text": "Eins.", "still": ""}), encoding="utf-8")
+        self.env["SPRECHEN_PLAYER"] = "cat"
+        for feld in ("pause", "mikrofon_belegt"):
+            self._pausiert(feld)
+            for befehl in (("nochmal",), ("nochmal", "1"), ("nachhoeren",)):
+                with self.subTest(feld=feld, befehl=befehl):
+                    lauf = self._lauf(*befehl)
+                    self.assertEqual(lauf.returncode, 1)
+                    self.assertIn("angehalten", lauf.stderr)
+        self.assertFalse(self.protokoll.exists())
+        # Ein abgestürzter Dienst lässt die Datei liegen, seine PID gibt es nicht mehr
+        ende = subprocess.Popen([sys.executable, "-c", ""])
+        ende.wait()
+        self._pausiert(pid=ende.pid)
+        self.assertEqual(self._lauf("nochmal", "1").returncode, 0)
+
+    def test_pause_zaehlt_nicht_zur_obergrenze(self):
+        import claude_sprechen as c
+        self._python()
+        self._dienst('cat >/dev/null; sleep 1.2; echo \'{"abgebrochen": false, "audio_s": 2}\'')
+        auftrag = {"args": [], "text": "Lang.", "quelle": c.NACHHOEREN_QUELLE}
+        with mock.patch.dict(os.environ, self.env), \
+                mock.patch.object(c, "OBERGRENZE_GRUND", 0.3), \
+                mock.patch.object(c, "OBERGRENZE_JE_ZEICHEN", 0), \
+                mock.patch.object(c, "WARTEN_TAKT", 0.1):
+            self._pausiert()
+            self.assertEqual(c._hier_abwarten(auftrag), "gespielt")
+            self.zustand.unlink()
+            self.assertEqual(c._hier_abwarten(auftrag), "abgebrochen")
+        self.assertIn("--stopp --quelle nachhoeren", self.protokoll.read_text(encoding="utf-8"))
+
+    def test_verfallene_lieferung_gilt_als_verpasst(self):
+        self._lieferung("cat", "cat >/dev/null\nexit 79", "pause")
+
+    def test_player_ohne_kopfhoerer_gilt_als_verpasst(self):
+        self._programm("stiller", "cat >/dev/null\nexit 78")
+        self._lieferung("stiller", "cat >/dev/null\nprintf PCM", "kopfhoerer")
+
+    def test_dienst_ohne_kopfhoerer_ist_kein_abbruch(self):
+        import claude_sprechen as c
+        auftrag = {"args": [], "text": "Hallo.", "quelle": "nachhoeren"}
+        for still, erwartet in (("kopfhoerer", "still"), ("", "abgebrochen")):
+            (self.tmp / "sprechen.sh").write_text(
+                "cat >/dev/null\n"
+                f'echo \'{{"abgebrochen": true, "still": "{still}"}}\'\n', encoding="utf-8")
+            with mock.patch.dict(os.environ, self.env):
+                self.assertEqual(c._hier_abwarten(auftrag), erwartet)
+
+    def _lieferung(self, player: str, ssh: str, erwartet: str) -> None:
+        """Eine Antwort, die ein anderer Rechner liefert und player hier spielt; danach steht
+        erwartet als Grund im Verlauf."""
+        self.env.update(SPRECHEN_GERAETE="hier", SPRECHEN_ENTFERNT="rechner",
+                        SPRECHEN_PLAYER=player)
+        self._programm("ssh", ssh)
+        self._lauf("stop", eingabe={"session_id": "a", "last_assistant_message":
+                                    "<!-- sprechen: Hallo. -->"})
+        [eintrag] = (self.tmp / ".cache" / "stimmwerk" / "verlauf").glob("*.json")
+        frist = time.monotonic() + 15
+        still = ""
+        while not still and time.monotonic() < frist:
+            time.sleep(0.05)
+            still = json.loads(eintrag.read_text(encoding="utf-8"))["still"]
+        self.assertEqual(still, erwartet)
+        liste = json.loads(self._lauf("nachhoeren", "--json").stdout)
+        self.assertEqual([e["still"] for e in liste["eintraege"]], [erwartet])
+
+
+class Nachhoeren(unittest.TestCase):
+    """nachhoeren: verpasste Antworten. HOME im Testordner; ein falsches sprechen.sh schreibt jeden
+    Aufruf mit und meldet mit --warten das Ergebnis aus der Datei ergebnis."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="nachhoeren"))
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.cache = self.tmp / ".cache" / "stimmwerk"
+        self.cache.mkdir(parents=True)
+        self.protokoll = self.tmp / "aufruf.txt"
+        self.ergebnis = self.tmp / "ergebnis"
+        self.ergebnis.write_text('{"abgebrochen": false, "audio_s": 2.5}\n', encoding="utf-8")
+        self.warten = self.tmp / "warten"  # solange sie liegt, „spielt“ der Dienst
+        (self.tmp / "sprechen.sh").write_text(
+            f'text=$(cat)\nprintf "%s|%s\\n" "$*" "$text" >> "{self.protokoll}"\n'
+            f'case "$*" in *--warten*) while [ -e "{self.warten}" ]; do sleep 0.05; done\n'
+            f'cat "{self.ergebnis}";; esac\nexit $(cat "{self.tmp}/rc" 2>/dev/null || echo 0)\n',
+            encoding="utf-8")
+        self.env = {"STIMMWERK_DIR": str(self.tmp), "PATH": "/usr/bin:/bin", "HOME": str(self.tmp),
+                    "XDG_RUNTIME_DIR": str(self.tmp / "run")}
+
+    def _lauf(self, *argumente: str, eingabe: dict | None = None) -> subprocess.CompletedProcess:
+        return subprocess.run([sys.executable, str(SKRIPT), *argumente],
+                              input=json.dumps(eingabe or {}), text=True, capture_output=True,
+                              env=self.env, timeout=30)
+
+    def _verpasst(self, sitzung: str, text: str, vor: float = 60, still: str = "stumm",
+                  gemerkt: bool = True, **felder) -> str:
+        """Eintrag im Verlauf samt dem Vermerk, den der Stop-Hook schreibt; liefert die Kennung."""
+        import claude_sprechen as c
+        zeit = time.time() - vor
+        kennung = f"{int(zeit * 1e9)}-1"
+        with mock.patch.dict(os.environ, self.env):
+            ordner = c.verlauf_ordner()
+            ordner.mkdir(parents=True, exist_ok=True)
+            (ordner / f"{kennung}.json").write_text(json.dumps(
+                {"zeit": zeit, "projekt": sitzung, "stimme": "kollege", "quelle": sitzung,
+                 "text": text, "still": still, **felder}), encoding="utf-8")
+            if gemerkt:
+                c.gesprochen_merken(sitzung, text, c.GESPROCHEN_STOP)
+        return kennung
+
+    def _still(self, kennung: str) -> str:
+        return json.loads((self.cache / "verlauf" / f"{kennung}.json").read_text(
+            encoding="utf-8"))["still"]
+
+    def _liste(self) -> tuple[list[str], int]:
+        lauf = self._lauf("nachhoeren", "--json")
+        self.assertEqual(lauf.returncode, 0, lauf.stderr)
+        daten = json.loads(lauf.stdout)
+        return [e["anfang"] for e in daten["eintraege"]], daten["ausgelassen"]
+
+    def _gesprochen(self) -> list[str]:
+        if not self.protokoll.exists():
+            return []
+        return [z.split("|", 1)[1] for z in self.protokoll.read_text(encoding="utf-8").splitlines()
+                if "--warten" in z]
+
+    def _bis(self, bedingung, meldung: str) -> None:
+        frist = time.monotonic() + 15
+        while not bedingung():
+            if time.monotonic() > frist:
+                log = self.cache / "wiedergabe.log"
+                self.fail(f"{meldung}; {log.read_text() if log.exists() else 'kein Protokoll'}")
+            time.sleep(0.05)
+
+    def _zu_ende(self) -> None:
+        self._bis(lambda: not json.loads(self._lauf("nachhoeren", "--json").stdout)["laeuft"],
+                  "das Nachhören endete nicht")
+
+    def test_liste_nimmt_je_sitzung_nur_die_verpasste_letzte_antwort(self):
+        self._verpasst("alt", "Zu alt.", vor=12 * 3600 + 60)
+        self._verpasst("knapp", "Gerade noch.", vor=12 * 3600 - 60)
+        self._verpasst("zwei", "Frühere.", vor=500)
+        self._verpasst("zwei", "Letzte.", vor=400, still="kein-geraet")
+        self._verpasst("gehoert", "Verpasst.", vor=300)
+        self._verpasst("gehoert", "Danach gespielt.", vor=200, still="")
+        self._verpasst("beantwortet", "Schon beantwortet.", gemerkt=False)
+        # Derselbe Wortlaut zweimal: Die gespielte zweite Antwort zählt, nicht die stille erste
+        self._verpasst("gleich", "Fertig.", vor=80)
+        self._verpasst("gleich", "Fertig.", vor=70, still="")
+        # Ein Zwischensatz nach der Antwort verdeckt sie nicht
+        self._verpasst("zwischen", "Antwort.", vor=100)
+        self._verpasst("zwischen", "Ich schaue nach.", vor=90, gemerkt=False, zwischen=True,
+                       still="")
+        self.assertEqual(self._liste(), (["Gerade noch.", "Letzte.", "Antwort."], 0))
+
+    def test_stille_projekte_bleiben_aus_und_zaehlen(self):
+        self._verpasst("a", "Projekt war stumm.", still="projekt")
+        self._verpasst("b", "Nicht im Solo.", still="solo")
+        self._verpasst("c", "Projekt ist jetzt stumm.")
+        self._verpasst("d", "Hörbar.")
+        (self.cache / "stumm-projekte").write_text(f"{int(time.time()) + 600}\tc\n",
+                                                   encoding="utf-8")
+        self.assertEqual(self._liste(), (["Hörbar."], 3))
+        (self.cache / "stumm-projekte").unlink()
+        (self.cache / "solo-projekte").write_text(f"{int(time.time()) + 600}\tc\n",
+                                                  encoding="utf-8")
+        self.assertEqual(self._liste(), (["Projekt ist jetzt stumm."], 3))
+
+    @unittest.skipIf(getattr(os, "geteuid", lambda: 1)() == 0, "root liest jeden Ordner")
+    def test_leer_ist_nicht_unlesbar(self):
+        lauf = self._lauf("nachhoeren")
+        self.assertEqual((lauf.returncode, lauf.stdout), (0, "Nichts verpasst.\n"))
+        self._verpasst("a", "Eins.")
+        ordner = self.cache / "verlauf"
+        ordner.chmod(0)
+        self.addCleanup(ordner.chmod, 0o700)
+        lauf = self._lauf("nachhoeren", "--json")
+        self.assertEqual((lauf.returncode, json.loads(lauf.stdout)["ok"]), (1, False))
+        lauf = self._lauf("nachhoeren")
+        self.assertEqual(lauf.returncode, 1)
+        self.assertIn("nicht lesbar", lauf.stderr)
+        self.assertEqual(self._lauf("nachhoeren", "--gibt-es-nicht").returncode, 2)
+
+    def test_spielt_der_reihe_nach_und_leert_den_vermerk(self):
+        zweite = self._verpasst("dta-agent", "Zweite.", vor=60)
+        erste = self._verpasst("notizen", "Erste.", vor=120)
+        lauf = self._lauf("nachhoeren")
+        self.assertEqual(lauf.returncode, 0, lauf.stderr)
+        self.assertIn("2 verpasste Antworten", lauf.stdout)
+        self._bis(lambda: self._still(zweite) == "", "die zweite Antwort gilt nicht als gehört")
+        self._zu_ende()
+        self.assertEqual(self._gesprochen(), ["Zwei verpasste Antworten. Aus Projekt Notizen. "
+                                              "Erste.", "Aus Projekt Dta agent. Zweite."])
+        self.assertIn("--quelle nachhoeren", self.protokoll.read_text(encoding="utf-8"))
+        self.assertEqual(self._still(erste), "")
+        self.assertEqual(self._liste(), ([], 0))
+
+    def test_ohne_ton_oder_abgebrochen_bleibt_es_verpasst(self):
+        kennung = self._verpasst("a", "Eins.", vor=120)
+        self._verpasst("b", "Zwei.")
+        for ergebnis in ('{"abgebrochen": true, "audio_s": 1.0}',
+                         '{"abgebrochen": false, "audio_s": 0.0}', "", '{"abgebrochen": true}'):
+            with self.subTest(ergebnis=ergebnis):
+                self.protokoll.unlink(missing_ok=True)
+                self.ergebnis.write_text(ergebnis, encoding="utf-8")
+                self._lauf("nachhoeren")
+                self._bis(self._gesprochen, "nichts gespielt")
+                self._zu_ende()
+                self.assertEqual(len(self._gesprochen()), 1)  # der Lauf endet ganz
+                self.assertEqual(self._still(kennung), "stumm")
+
+    def test_stopp_beendet_den_ganzen_lauf(self):
+        # Jeder der drei Wege, während die erste Antwort klingt; der falsche Dienst meldet
+        # danach nichts, wie nach einem Stopp, der eine andere Antwort traf
+        for weg in (("taste-stopp",), ("prompt", "psst"), ("prompt", "/sprechen stumm")):
+            with self.subTest(weg=weg):
+                self.protokoll.unlink(missing_ok=True)
+                (self.cache / "stumm").unlink(missing_ok=True)
+                kennung = self._verpasst("a", "Eins.", vor=120)
+                self._verpasst("b", "Zwei.")
+                self.warten.touch()
+                self._lauf("nachhoeren")
+                self._bis(self._gesprochen, "nichts gespielt")
+                self._lauf(weg[0], eingabe={"session_id": "x", "prompt": weg[-1]})
+                self._zu_ende()
+                self.warten.unlink()
+                self.assertEqual(len(self._gesprochen()), 1)
+                self.assertEqual(self._still(kennung), "stumm")
+                self.assertIn("--stopp --quelle nachhoeren",
+                              self.protokoll.read_text(encoding="utf-8"))
+
+    def test_stopp_zwischen_zwei_eintraegen(self):
+        import claude_sprechen as c
+        self._verpasst("a", "Eins.", vor=120)
+        self._verpasst("b", "Zwei.")
+        gespielt = []
+
+        def spielen(eintrag, vorspann, beginn):
+            gespielt.append(eintrag["text"])
+            c.nachhoeren_beenden()  # der Stopp kommt, wenn gerade nichts mehr klingt
+            return "gespielt"
+
+        with mock.patch.dict(os.environ, self.env), \
+                mock.patch.object(c, "_nachhoeren_spielen", spielen):
+            (self.cache / c.NACHHOEREN_SPERRE).touch()
+            self.assertEqual(c._nachhoeren_lauf(time.time_ns()), 0)
+        self.assertEqual(gespielt, ["Eins."])
+
+    def test_scheitert_der_vermerk_wiederholt_sich_nichts(self):
+        import claude_sprechen as c
+        self._verpasst("a", "Eins.")
+        gespielt = []
+        with mock.patch.dict(os.environ, self.env), \
+                mock.patch.object(c, "verlauf_still"), \
+                mock.patch.object(c, "_nachhoeren_spielen",
+                                  lambda e, v, b: gespielt.append(e["text"]) or "gespielt"):
+            c._nachhoeren_lauf(time.time_ns())
+        self.assertEqual(gespielt, ["Eins."])
+
+    def test_stummes_projekt_beim_rechner_haelt_den_lauf_nicht_auf(self):
+        # Im Fernbetrieb kennt nur der rechnende Rechner die Liste; er meldet Exit 76
+        import claude_sprechen as c
+        self._verpasst("a", "Eins.", vor=120)
+        self._verpasst("b", "Zwei.")
+        ausgaenge = {"Eins.": "projekt", "Zwei.": "gespielt"}
+        gespielt = []
+        with mock.patch.dict(os.environ, self.env), \
+                mock.patch.object(c, "_nachhoeren_spielen",
+                                  lambda e, v, b: gespielt.append(v) or ausgaenge[e["text"]]):
+            c._nachhoeren_lauf(time.time_ns())
+        self.assertEqual(gespielt, ["Zwei verpasste Antworten. Aus Projekt A.",
+                                    "Eine verpasste Antwort. Aus Projekt B."])
+
+    def test_laenger_als_die_frist_eines_hooks(self):
+        # aufrufen gibt nach TIMEOUT auf; das Nachhören wartet bis zur Obergrenze
+        import claude_sprechen as c
+        auftrag = {"args": [], "text": "Lang.", "quelle": c.NACHHOEREN_QUELLE}
+        self.warten.touch()
+        frei = threading.Timer(1.0, self.warten.unlink)
+        frei.start()
+        self.addCleanup(frei.join)
+        with mock.patch.dict(os.environ, self.env), mock.patch.object(c, "TIMEOUT", 0.2), \
+                mock.patch.object(c, "WARTEN_TAKT", 0.1):
+            self.assertEqual(c._hier_abwarten(auftrag), "gespielt")
+        self.assertGreater(c.OBERGRENZE_GRUND, c.TIMEOUT)
+
+    def test_eingabe_startet_und_behaelt_das_eigene_verpasste(self):
+        kennung = self._verpasst("eigene", "Hier verpasst.")
+        lauf = self._lauf("prompt", eingabe={"session_id": "eigene", "prompt": "psst"})
+        self.assertEqual(self._liste()[0], ["Hier verpasst."])
+        lauf = self._lauf("prompt", eingabe={"session_id": "eigene",
+                                             "prompt": "/sprechen nachhören"})
+        antwort = json.loads(lauf.stdout)
+        self.assertEqual(antwort["decision"], "block")
+        self.assertIn("1 verpasste Antwort", antwort["reason"])
+        self._bis(lambda: self._still(kennung) == "", "nicht gespielt")
+        self._zu_ende()
+        # Der Modus der Sitzung bleibt, wie er war, und eine echte Eingabe räumt auf
+        self.assertFalse((self.tmp / "run" / "stimmwerk" / "modus").exists())
+        self._verpasst("eigene", "Noch eine.")
+        self._lauf("prompt", eingabe={"session_id": "eigene", "prompt": "Weiter so"})
+        self.assertEqual(self._liste()[0], [])
+
+    def test_stumm_oder_schon_im_gang_startet_nichts(self):
+        self._verpasst("a", "Eins.")
+        (self.cache / "stumm").touch()
+        lauf = self._lauf("nachhoeren")
+        self.assertEqual(lauf.returncode, 1)
+        self.assertIn("stumm", lauf.stderr)
+        (self.cache / "stumm").unlink()
+        self.warten.touch()
+        self._lauf("nachhoeren")
+        self._bis(self._gesprochen, "nichts gespielt")
+        lauf = self._lauf("nachhoeren")
+        self.assertEqual(lauf.returncode, 1)
+        self.assertIn("läuft schon", lauf.stderr)
+        self.warten.unlink()
+        self._zu_ende()
+        self.assertEqual(len(self._gesprochen()), 1)
+
+    def test_ueber_einen_player_auf_einem_anderen_geraet(self):
+        # Kein Gerät in Benutzung: Der Eintrag bleibt verpasst, mit seinem alten Grund
+        kennung = self._verpasst("a", "Eins.")
+        self.env["SPRECHEN_GERAETE"] = "gibt-es-nicht.invalid"
+        self.env["PATH"] = str(self.tmp / "bin") + ":/usr/bin:/bin"
+        (self.tmp / "bin").mkdir()
+        ssh = self.tmp / "bin" / "ssh"
+        ssh.write_text("#!/bin/sh\nexit 255\n", encoding="utf-8")
+        ssh.chmod(0o755)
+        self._lauf("nachhoeren")
+        self._bis(lambda: "still" in self._log(), "der Lauf endete nicht mit still")
+        self._zu_ende()
+        self.assertEqual((self._still(kennung), self._gesprochen()), ("stumm", []))
+        # In Benutzung und gespielt: ssh nimmt die Abfrage an und liest den Ton
+        ssh.write_text("#!/bin/sh\ncase \"$*\" in *ioreg*) echo 1;; *) cat >/dev/null;; esac\n",
+                       encoding="utf-8")
+        self._lauf("nachhoeren")
+        self._bis(lambda: self._still(kennung) == "", "nicht als gehört vermerkt")
+        self._zu_ende()
+
+    def _log(self) -> str:
+        pfade = list(self.tmp.rglob("wiedergabe.log"))
+        return pfade[0].read_text(encoding="utf-8") if pfade else ""
 
 
 class Stummschalter(unittest.TestCase):
@@ -4562,6 +4989,10 @@ class KernImBundle(unittest.TestCase):
         status["atem"] = "an"
         self.assertFalse(claude_sprechen._dienst(0, json.dumps(status), "")[1])
         # Ein Dienst vor v0.20.0 kennt die Felder nicht
+        text, problem = claude_sprechen._dienst(
+            0, '{"ok": true, "zustand": "bereit", "pause": {"warten": 1}}', "")
+        self.assertIn("angehalten", text)
+        self.assertFalse(problem)
         self.assertEqual(claude_sprechen._dienst(0, '{"ok": true, "zustand": "bereit"}', ""),
                          ("Dienst bereit", False))
 
@@ -5992,6 +6423,257 @@ class AusredenSchalter(unittest.TestCase):
             self.assertEqual(sprechdienst.LETZTE_PCM.parent, self.c.player_sperre().parent)
 
 
+class HalterMitKopfhoerer(unittest.TestCase):
+    """Der Halter der Sperre (SPERRE_PY) mit NUR_KOPFHOERER. Ersetzt sind die Abfrage von Core
+    Audio (kopfhoerer.py, hier zwei Dateien) und ffmpeg: ein Programm gleichen Namens, das wie das
+    echte SIGTERM übergeht, wenn sein Gerät fort ist."""
+
+    PRUEFER = ("import os, sys, time\n"
+               "if sys.argv[1] == '--wache':\n"
+               "    while os.path.exists({da!r}):\n"
+               "        os.write(1, b'.'); time.sleep(0.05)\n"
+               "    sys.exit(1)\n"
+               "if {haengt}: time.sleep(30)\n"
+               "sys.stdout.write(open({geraet!r}).read())\n")
+
+    def setUp(self):
+        import claude_sprechen
+        self.c = claude_sprechen
+        self.tmp = Path(tempfile.mkdtemp(prefix="hoerer"))
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.ordner = self.tmp / "ordner"
+        self.ordner.mkdir()
+        self.schalter = self.ordner / claude_sprechen.NUR_KOPFHOERER
+        self.schalter.touch()
+        self.geraet, self.da = self.tmp / "geraet.json", self.tmp / "da"
+        self.da.touch()
+        self._geraet(True)
+        self.gespielt, self.aufruf = self.tmp / "gespielt", self.tmp / "aufruf"
+        self.bin = self.tmp / "bin"
+        self.bin.mkdir()
+        self._programm("ffmpeg", f'cat > "{self.gespielt}"')
+
+    def _programm(self, name: str, inhalt: str) -> None:
+        (self.bin / name).write_text(f'#!/bin/sh\necho "$*" > "{self.aufruf}"\n{inhalt}\n',
+                                     encoding="utf-8")
+        (self.bin / name).chmod(0o755)
+
+    def _geraet(self, hoerer) -> None:
+        self.geraet.write_text(json.dumps({"name": "AirPods", "uid": "u-1", "index": 5,
+                                           "hoerer": hoerer}), encoding="utf-8")
+
+    def _halter(self, ton: bytes = b"PCM!", haengt: bool = False) -> subprocess.Popen:
+        pruefer = self.PRUEFER.format(da=str(self.da), geraet=str(self.geraet), haengt=haengt)
+        code = self.c.SPERRE_PY
+        for alt, neu in ((ascii(self.c.KOPFHOERER_PY), repr(pruefer)),
+                         ("sys.platform == 'darwin'", "True"), (self.c.APP_PYTHON, "/gibt/es/nicht"),
+                         (f"timeout={self.c.KOPFHOERER_FRIST}", "timeout=1")):
+            self.assertIn(alt, code)
+            code = code.replace(alt, neu)
+        halter = subprocess.Popen(
+            [sys.executable, "-c", code, str(self.ordner / "player.lock"), "sh", "-c",
+             f'cat > /dev/null; touch "{self.tmp}/ungebunden"'], stdin=subprocess.PIPE,
+            env={**os.environ, "PATH": f"{self.bin}:/usr/bin:/bin"})
+
+        def ende():
+            halter.kill()
+            halter.wait()
+            halter.stdin.close()
+        self.addCleanup(ende)
+        halter.stdin.write(ton)
+        halter.stdin.flush()
+        return halter
+
+    def _rc(self, halter: subprocess.Popen) -> int:
+        halter.stdin.close()
+        return halter.wait(timeout=15)
+
+    def test_spielt_an_das_gepruefte_geraet_gebunden(self):
+        self.assertEqual(self._rc(self._halter()), 0)
+        self.assertEqual(self.gespielt.read_bytes(), b"PCM!")
+        self.assertIn("-audio_device_index 5 ", self.aufruf.read_text(encoding="utf-8"))
+        self.assertFalse((self.tmp / "ungebunden").exists())
+
+    def test_ohne_schalter_der_gewohnte_player(self):
+        self.schalter.unlink()
+        self._geraet(False)
+        self.assertEqual(self._rc(self._halter()), 0)
+        self.assertTrue((self.tmp / "ungebunden").exists())
+
+    def _still(self, **mehr) -> None:
+        self.assertEqual(self._rc(self._halter(**mehr)), self.c.KOPFHOERER_RC)
+        self.assertFalse(self.aufruf.exists() or (self.tmp / "ungebunden").exists())
+        self.assertFalse((self.ordner / "letzte.pcm").exists())
+
+    def test_im_zweifel_still(self):
+        self._geraet(False)
+        self._still()
+        for inhalt in ("", "[]", "{}", '{"hoerer": "ja", "uid": "u", "index": 1, "name": "x"}'):
+            with self.subTest(inhalt=inhalt):
+                self.geraet.write_text(inhalt, encoding="utf-8")
+                self._still()
+        self._geraet(True)
+        self._still(haengt=True)
+        # Verschwand das Gerät zwischen der Prüfung und dem Start
+        self.da.unlink()
+        self._still()
+
+    def test_ohne_gebundenen_player_still(self):
+        # ffplay oder paplay lassen sich nicht an ein Gerät binden
+        (self.bin / "ffmpeg").unlink()
+        self._programm("ffplay", "cat > /dev/null")
+        self._still()
+
+    def test_geprueft_wird_noch_einmal_nach_dem_warten(self):
+        # Ein anderer hält die Sperre minutenlang, inzwischen liegen die AirPods im Etui
+        import fcntl
+        with open(self.ordner / "player.lock", "a") as sperre:
+            fcntl.flock(sperre, fcntl.LOCK_EX)
+            halter = self._halter()
+            time.sleep(0.6)
+            self.assertIsNone(halter.poll())
+            self._geraet(False)
+        self.assertEqual(self._rc(halter), self.c.KOPFHOERER_RC)
+        self.assertFalse(self.aufruf.exists())
+
+    def test_ohne_kopfhoerer_wartet_er_nicht_auf_die_sperre(self):
+        import fcntl
+        self._geraet(False)
+        with open(self.ordner / "player.lock", "a") as sperre:
+            fcntl.flock(sperre, fcntl.LOCK_EX)
+            self._still()
+
+    def _spielt_und_haengt(self) -> subprocess.Popen:
+        self._programm("ffmpeg", "trap '' TERM\nwhile :; do sleep 0.1; done")
+        halter = self._halter()
+        frist = time.monotonic() + 10
+        while not self.aufruf.exists() and time.monotonic() < frist:
+            time.sleep(0.02)
+        self.assertTrue(self.aufruf.exists())
+        return halter
+
+    def test_geraet_verschwindet_mitten_im_satz(self):
+        halter = self._spielt_und_haengt()
+        self.da.unlink()
+        self.assertEqual(self._rc(halter), self.c.KOPFHOERER_RC)
+
+    def test_stopp_beendet_auch_einen_haengenden_player(self):
+        # Ohne das hielte der Halter die Sperre weiter, und auf dem Gerät klänge nichts mehr
+        halter = self._spielt_und_haengt()
+        halter.terminate()
+        self.assertEqual(halter.wait(timeout=8), 143)
+
+
+class NurKopfhoerer(unittest.TestCase):
+    """kopfhoerer [an|aus|geraet-an|geraet-aus] [--json] und wer den Schalter sonst beachtet. Das
+    Ausgabegerät ersetzt der Test, die echte Abfrage prüft tests.test_kopfhoerer."""
+
+    def setUp(self):
+        import claude_sprechen
+        self.c = claude_sprechen
+        self.tmp = Path(tempfile.mkdtemp(prefix="kopfhoerer"))
+        self.addCleanup(shutil.rmtree, self.tmp)
+        self.ordner = self.tmp / "stimmwerk"
+        self.geraet = {"name": "Kiste", "uid": "00-00-00-00-00-01:output", "hoerer": False}
+        for ziel, name, wert in ((claude_sprechen, "player_sperre", lambda: self.ordner
+                                  / "player.lock"),
+                                 (claude_sprechen, "kopfhoerer_lesen", self._lesen),
+                                 (claude_sprechen.sys, "platform", "darwin")):
+            patch = mock.patch.object(ziel, name, wert)
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def _lesen(self):
+        if self.geraet is None:
+            return None
+        return {**self.geraet, "hoerer": self.geraet["hoerer"]
+                or self.c._hoerer_bestaetigt(self.geraet["uid"])}
+
+    def _aufruf(self, *argumente: str) -> tuple[int, dict]:
+        aus = io.StringIO()
+        with mock.patch("sys.stdout", aus), mock.patch("sys.stderr", io.StringIO()):
+            try:
+                rc = self.c.kopfhoerer_befehl([*argumente, "--json"])
+            except SystemExit as e:
+                rc = e.code
+        return rc, json.loads(aus.getvalue() or "{}")
+
+    def test_an_aus_und_lesen(self):
+        aus = {"kopfhoerer": False, "geraet": "Kiste", "da": False, "bestaetigt": False}
+        self.assertEqual(self._aufruf(), (0, aus))
+        self.assertEqual(self._aufruf("an"), (0, {**aus, "kopfhoerer": True}))
+        self.assertTrue((self.ordner / "nur-kopfhoerer").exists())
+        self.geraet = None
+        self.assertEqual(self._aufruf("aus"), (0, {**aus, "geraet": "", "da": None}))
+        self.assertFalse((self.ordner / "nur-kopfhoerer").exists())
+        self.assertEqual(self._aufruf("laut"), (2, {}))
+
+    def test_geraet_bestaetigen_und_vergessen(self):
+        datei = self.ordner / self.c.KOPFHOERER_GERAETE
+        self.ordner.mkdir()
+        self.c._ersetzen(datei, b"andere\n")
+        for _ in range(2):  # doppelt bestätigt steht es nur einmal da
+            rc, stand = self._aufruf("geraet-an")
+            self.assertEqual((rc, stand["da"], stand["bestaetigt"]), (0, True, True))
+        self.assertEqual(datei.read_text(encoding="utf-8"),
+                         "andere\n00-00-00-00-00-01:output\n")
+        self.assertEqual(datei.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(self._aufruf("geraet-aus")[1]["da"], False)
+        self.assertEqual(datei.read_text(encoding="utf-8"), "andere\n")
+        self.geraet = None
+        with self.assertLogs("claude_sprechen", "ERROR"):
+            self.assertEqual(self._aufruf("geraet-an"), (1, {}))
+
+    def test_nur_unter_macos(self):
+        with mock.patch.object(self.c.sys, "platform", "linux"), \
+                self.assertLogs("claude_sprechen", "ERROR"):
+            self.assertEqual(self._aufruf("an")[0], 1)
+        self.assertFalse((self.ordner / "nur-kopfhoerer").exists())
+
+    def test_dieselben_namen_wie_kopfhoerer_py(self):
+        sys.path.insert(0, str(SKRIPT.parents[2] / "werkzeuge"))
+        import kopfhoerer
+        self.assertEqual(self.c.KOPFHOERER_GERAETE, kopfhoerer.GERAETE)
+        self.assertIn("def ist_hoerer", self.c.KOPFHOERER_PY)
+
+    def test_nochmal_verlauf_und_nachhoeren_sagen_warum(self):
+        self.assertIsNone(self.c.kopfhoerer_fehlt())
+        self._aufruf("an")
+        (self.ordner / "letzte.pcm").write_bytes(b"PCM")
+        eintrag = {"text": "Hallo.", "stimme": "kollege"}
+        with mock.patch.object(self.c, "dienst_pausiert", return_value=False), \
+                mock.patch.object(self.c, "player_befehl", return_value=["cat"]), \
+                mock.patch.dict(os.environ), \
+                mock.patch.object(self.c.subprocess, "Popen", side_effect=AssertionError), \
+                mock.patch.object(self.c, "vertonen", side_effect=AssertionError), \
+                self.assertLogs("claude_sprechen", "ERROR") as protokoll:
+            self.assertEqual((self.c.nochmal(), self.c.verlauf_spielen(eintrag)), (1, 1))
+            rc, satz = self.c.nachhoeren_starten()
+        self.assertEqual(sum("Kiste" in z for z in protokoll.output), 2)
+        self.assertEqual((rc, "Kiste" in satz), (1, True))
+        self.geraet["hoerer"] = True
+        self.assertIsNone(self.c.kopfhoerer_fehlt())
+
+    def test_pruefen(self):
+        neu = {"zustand": "bereit", "kopfhoerer": {}}
+        modul = mock.Mock()
+        modul.soundsource_laeuft.return_value = False
+        with mock.patch.object(self.c, "daempfen_modul", return_value=modul):
+            text, problem, hinweis = self.c._kopfhoerer_pruefen(neu)
+            self.assertIn("geraet-an", text)
+            self.assertEqual((problem, hinweis), (False, True))
+            self.assertIn("älter", self.c._kopfhoerer_pruefen({"zustand": "bereit"})[0])
+            self.geraet["hoerer"] = True
+            self.assertEqual(self.c._kopfhoerer_pruefen(neu), ("an, Kiste", False, False))
+            self.assertEqual(self.c._kopfhoerer_pruefen({"zustand": "aus"})[1:], (False, False))
+            modul.soundsource_laeuft.return_value = True
+            self.assertIn("SoundSource", self.c._kopfhoerer_pruefen(neu)[0])
+            self.geraet = None
+            self.assertEqual(self.c._kopfhoerer_pruefen(neu)[1:], (False, True))
+        with mock.patch.object(self.c, "KOPFHOERER_PY", ""):
+            self.assertTrue(self.c._kopfhoerer_pruefen(neu)[1])
+
+
 class Mikrofon(unittest.TestCase):
     """mikrofon [an|aus] [--json]: der Schalter der Pause bei belegtem Mikrofon neben
     player.lock, die Ausnahmeliste nur aus der Einstellungsdatei und die Zeile in pruefen."""
@@ -6345,7 +7027,8 @@ class ProjektStumm(unittest.TestCase):
                               env=self._env(env), timeout=30)
 
     def _aufruf(self) -> str:
-        return self.protokoll.read_text(encoding="utf-8") if self.protokoll.exists() else ""
+        return (ohne_kennung(self.protokoll.read_text(encoding="utf-8"))
+                if self.protokoll.exists() else "")
 
     def _stop(self, ordner: str, text: str = "<!-- sprechen: Hallo. -->",
               env: dict | None = None) -> str:

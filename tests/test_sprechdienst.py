@@ -10,6 +10,7 @@ Usage:
     .venv/bin/python -m unittest discover -s tests -v
 """
 
+import contextlib
 import importlib.util
 import io
 import json
@@ -1130,6 +1131,233 @@ class Ausgabe(unittest.TestCase):
                 self.assertLogs("sprechdienst", "ERROR"):
             self.assertTrue(self._auftrag().ergebnis["abgebrochen"])
         self.assertEqual(self.geraet["neustarts"], 0)
+
+
+class Geraete:
+    """Ersatz für kopfhoerer.py im Dienst: jetzt ist das Ausgabegerät, None: keines. Mit haengt
+    antwortet die Abfrage nicht mehr, wie bei hängendem coreaudiod."""
+
+    def __init__(self):
+        from kopfhoerer import Geraet
+        self.lautsprecher = Geraet(184, "usb", "Lautsprecher", 4, False)
+        self.airpods = Geraet(226, "airpods", "AirPods", 5, True)
+        self.jetzt = self.lautsprecher
+        self.frei = threading.Event()
+        self.frei.set()
+
+    def ausgabe(self, wunsch="", bestaetigt=()):
+        self.frei.wait(20)
+        return self.jetzt
+
+    def bestaetigte(self, ordner):
+        return frozenset()
+
+
+@unittest.skipUnless(ABHAENGIG, "numpy und soundfile fehlen")
+class AusgabeFolgen(Ausgabe):
+    """Der Dienst folgt dem Standardgerät, und mit NUR_KOPFHOERER spricht er nur auf einem
+    Kopfhörer. Wie Ausgabe, dazu die echte Wache mit Geraete statt Core Audio."""
+
+    def setUp(self):
+        super().setUp()
+        self.g = Geraete()
+        self.addCleanup(self.g.frei.set)
+        for name, wert in (("LETZTE_PCM", self.ordner / "letzte.pcm"), ("AUSGABE_RUNDE", 0.02),
+                           ("AUSGABE_RUHE", 0.04), ("AUSGABE_FRISCH", 0.5),
+                           ("AUSGABE_WARTEN", 1.0)):
+            patch = unittest.mock.patch.object(self.s, name, wert)
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.dienst.plattform = "darwin"
+        self.dienst.kopfhoerer_abfrage = self.g
+        self.dienst.mikrofon_abfrage = unittest.mock.Mock(geraet_laeuft=lambda: False)
+        self.dienst.core_audio.befehl = [sys.executable, "-c", ""]  # nie die echte Probe
+        self.schalter = self.ordner / self.s.NUR_KOPFHOERER
+        self.vermerkt = []
+        patch = unittest.mock.patch.object(self.s, "_still_vermerken",
+                                           lambda a, grund: self.vermerkt.append((a.text, grund)))
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def _bereit(self):
+        self._sprecher_starten()
+        self.assertTrue(_warten_bis(lambda: self.dienst._ausgabe_stand is not None))
+
+    def _wechseln(self, geraet):
+        self.g.jetzt = geraet
+        self.assertTrue(_warten_bis(lambda: self.dienst._ausgabe_stand.geraet == geraet))
+
+    def test_nach_dem_gemeldeten_ende_kommt_kein_ton_mehr(self):
+        # Verschwindet das Gerät, ruft macOS den callback womöglich für den Lautsprecher weiter auf
+        import numpy as np
+        aufrufe = []
+
+        class Basis(self.basis):
+            def callback(self, outdata, frames, time_info, status):
+                aufrufe.append(frames)
+                outdata.fill(0.5)
+
+            def _on_stream_finished(self):
+                self.playing = False
+        player = self.s.mit_lautstaerke(Basis)()
+        player.start_stream()
+        aus = np.zeros((8, 1), np.float32)
+        player.callback(aus, 8, None, None)
+        self.assertEqual((aufrufe, float(aus.max())), ([8], 0.5))
+        player._on_stream_finished()
+        player.callback(aus, 8, None, None)
+        self.assertEqual((aufrufe, float(aus.max()), player.nach_ende), ([8], 0.0, 1))
+        # Ein neuer Stream klingt wieder
+        player.start_stream()
+        player.callback(aus, 8, None, None)
+        self.assertEqual(float(aus.max()), 0.5)
+
+    def test_ohne_wechsel_kein_neustart(self):
+        self._bereit()
+        self._auftrag()
+        self._auftrag()
+        self.assertEqual((self.geraet["neustarts"], self.geraet["geoeffnet"]), (0, 2))
+
+    def test_folgt_dem_neuen_geraet_ohne_auftrag(self):
+        self._bereit()
+        self._wechseln(self.g.airpods)
+        self.assertTrue(_warten_bis(lambda: self.geraet["neustarts"] == 1))
+        self._auftrag()
+        self.assertEqual(self.geraet["neustarts"], 1)
+        # Dasselbe Gerät kommt mit neuer Kennung wieder: PortAudio kennt nur die alte
+        self._wechseln(self.g.airpods._replace(id=300))
+        self.assertTrue(_warten_bis(lambda: self.geraet["neustarts"] == 2))
+
+    def test_kurzes_flackern_und_offener_stream_loesen_nichts_aus(self):
+        self._bereit()
+        self.dienst.ende.set()  # nur _ausgabe_folgen, von Hand
+        jetzt = time.monotonic()
+        stand = self.s.Ausgabestand
+        self.dienst._ausgabe_stand = stand(self.g.airpods, jetzt, jetzt)
+        self.dienst._ausgabe_folgen()
+        self.assertEqual(self.geraet["neustarts"], 0)
+        self.dienst._ausgabe_stand = stand(self.g.airpods, jetzt - 1, jetzt)
+        self.dienst.player.stream = object()
+        self.dienst._ausgabe_folgen()
+        self.dienst.player.stream = None
+        with unittest.mock.patch.object(self.dienst.core_audio, "offen", lambda: True):
+            self.dienst._ausgabe_folgen()
+        self.assertEqual(self.geraet["neustarts"], 0)
+        self.dienst._ausgabe_folgen()
+        self.assertEqual(self.geraet["neustarts"], 1)
+
+    def test_ohne_schalter_spricht_er_auch_wenn_core_audio_schweigt(self):
+        self._bereit()
+        self.g.frei.clear()
+        time.sleep(0.6)
+        self.assertFalse(self._auftrag().ergebnis["abgebrochen"])
+        self.assertIsNone(self._kopfhoerer()["da"])
+
+    def _kopfhoerer(self) -> dict:
+        return self.dienst._bearbeiten({"cmd": "status"})["kopfhoerer"]
+
+    def _bleibt_still(self, text="Ein Satz.", **felder):
+        auftrag = self._auftrag(text, **felder)
+        self.assertEqual(auftrag.ergebnis, {"abgebrochen": True, "still": "kopfhoerer"})
+        self.assertEqual(self.vermerkt[-1], (text, "kopfhoerer"))
+
+    def test_nur_mit_kopfhoerer(self):
+        self.schalter.touch()
+        self._bereit()
+        self._bleibt_still()
+        self.assertEqual((self.geraet["geoeffnet"], self.dienst.ausgabe_fehler), (0, 0))
+        self.assertEqual(self._kopfhoerer(), {"an": True, "da": False, "geraet": "Lautsprecher"})
+        datei = self.dienst.zustand_datei()
+
+        def fehlt():
+            return json.loads(datei.read_text(encoding="utf-8")).get("kopfhoerer_fehlt")
+        self.assertTrue(_warten_bis(fehlt))
+        # Er kommt eben erst: Der Auftrag wartet auf die Ruhe und klingt dann auf ihm
+        self.g.jetzt = self.g.airpods
+        self.assertTrue(_warten_bis(lambda: self.dienst._ausgabe_stand.geraet.hoerer))
+        self.assertFalse(self._auftrag().ergebnis["abgebrochen"])
+        self.assertEqual((self.geraet["neustarts"], self.geraet["geoeffnet"]), (1, 1))
+        self.assertTrue(_warten_bis(lambda: not fehlt()))
+        self.assertEqual(self._kopfhoerer(), {"an": True, "da": True, "geraet": "AirPods"})
+        # Und wieder fort; eine Lieferung klingt anderswo und läuft weiter
+        self._wechseln(self.g.lautsprecher)
+        self._bleibt_still("Fort.")
+        self.assertFalse(self._auftrag(geliefert=True).ergebnis["abgebrochen"])
+        self.schalter.unlink()
+        self.assertFalse(self._auftrag().ergebnis["abgebrochen"])
+        self.assertEqual(len(self.vermerkt), 2)
+
+    def test_ohne_frische_antwort_still(self):
+        self.schalter.touch()
+        self.g.jetzt = self.g.airpods
+        self._bereit()
+        self.g.frei.clear()
+        self.assertTrue(_warten_bis(lambda: self.dienst._ausgabe_frisch() is None))
+        self._bleibt_still()
+        self.g.frei.set()
+        self.g.jetzt = None
+        self.assertTrue(_warten_bis(lambda: self.dienst._ausgabe_stand.geraet is None))
+        self._bleibt_still()
+
+    def test_wechsel_zwischen_pruefung_und_oeffnen(self):
+        self.schalter.touch()
+        self.g.jetzt = self.g.airpods
+        self._bereit()
+        self.dienst.kopfhoerer_abfrage = self.g
+        echt = self.dienst._player_messung_zuruecksetzen
+
+        def dann_weg():
+            echt()
+            self.g.jetzt = self.g.lautsprecher
+            self.assertTrue(_warten_bis(
+                lambda: not self.dienst._ausgabe_stand.geraet.hoerer))
+        with unittest.mock.patch.object(self.dienst, "_player_messung_zuruecksetzen", dann_weg):
+            self._bleibt_still()
+        self.assertEqual((self.geraet["geoeffnet"], self.dienst.ausgabe_fehler), (0, 0))
+
+    def test_verschwindet_er_vor_dem_naechsten_satz_wird_erst_geschlossen(self):
+        # Der alte Stream ist noch da: Den Puffer zuerst zu leeren, hinge in Core Audio
+        self._bereit()
+        player = self.dienst.player
+        player.buffer_lock, player.audio_buffer = threading.Lock(), [[0.0] * 10]
+        beim_stopp = []
+        echt = player.stop_stream
+
+        def sprechen(*_):
+            player.stream = object()
+            raise self.s.KeinKopfhoerer("fort")
+
+        def stopp(**kw):
+            beim_stopp.append(len(player.audio_buffer))
+            echt(**kw)
+        with unittest.mock.patch.object(self.dienst, "_sprechen", sprechen), \
+                unittest.mock.patch.object(player, "stop_stream", stopp):
+            self._bleibt_still()
+            self.assertTrue(_warten_bis(lambda: beim_stopp))
+        self.assertGreater(beim_stopp[0], 1)
+
+    def test_neustart_beim_oeffnen_prueft_noch_einmal(self):
+        # Der Kopfhörer verschwand: Das Öffnen scheitert, und das neue PortAudio nähme den
+        # Lautsprecher
+        self.schalter.touch()
+        self.g.jetzt = self.g.airpods
+        self._bereit()
+        self.geraet.update(kaputt=True, heilt=True)
+        with unittest.mock.patch.object(self.dienst, "_ausgabe_lesen", lambda: (184, "usb")):
+            self._bleibt_still()
+        self.assertEqual((self.geraet["neustarts"], self.geraet["geoeffnet"]), (1, 0))
+        self.assertIsNone(self.dienst.player.oeffnen_fehler)
+
+    def test_gestoppter_auftrag_wartet_nicht_auf_core_audio(self):
+        self.schalter.touch()
+        self._bereit()
+        self.g.frei.clear()
+        self.assertTrue(_warten_bis(lambda: self.dienst._ausgabe_frisch() is None))
+        auftrag = self.s.Auftrag(text="x", stimme="erzaehler", tempo=1.0, mit_atem=True,
+                                 runde=self.dienst.runde, quelle="a")
+        auftrag.abbruch.set()
+        self.assertFalse(self.dienst._kopfhoerer_still(auftrag))
+        self.assertEqual(self.vermerkt, [])
 
 
 @unittest.skipUnless(ABHAENGIG, "numpy und soundfile fehlen")
@@ -2395,6 +2623,49 @@ class MikrofonPause(unittest.TestCase):
             except BlockingIOError:
                 return True
 
+    def _stream_reisst_ab(self) -> tuple:
+        """Der Stream endet, während noch Ton im Puffer liegt, wie beim Ziehen des Kabels."""
+        player = PufferPlayer(startet_sofort=True)
+        auftrag = self._auftrag()
+        ergebnis = []
+
+        def lauf():
+            try:
+                ergebnis.append(self.dienst._ausgeben(None, auftrag, None, "", None))
+            except self.s.KeinKopfhoerer as e:
+                ergebnis.append(e)
+        self.dienst.player = player
+        self.beim_stopp = []
+        echt = player.stop_stream
+
+        def stopp(**kw):
+            self.beim_stopp.append(player.buffered_samples())
+            echt(**kw)
+        player.stop_stream = stopp
+        with unittest.mock.patch.object(self.s.qwen, "synthesize_chunk",
+                                        return_value=self.np.ones(2400, self.np.float32)):
+            faden = threading.Thread(target=lauf, daemon=True)
+            faden.start()
+            self.assertTrue(_warten_bis(lambda: len(player.audio_buffer) == 3))
+            player.playing = False
+            player.drain_event.set()
+            faden.join(5)
+        self.assertFalse(faden.is_alive())
+        return auftrag, player, ergebnis[0]
+
+    def test_abgerissener_stream_zaehlt_nicht_als_gesprochen(self):
+        auftrag, player, _ = self._stream_reisst_ab()
+        self.assertTrue(auftrag.ergebnis["abgebrochen"])
+        # Der Rest klänge sonst mit dem nächsten Auftrag
+        self.assertEqual(player.buffered_samples(), 0)
+        # Geschlossen wird vor dem Leeren, sonst hängen callback und Abbruch in Core Audio
+        self.assertGreater(self.beim_stopp[0], 24000)
+
+    def test_abgerissener_stream_mit_nur_kopfhoerer_endet_still(self):
+        (self.ordner / self.s.NUR_KOPFHOERER).touch()
+        self.assertIsInstance(self._stream_reisst_ab()[2], self.s.KeinKopfhoerer)
+        self.assertGreater(self.beim_stopp[0], 24000)
+
     def _halter(self, inhalt: str | None = None) -> subprocess.Popen:
         """Ein Player eines anderen Rechners hält die Sperre; inhalt sonst mit seiner PID."""
         code = ("import fcntl, os, sys, time\n"
@@ -2786,6 +3057,325 @@ class MikrofonPause(unittest.TestCase):
         self.assertAlmostEqual(float(block[-1, 0]), 0.25)
 
 
+class HandPause(unittest.TestCase):
+    """Pause von Hand (Befehl pause). Aufbau und Hilfen wie MikrofonPause; der Verlauf liegt im
+    Testordner."""
+
+    S1, S2, S3 = Vorrang.S1, Vorrang.S2, Vorrang.S3
+    _aufraeumen, _wache = MikrofonPause._aufraeumen, MikrofonPause._wache
+    _belegen, _freigeben = MikrofonPause._belegen, MikrofonPause._freigeben
+    _auftrag, _reihe = MikrofonPause._auftrag, MikrofonPause._reihe
+    _ausgeben, _halter = MikrofonPause._ausgeben, MikrofonPause._halter
+    _belegt_fuer_andere = MikrofonPause._belegt_fuer_andere
+
+    def setUp(self):
+        MikrofonPause.setUp(self)
+        umgebung = unittest.mock.patch.dict(os.environ, {"HOME": str(self.ordner)})
+        umgebung.start()
+        self.addCleanup(umgebung.stop)
+        self.verlauf = self.ordner / ".cache" / "stimmwerk" / "verlauf"
+        self.verlauf.mkdir(parents=True)
+
+    def _schalten(self, aktion: str = "um") -> tuple:
+        antwort = self.dienst._bearbeiten({"cmd": "pause", "aktion": aktion})
+        self.assertTrue(antwort["ok"], antwort)
+        return antwort["pause"], antwort["grund"]
+
+    def _wartet(self, quelle: str = "a", text: str = "Hallo.", kennung: str = "", **weitere):
+        """Ein angenommener Auftrag in der Warteschlange, mit kennung samt Eintrag im Verlauf."""
+        if kennung:
+            (self.verlauf / f"{kennung}.json").write_text(json.dumps(
+                {"zeit": time.time(), "text": text, "quelle": quelle, "still": ""}),
+                encoding="utf-8")
+        a = self._auftrag(quelle, text, anfrage={"text": text, "verlauf_kennung": kennung},
+                          **weitere)
+        self.dienst._angenommen[id(a)] = a
+        self.dienst.auftraege.put(a)
+        return a
+
+    def _still(self, kennung: str) -> str:
+        return json.loads((self.verlauf / f"{kennung}.json").read_text(encoding="utf-8"))["still"]
+
+    def _zustand(self) -> dict:
+        return json.loads(self.dienst.zustand_datei().read_text(encoding="utf-8"))
+
+    def test_ohne_etwas_zu_tun_keine_pause(self):
+        self.assertEqual(self._schalten(), (False, "leer"))
+        self.assertEqual(self._schalten("aus"), (False, "schon"))
+        self.assertFalse(self.dienst.pause)
+        self.assertFalse(self._belegt_fuer_andere())
+        self.assertFalse(self.dienst._bearbeiten({"cmd": "pause", "aktion": "x"})["ok"])
+        self.assertFalse(self.dienst._bearbeiten({"cmd": "pause"})["ok"])
+
+    def test_haelt_an_und_beginnt_den_satz_von_vorn(self):
+        # Auch ohne Mikrofonschalter und ohne Wache
+        self.schalter.unlink()
+        a, player = self._auftrag(), PufferPlayer()
+        self.dienst._angenommen[id(a)] = a
+        faden = self._ausgeben(a, player)
+        self.assertTrue(_warten_bis(lambda: player.stream is not None))
+        player.anspielen()
+        self.assertEqual(self._schalten(), (True, ""))
+        faden.join(timeout=5)
+        self.assertFalse(faden.is_alive())
+        self.assertEqual(len(player.audio_buffer), 0)
+        (rest,) = self._reihe()
+        self.assertEqual([e[:2] for e in rest.plan],
+                         [(self.S1, True), (self.S2, False), (self.S3, True)])
+        self.assertTrue(self.dienst._mikrofon_haelt_an())
+        self.assertTrue(self._belegt_fuer_andere())
+        self.assertIn("pause", self._zustand())
+        self.assertNotIn("mikrofon_belegt", self._zustand())
+        self.assertEqual(self._schalten("an"), (True, "schon"))
+        self.assertEqual(self._schalten(), (False, ""))
+        self.assertFalse(self.dienst._mikrofon_haelt_an())
+        self.assertFalse(self._belegt_fuer_andere())
+        self.assertEqual(player.blende, 1.0)
+        self.assertNotIn("pause", self._zustand())
+
+    def test_status_zaehlt_wartende_und_rueckfragen(self):
+        self.assertIsNone(self.dienst._bearbeiten({"cmd": "status"})["pause"])
+        self._wartet("a")
+        self._wartet("b")
+        self._wartet("c", vorrang=True)
+        self._schalten()
+        status = self.dienst._bearbeiten({"cmd": "status"})
+        self.assertEqual((status["pause"]["warten"], status["pause"]["rueckfragen"]), (2, 1))
+        self.assertEqual(status["pause"]["bis_ms"] - status["pause"]["seit_ms"],
+                         self.s.HAND_HOECHSTENS * 1000)
+        self.assertEqual((status["mikrofon"]["belegt"], status["mikrofon"]["seit_s"]), ([], None))
+        self.assertEqual(self._reihe()[0].quelle, "c")  # nach Weiter kommt die Rückfrage zuerst
+
+    def test_schon_abgeholter_auftrag_wartet_auch(self):
+        self.schalter.unlink()
+        self._wartet()
+        a = self.dienst.auftraege.get_nowait()
+        self._schalten()
+        self.assertTrue(self.dienst._zurueckstellen(a))
+        self.assertEqual(self._reihe(), [a])
+
+    def test_ein_anderer_rechner_spielt(self):
+        halter = self._halter()
+        self._wartet()
+        self.assertEqual(self._schalten(), (False, "fremd"))
+        self.assertFalse(self.dienst.pause)
+        self.assertIsNone(halter.poll())  # und bekommt kein Signal
+
+    def test_stopp_verwirft_die_antwort_die_pause_bleibt(self):
+        a = self._wartet("a")
+        self.dienst.auftraege.get_nowait()
+        b = self._wartet("b")
+        self._schalten()
+        self.assertTrue(self.dienst._anhalten(a, [(self.S2, False)], [], self.s.MIKROFON))
+        antwort = self.dienst._bearbeiten({"cmd": "stopp", "quelle": "taste",
+                                           "sonst_aktuell": True})
+        self.assertEqual(antwort["getroffen"], "aktuell")
+        self.assertTrue(self.dienst._mikrofon_haelt_an())
+        self.assertTrue(self.dienst.pause)
+        self.assertEqual(self._reihe(), [b])
+
+    def test_stumm_verwirft_alles_beendet_sie_und_vermerkt(self):
+        self._wartet("a", kennung="1-1")
+        self._schalten()
+        (self.ordner / self.s.STUMM).write_text("0\n", encoding="utf-8")
+        self.dienst._bearbeiten({"cmd": "stopp"})
+        self.assertEqual((self._reihe(), self.dienst.pause), ([], False))
+        self.assertFalse(self._belegt_fuer_andere())
+        self.assertEqual(self._still("1-1"), "stumm")
+        # Ein Stopp für alle ohne Stummschalter war gewollt: kein Vermerk
+        (self.ordner / self.s.STUMM).unlink()
+        self._wartet("a", kennung="2-1")
+        self.dienst._bearbeiten({"cmd": "stopp"})
+        self.assertEqual(self._still("2-1"), "")
+
+    def test_fristen_des_mikrofons_gelten_nicht(self):
+        self._wartet("a")
+        alt = time.monotonic() - self.s.MIKROFON_HOECHSTENS_VORRANG - 1
+        b = self._wartet("b", wartet_seit=alt)
+        self._schalten()
+        self.assertTrue(self.dienst._mikrofon_haelt_an())
+        self.assertIn(b, self._reihe())
+        # Nach der Pause zählt die Frist am Mikrofon neu, sonst verfiele b beim nächsten Telefonat
+        self._schalten()
+        self.dienst.pause = True
+        self.dienst._pause_aufraeumen()
+        self.assertIn(b, self._reihe())
+
+    def test_ablauf_nach_der_hoechstdauer(self):
+        self._wartet("a", kennung="1-1")
+        self._schalten()
+        self._wartet("b", "Aus Minute 29.", kennung="2-1")
+        self._wartet("c", "Erste Frage.", kennung="3-1", vorrang=True)
+        neu = self._wartet("c", "Zweite Frage.", vorrang=True)
+        subagent = self._wartet("c", "Freigabe des Subagenten.", vorrang=True, subagent=True)
+        andere = self._wartet("d", "Frage.", vorrang=True)
+        self._wartet("d", "Antwort danach.", kennung="4-1")
+        self.dienst.hand_seit -= self.s.HAND_HOECHSTENS - 5
+        self.assertTrue(self.dienst._mikrofon_haelt_an())
+        self.assertEqual(len(self._reihe()), 7)
+        self.dienst.hand_seit -= 5
+        beim_freigeben = []
+        frei = self.dienst.geraetesperre.freigeben
+        with unittest.mock.patch.object(
+                self.dienst.geraetesperre, "freigeben",
+                lambda halter: beim_freigeben.append(len(self._reihe())) or frei(halter)):
+            self.assertFalse(self.dienst._mikrofon_haelt_an())
+        self.assertEqual(beim_freigeben, [3])  # geleert, bevor jemand spielen kann
+        self.assertEqual(self._reihe(), [neu, subagent, andere])
+        self.assertFalse(self.dienst.pause)
+        self.assertEqual([self._still(k) for k in ("1-1", "2-1", "3-1", "4-1")], ["pause"] * 4)
+
+    def test_gestopptes_gilt_beim_ablauf_nicht_als_verpasst(self):
+        self._wartet("a", kennung="1-1")
+        self._schalten()
+        self.dienst._stoppen("a")
+        self.dienst.hand_seit -= self.s.HAND_HOECHSTENS
+        self.dienst._mikrofon_haelt_an()
+        self.assertEqual((self._reihe(), self._still("1-1")), ([], ""))
+
+    def test_telefonat_waehrend_der_pause(self):
+        self._wartet()
+        self._wache()
+        self._schalten()
+        self._belegen()
+        self.assertTrue(_warten_bis(lambda: "mikrofon_belegt" in self._zustand()))
+        self.assertIn("pause", self._zustand())
+        # Weiter während des Telefonats: Es bleibt still, bis das Mikrofon frei ist
+        self._schalten()
+        self.assertTrue(self.dienst.pause)
+        self.assertNotIn("pause", self._zustand())
+        self.assertTrue(self._belegt_fuer_andere())
+        self._freigeben()
+        self.assertTrue(_warten_bis(lambda: not self.dienst.pause))
+        # Andersherum: Das Telefonat endet, die Pause von Hand bleibt
+        self._belegen()
+        self.assertTrue(_warten_bis(lambda: self.dienst.pause))
+        self._schalten("an")
+        self._freigeben()
+        self.assertTrue(_warten_bis(lambda: "mikrofon_belegt" not in self._zustand()))
+        self.assertTrue(self.dienst.pause)
+        self.assertTrue(self._belegt_fuer_andere())
+
+    def test_tote_wache_beendet_sie_nicht(self):
+        self._wartet()
+        self._schalten()
+        self.dienst._pause_beginnen(["zoom.us"])
+        self.dienst.mikrofon_bestaetigt = time.monotonic() - self.s.MIKROFON_VERALTET - 1
+        with self.assertLogs("sprechdienst", "WARNING"):
+            self.assertTrue(self.dienst._mikrofon_haelt_an())
+        self.assertEqual(self.dienst.pause_gruende, {self.s.HAND})
+
+    def test_ohne_wache_keine_warnung(self):
+        # Etwa ohne mikrofon.py: Die Wache lief nie, und die Pause von Hand braucht sie nicht
+        self._wartet()
+        self._schalten()
+        with self.assertNoLogs("sprechdienst", "WARNING"):
+            self.assertTrue(self.dienst._mikrofon_haelt_an())
+
+    def test_kurzer_treffer_waehrend_der_pause_wird_vergessen(self):
+        # Bliebe er stehen, hielte nach Weiter schon der nächste einzelne Treffer an
+        self._wartet()
+        self._schalten()
+        self._belegen()
+        self.abfrage.einmal = True
+        self._wache()
+        self.assertTrue(_warten_bis(lambda: self.abfrage.prozess_fragen >= 3))
+        self.assertTrue(_warten_bis(lambda: not self.dienst._mikrofon_treffer))
+        self.assertEqual(self.dienst.pause_gruende, {self.s.HAND})
+
+    def test_kein_leerlauf_und_kein_wechsel_des_kerns(self):
+        self._wartet()
+        self._schalten()
+        self.dienst.auftraege.get_nowait()
+        self.dienst.aktiv = time.monotonic() - 10_000
+        self.dienst.version = "alt"
+        self.assertFalse(self.dienst._leerlauf_vorbei())
+        self.assertFalse(self.dienst._kern_ersetzt())
+        self._schalten()
+        self.assertTrue(self.dienst._leerlauf_vorbei())
+        self.assertTrue(self.dienst._kern_ersetzt())
+
+    def test_lieferung_verfaellt_vor_der_frist_des_aufrufers(self):
+        sys.path.insert(0, str(REPO / "integrationen" / "claude-code"))
+        import claude_sprechen as hook
+        self.assertEqual((self.s.LIEFER_GRUND, self.s.LIEFER_JE_ZEICHEN, self.s.PAUSE_RC,
+                          self.s.STILL_PAUSE, self.s.STILL_STUMM, self.s.STILL_KOPFHOERER,
+                          self.s.NUR_KOPFHOERER),
+                         (hook.OBERGRENZE_GRUND, hook.OBERGRENZE_JE_ZEICHEN, hook.PAUSE_RC,
+                          hook.STILL_PAUSE, hook.STILL_STUMM, hook.STILL_KOPFHOERER,
+                          hook.NUR_KOPFHOERER))
+        self.assertLess(self.s._lieferfrist("x" * 100), hook.OBERGRENZE_GRUND + 25)
+        self._wartet()
+        self._schalten()
+        a = self._wartet("b", ziel=unittest.mock.Mock(),
+                         wartet_seit=time.monotonic() - self.s._lieferfrist("Hallo.") + 5)
+        self.dienst._pause_aufraeumen()
+        self.assertIn(a, self._reihe())
+        a.wartet_seit -= 5
+        self.dienst._pause_aufraeumen()
+        self.assertNotIn(a, self._reihe())
+        self.assertTrue(a.fertig.is_set())
+
+    def test_aufrufer_meldet_die_verfallene_lieferung(self):
+        # Ohne Ton nach der Frist heißt Pause, ohne Ton davor hat jemand gestoppt
+        argv = ["sprechdienst.py", "--liefern", "--quelle", "a", "Hallo."]
+        for frist, rc in ((0.0, self.s.PAUSE_RC), (60.0, 0)):
+            with self.subTest(frist=frist), unittest.mock.patch.object(sys, "argv", argv), \
+                    unittest.mock.patch.object(self.s, "dienst_starten", return_value=True), \
+                    unittest.mock.patch.object(self.s, "_lieferfrist", return_value=frist), \
+                    unittest.mock.patch.object(self.s, "empfangen", return_value=0):
+                self.assertEqual(self.s.main(), rc)
+
+    def test_nachfolger_uebernimmt_die_pause(self):
+        self._wartet()
+        self._schalten()
+        self.dienst.hand_seit -= 600
+        uebergabe = {}
+        with unittest.mock.patch.object(self.s.stillstand, "mitschnitt", return_value=None), \
+                unittest.mock.patch.object(self.dienst, "_stillstand", return_value={}), \
+                unittest.mock.patch.object(self.s, "_dienst_prozess"), \
+                unittest.mock.patch.object(self.dienst, "aussteigen"), \
+                unittest.mock.patch.object(self.s, "DEFAULT_LOG", self.ordner / "log"), \
+                unittest.mock.patch.object(self.s.stillstand, "uebergeben",
+                                           lambda pfad, inhalt: uebergabe.update(inhalt)):
+            self.dienst._erholen({"seit_s": 1, "aufruf": "auftrag"})
+        self.dienst.geraetesperre.freigeben("pause")
+        self.assertAlmostEqual(uebergabe["hand_rest_s"], 1200, delta=5)
+        neu = self.s.Dienst(self.ordner / "neu.sock", 60)
+        with unittest.mock.patch.object(self.s.stillstand, "uebernehmen",
+                                        return_value={**uebergabe, "auftraege": []}):
+            neu._uebernehmen_vom_vorgaenger()
+        self.addCleanup(neu.geraetesperre.freigeben, "pause")
+        self.assertEqual(neu.pause_gruende, {self.s.HAND})
+        self.assertAlmostEqual(time.monotonic() - neu.hand_seit, 600, delta=5)
+
+    def test_kennung_die_keine_ist(self):
+        for wert in ("../x", "1-1/..", "", None, 5, "1-1\n"):
+            with self.subTest(wert=wert):
+                a = self._auftrag(anfrage={"verlauf_kennung": wert})
+                self.assertEqual(a.verlauf_kennung, "")
+
+    def test_befehl_sagt_was_geschah(self):
+        faelle = (({"ok": True, "pause": True, "grund": ""}, 0, "Angehalten"),
+                  ({"ok": True, "pause": False, "grund": ""}, 0, "weiter"),
+                  ({"ok": True, "pause": False, "grund": "leer"}, 1, "wartet nichts"),
+                  ({"ok": True, "pause": False, "grund": "fremd"}, 1, "anderer Rechner"),
+                  ({"ok": False, "fehler": "Unbekannter Befehl: pause"}, 1, "--beenden"))
+        for antwort, rc, teil in faelle:
+            aus = io.StringIO()
+            with self.subTest(antwort=antwort), \
+                    unittest.mock.patch.object(self.s, "_erreichbar", return_value=True), \
+                    unittest.mock.patch.object(self.s, "senden", return_value=antwort), \
+                    contextlib.redirect_stdout(aus), \
+                    unittest.mock.patch.object(self.s.log, "error") as fehler:
+                self.assertEqual(self.s.pause_befehl("um"), rc)
+                self.assertIn(teil, aus.getvalue() + str(fehler.call_args))
+        with unittest.mock.patch.object(self.s, "_erreichbar", return_value=False), \
+                contextlib.redirect_stdout(io.StringIO()), \
+                unittest.mock.patch.object(self.s.log, "error"):
+            self.assertEqual((self.s.pause_befehl("um"), self.s.pause_befehl("aus")), (1, 0))
+
+
 @unittest.skipUnless(MLX_AUDIO, "mlx-audio fehlt (nur in der .venv auf dem Mac)")
 class VorrangMitEchtemPlayer(unittest.TestCase):
     """_anhalten gegen den AudioPlayer von mlx-audio selbst: Der callback ersetzt einen
@@ -2923,13 +3513,14 @@ class FremderVerlauf(unittest.TestCase):
         hook = importlib.util.module_from_spec(spec)
         sys.modules[spec.name] = hook
         spec.loader.exec_module(hook)
-        argv = ["sprechdienst.py", "--liefern", "--quelle", hook.VERLAUF_QUELLE, "Hallo."]
-        with unittest.mock.patch.object(sys, "argv", argv), \
-                unittest.mock.patch.object(self.s, "dienst_starten", return_value=True), \
-                unittest.mock.patch.object(self.s, "empfangen", return_value=0) as empfangen:
-            self.assertEqual(self.s.main(), 0)
-        empfangen.assert_called_once()
-        self.assertEqual(self._eintraege(), [])
+        for quelle in (hook.VERLAUF_QUELLE, hook.NACHHOEREN_QUELLE):
+            argv = ["sprechdienst.py", "--liefern", "--quelle", quelle, "Hallo."]
+            with self.subTest(quelle=quelle), unittest.mock.patch.object(sys, "argv", argv), \
+                    unittest.mock.patch.object(self.s, "dienst_starten", return_value=True), \
+                    unittest.mock.patch.object(self.s, "empfangen", return_value=0) as empfangen:
+                self.assertEqual(self.s.main(), 0)
+                empfangen.assert_called_once()
+                self.assertEqual(self._eintraege(), [])
 
     def test_fehlendes_hook_skript_kostet_nur_den_eintrag(self):
         with unittest.mock.patch.object(self.s, "VERLAUF_SKRIPT", self.tmp / "fehlt.py"), \
@@ -3992,6 +4583,7 @@ class KetteImDienst(unittest.TestCase):
             def wait_for_drain(self):
                 if not self.playing and self.puffer:
                     self.start_stream()
+                self.puffer.clear()
 
             def stop_stream(self, *, abort=False):
                 self.playing = False

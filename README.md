@@ -7,7 +7,9 @@
 ![Python](https://img.shields.io/badge/Python-3.10%20bis%203.12-blue?style=flat-square&logo=python&logoColor=white)
 ![Status](https://img.shields.io/badge/Status-Alpha-orange?style=flat-square)
 
-Stimmwerk bringt Claude Code zum Sprechen. Im Gesprächsmodus schreibt Claude zu jeder Antwort eine kurze Fassung für das Ohr, und eine natürliche deutsche Stimme liest sie vor, während die geschriebene Antwort mit Code und Tabellen im Fenster stehen bleibt. Die Sprache entsteht lokal über Qwen3-TTS, auf einem Mac mit Apple Silicon, unter Linux mit einer NVIDIA-Grafikkarte oder, noch experimentell, unter Windows 11 mit einer Grafikkarte, die Vulkan kann: keine Cloud-Stimme, kein Konto, keine Kosten. Dieselben Stimmen machen aus Büchern, Artikeln, Abschriften von Vorträgen, Skripten und eigenen Notizen Hörbücher als MP3.
+Stimmwerk bringt Claude Code zum Sprechen. Im Gesprächsmodus schreibt Claude zu jeder Antwort eine kurze Fassung für das Ohr, und eine natürliche deutsche Stimme liest sie vor, während die geschriebene Antwort mit Code und Tabellen im Fenster stehen bleibt. Du hörst, wann eine lange Aufgabe fertig ist, ohne aufs Fenster zu schauen.
+
+Die Sprache entsteht auf deinem eigenen Rechner über Qwen3-TTS, ohne Cloud-Stimme und ohne ein Konto dafür. Für Macs mit Apple Silicon gibt es eine App für die Menüleiste. Linux mit einer NVIDIA-Grafikkarte läuft über den Klon, ebenso, noch experimentell, Windows 11 mit einer Grafikkarte, die Vulkan kann. Dieselben Stimmen machen aus Büchern, Artikeln und eigenen Notizen Hörbücher als MP3.
 
 https://github.com/user-attachments/assets/be0cea4a-747c-4ea3-bbe7-90e152b978f6
 
@@ -16,6 +18,49 @@ https://github.com/user-attachments/assets/be0cea4a-747c-4ea3-bbe7-90e152b978f6
 > **Sprachhinweis:** Diese Dokumentation ist durchgehend deutsch, weil Stimmwerk für deutsche Texte gebaut ist und sich an ein deutschsprachiges Publikum richtet. Für englische Texte gibt es [voicemill](https://github.com/fidpa/voicemill): Die Portierung folgt dem Code von Stimmwerk Datei für Datei und spricht mit englischen Stimmen.
 
 > **Hinweis an Claude:** Lies diese Datei ganz, bevor du etwas startest, und folge dem Abschnitt [Anleitung für Claude](#anleitung-für-claude) am Ende. Alles, was du über Entscheidungen und Fallstricke wissen musst, steht in dieser Datei.
+
+## Schnellstart
+
+### Claude Code sprechen lassen (Mac-App)
+
+Du brauchst einen Mac mit Apple Silicon, macOS 15 oder neuer, [Claude Code](https://claude.com/claude-code) und rund 4 GB freien Platz.
+
+```bash
+brew tap fidpa/stimmwerk
+brew trust --tap fidpa/stimmwerk               # Homebrew ab 7 lädt fremde Taps erst danach
+brew install --cask stimmwerk
+```
+
+Ohne Homebrew: das DMG der [neuesten Release](https://github.com/fidpa/stimmwerk/releases/latest) laden und die App in den Ordner Programme ziehen; aus dem DMG heraus richtet sie nichts ein.
+
+1. **Stimmwerk öffnen.** Beim ersten Start führt ein Fenster durch die Einrichtung: Es lädt einmalig rund 3 GB Sprachmodelle, spielt eine Probe der gewählten Stimme und trägt die Hooks in Claude Code nach einer Rückfrage ein.
+2. **Entscheiden, wann es spricht.** „Jede Sitzung spricht von Anfang an“ ist eingeschaltet und kostet rund 1 000 Tokens je Sitzung. Ohne das schaltet `/sprechen` die Stimme in der Sitzung ein, in der du gerade bist.
+3. **Claude Code etwas fragen.** Die erste Antwort braucht einige Sekunden länger, weil das Modell lädt. „Psst“ als einzige Eingabe hält die Stimme an, `/sprechen aus` schaltet sie für die Sitzung ab.
+
+Stimmwerk ist im Alpha-Stadium. Was auf welchen Rechnern geprüft ist, steht unter [Bekannte Grenzen](#bekannte-grenzen) und [Wie geprüft wurde](#wie-geprüft-wurde), was das Menü kann, unter [Mac-App für den Gesprächsmodus](#mac-app-für-den-gesprächsmodus).
+
+**Unter Linux und Windows oder ohne die App** bringt der Klon denselben Gesprächsmodus mit: `./einrichten.sh` ausführen wie im nächsten Abschnitt, dann weiter nach [integrationen/claude-code/](integrationen/claude-code/README.md).
+
+### Hörbücher machen (Klon)
+
+Hörbücher macht nicht die App, sondern der Klon. Er braucht die Programme unter [Voraussetzungen](#voraussetzungen):
+
+```bash
+git clone https://github.com/fidpa/stimmwerk
+cd stimmwerk
+./einrichten.sh                                  # einmalig, einige Minuten
+./vorlesen.sh text.txt                           # -> text.mp3 daneben
+```
+
+Ohne Git geht es auch: auf GitHub über „Code“ und „Download ZIP“ herunterladen und entpacken.
+
+### Mit Claude
+
+Den Klon kann auch Claude Code für dich einrichten. Den Ordner ablegen, wohin du willst, Claude Code in einem beliebigen Ordner öffnen und schreiben:
+
+**„Im Ordner `<pfad>/stimmwerk` liegt Stimmwerk, eine deutsche Sprachausgabe für Hörbücher. Lies dort die README.md und richte ihn für mich ein.“**
+
+Claude prüft deinen Mac, richtet alles ein, fragt nach deinen Texten und macht zuerst eine Hörprobe. Erst wenn sie dir gefällt, wird der ganze Text vertont.
 
 ## Warum es Stimmwerk gibt
 
@@ -55,46 +100,25 @@ Stimmwerk verbindet eine natürliche Stimme, die vollständig auf dem Mac läuft
 
 ## Voraussetzungen
 
+Diese Liste gilt für den Klon. Was die Mac-App braucht, steht unter [Schnellstart](#schnellstart).
+
 - **Ein Mac mit Apple Silicon** (M1 oder neuer) **oder Linux x86_64 mit NVIDIA-Karte** (Treiber ab 580, RTX 20xx oder neuer, rund 7 GB freier Grafikspeicher, glibc ab 2.35: Ubuntu 22.04, Debian 12, Fedora 36 oder neuer, nicht RHEL 9 und nicht Alpine; geprüft ist Ubuntu 24.04)
 - **Oder Windows 11 x64** mit einer Grafikkarte, die Vulkan kann, und 2,5 GB freiem Grafikspeicher, 8 GB freiem Arbeitsspeicher (gemessen 5,8 GB), [Git für Windows](https://git-scm.com/download/win) (Git Bash), Python 3.12 (`winget install Python.Python.3.12`) oder uv (`winget install astral-sh.uv`), ffmpeg mit ffplay (`winget install Gyan.FFmpeg`) und die Visual-C++-Laufzeit (`winget install Microsoft.VCRedist.2015+.x64`). Dort holt `einrichten.sh` auch llama.cpp (34 MB) und die Modelldateien (rund 3 GB) und misst zum Schluss, wie schnell die Karte spricht.
 - **Platz:** rund 0,5 GB für die Programme (unter Linux 3,4 GB) und 3 GB für die Sprachmodelle
 - **Internet für den Download der Modelle** beim ersten Lauf; danach geht alles auch ohne Netz. Mit Netz fragt Stimmwerk unter macOS und Linux bei jedem Laden des Sprachmodells nach einem neueren Stand, siehe [SECURITY.md](SECURITY.md#was-ins-netz-geht)
 - [Homebrew](https://brew.sh) mit `ffmpeg` (`brew install ffmpeg`), für Word- und Markdown-Dateien zusätzlich `pandoc`; unter Linux `sudo apt install ffmpeg libportaudio2 pandoc` (Fedora: `sudo dnf install ffmpeg-free portaudio pandoc`)
 - [uv](https://docs.astral.sh/uv/) (`brew install uv`, empfohlen, besorgt Python selbst) oder Python 3.10 bis 3.12 (`brew install python@3.12`)
-- Optional: [Claude Code](https://claude.com/claude-code) für die geführte Einrichtung
+- [Claude Code](https://claude.com/claude-code) für den Gesprächsmodus; für Hörbücher optional, für die geführte Einrichtung
 
-## Schnellstart
-
-```bash
-git clone https://github.com/fidpa/stimmwerk
-cd stimmwerk
-./einrichten.sh                                  # einmalig, einige Minuten
-./vorlesen.sh text.txt                           # -> text.mp3 daneben
-```
-
-Ohne Git geht es auch: auf GitHub über „Code“ und „Download ZIP“ herunterladen und entpacken.
-
-### Mit Claude
-
-Den Ordner ablegen, wohin du willst. Dann Claude Code öffnen, egal in welchem Ordner, und schreiben:
-
-**„Im Ordner `<pfad>/stimmwerk` liegt Stimmwerk, eine deutsche Sprachausgabe für Hörbücher. Lies dort die README.md und richte ihn für mich ein.“**
-
-Claude prüft deinen Mac, richtet alles ein, fragt nach deinen Texten und macht zuerst eine Hörprobe. Erst wenn sie dir gefällt, wird der ganze Text vertont.
+## Verwendung
 
 ### Mac-App für den Gesprächsmodus
 
-Wer nur will, dass Claude Code seine Antworten vorliest, braucht den Klon nicht. Die App für die Menüleiste bringt ein eigenes Python mit, braucht weder Homebrew noch ffmpeg, lädt die Modelle beim ersten Start und trägt die Hooks in Claude Code nach einer Rückfrage ein. Im Menü stehen ein Regler für die Lautstärke der Stimme (nicht des Macs), Stumm (auch für eine gewählte Dauer), einzelne Projekte auf Zeit stumm, Stopp, Nochmal, Verlauf, Stimme, Tempo und Probe, eine Pause, solange ein anderes Programm das Mikrofon benutzt, ein Schalter samt Regler, der Musik und Videos anderer Programme leiser macht, solange Stimmwerk spricht (ruht, solange SoundSource läuft), dazu ein Schalter, der in Apps wie T3 Code unter der Antwort zeigt, was vorgelesen wird, und der Vorrat fester Ansagen, aus dem Freigaben und Rückfragen ohne Rechnen klingen (einzelne Aufnahmen lassen sich neu vertonen); der Verlauf vertont frühere Antworten neu, auch solche, die still blieben, und liest mit ⌥ die ganze Antwort vor statt der Kurzfassung. Hörbücher macht weiter der Klon.
+Die App für die Menüleiste bringt ein eigenes Python mit und braucht zum Laufen weder Homebrew noch ffmpeg. Im Menü stehen ein Regler für die Lautstärke der Stimme (nicht des Macs), Stumm (auch für eine gewählte Dauer), einzelne Projekte auf Zeit stumm, Pause und Weiter, Stopp, Nochmal, Verpasstes nachhören, Verlauf, Stimme, Tempo und Probe, eine Pause, solange ein anderes Programm das Mikrofon benutzt, ein Schalter, mit dem Stimmwerk nur über Kopfhörer spricht, ein Schalter samt Regler, der Musik und Videos anderer Programme leiser macht, solange Stimmwerk spricht (ruht, solange SoundSource läuft), dazu ein Schalter, der in Apps wie T3 Code unter der Antwort zeigt, was vorgelesen wird, und der Vorrat fester Ansagen, aus dem Freigaben und Rückfragen ohne Rechnen klingen (einzelne Aufnahmen lassen sich neu vertonen); der Verlauf vertont frühere Antworten neu, auch solche, die still blieben, und liest mit ⌥ die ganze Antwort vor statt der Kurzfassung.
 
-```bash
-brew tap fidpa/stimmwerk
-brew trust --tap fidpa/stimmwerk               # Homebrew ab 7 lädt fremde Taps erst danach
-brew install --cask stimmwerk
-```
+Liegen Klon und App auf einem Mac, nutzt die App den Kern, auf den die Hooks zeigen. Einzelheiten stehen in [app/README.md](app/README.md).
 
-Ohne Homebrew: das DMG der [neuesten Release](https://github.com/fidpa/stimmwerk/releases/latest) laden und die App in den Ordner Programme ziehen; aus dem DMG heraus richtet sie nichts ein. Voraussetzungen: Apple Silicon, macOS 15 oder neuer, rund 3 GB für die Modelle. Liegen Klon und App auf einem Mac, nutzt die App den Kern, auf den die Hooks zeigen. Einzelheiten stehen in [app/README.md](app/README.md).
-
-## Verwendung
+### Texte und PDFs vertonen
 
 ```bash
 ./vorlesen.sh skript.pdf                         # -> skript_hoerfassung.txt und skript.mp3

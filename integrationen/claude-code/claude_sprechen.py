@@ -28,11 +28,16 @@ Usage (als Hook, Eingabe ist das Hook-JSON auf stdin; Einrichtung: README.md dan
         [--anwenden [PRUEFWERT]] [--json]                                   Hooks austragen
     .venv/bin/python integrationen/claude-code/claude_sprechen.py einstellen NAME=WERT [--json]
     python3 integrationen/claude-code/claude_sprechen.py taste-stopp  beenden, was hier klingt
+    python3 integrationen/claude-code/claude_sprechen.py taste-pause  anhalten oder weitersprechen,
+        nur wo der Dienst selbst spielt; Exit 1, wenn nichts klingt oder wartet
     python3 integrationen/claude-code/claude_sprechen.py nochmal      letzte Antwort hier noch einmal
     python3 integrationen/claude-code/claude_sprechen.py nochmal N | --kennung ID   aus dem Verlauf
     python3 integrationen/claude-code/claude_sprechen.py nochmal --ganz [N | --kennung ID]
         die ganze Antwort aus dem Verlauf, zum Hören aufbereitet (hoerbar)
     python3 integrationen/claude-code/claude_sprechen.py verlauf [--json [--anzahl N]] | --loeschen
+    python3 integrationen/claude-code/claude_sprechen.py nachhoeren [--json]   spielt je Sitzung
+        die letzte Antwort, wenn sie still blieb, weil niemand da oder das Gerät stumm war; mit
+        --json nur die Liste; Exit 1, wenn es gerade nicht geht
     python3 integrationen/claude-code/claude_sprechen.py taste-stumm  alle Geräte stumm oder laut
         (stumm mit SPRECHEN_STUMM_DAUER, wenn die Einstellungsdatei sie setzt)
     python3 integrationen/claude-code/claude_sprechen.py taste-stumm DAUER   alle Geräte stumm
@@ -136,6 +141,13 @@ steht in README.md daneben; hier nur das Nötigste zum Lesen des Codes:
   der Eintrag. nochmal N und nochmal --kennung vertonen einen Eintrag neu, über die Gerätewahl
   wie eine Antwort, mit --ganz die ganze Antwort (hoerbar); verlauf listet und löscht. Die
   Mac-App zeigt ihn im Menü.
+- taste-pause (Menü der App) hält den Dienst dieses Geräts an und lässt ihn weitersprechen
+  (sprechdienst.py, Pause von Hand). Antworten tragen dafür ihre Kennung im Verlauf mit
+  (--verlauf-kennung): Verfallen sie in der Pause, vermerkt der Dienst sie als verpasst.
+- nachhoeren (Menü der App, /sprechen nachhören) startet einen Hintergrundprozess, der die
+  verpassten Antworten nacheinander spielt (nachhoeren_liste) und jede abwartet. Stopp, „Psst“
+  und Stumm schreiben eine Marke (NACHHOEREN_STOPP), die ihn ganz beendet. Was zu Ende klang,
+  verliert den Vermerk still. Was andere Rechner verpasst haben, steht nur in deren Verlauf.
 - /sprechen ganz geht an Claude (sprechen.md, „Bei ganz“) und ändert den Modus nicht; der
   Prompt-Hook fängt es ab, wo niemand die Antwort hörte (ganz_sperre).
 - /sprechen stumm und /sprechen laut (oder taste-stumm) legen die Datei STUMM neben player.lock
@@ -173,6 +185,14 @@ steht in README.md daneben; hier nur das Nötigste zum Lesen des Codes:
   an. Ohne sie redet eine laufende Antwort aus, bevor ein Auftrag mit --vorrang klingt; liegt
   sie, hält der Dienst hier die Antwort einer anderen Sitzung nach dem laufenden Satz an
   (sprechdienst.py, _vorrang_wartet). Ein Gerät ohne eigenen Dienst unterbricht nie.
+- kopfhoerer an (Menü der App) legt die Datei NUR_KOPFHOERER neben player.lock nur auf diesem
+  Gerät an, nur unter macOS. Solange sie liegt, klingt hier nur etwas, wenn der Ton auf einem
+  Kopfhörer landet (werkzeuge/kopfhoerer.py), auch keine Rückfrage. Der Dienst prüft es, bevor er
+  selbst spielt; für Ton, den ein anderer Rechner liefert, und für „Nochmal“ prüft es der Halter
+  der Sperre (SPERRE_PY) und bindet den Player an das Gerät. Was still blieb, gilt als verpasst
+  (STILL_KOPFHOERER). Lässt sich das Gerät nicht bestimmen, bleibt es still. kopfhoerer geraet-an
+  bestätigt das jetzige Ausgabegerät als Kopfhörer. Ein älterer Stand auf einem Rechner, der
+  hierher liefert, kennt den Schalter nicht und spielt trotzdem.
 - daempfen an (Menü der App) legt die Datei DAEMPFEN neben player.lock nur auf diesem Gerät an,
   daempfung (Regler der App) die Stärke daneben. Die App startet daempfen wache
   (werkzeuge/daempfen.py), die player.lock beobachtet, ohne die Sperre zu nehmen. Solange hier
@@ -519,6 +539,7 @@ TASTE_QUELLE = "tastenkuerzel"  # spricht nie, siehe taste_stopp
 OBERGRENZE_GRUND = 120
 OBERGRENZE_JE_ZEICHEN = 0.25
 NACHLAUF = 10  # Sekunden, die der Rechenteil nach dem Ende des Players noch bekommt
+WARTEN_TAKT = 1.0  # Sekunden zwischen zwei Blicken auf eine Pause (_hier_abwarten)
 # Eine Eingabe, die nur aus einem dieser Wörter besteht, beendet die Ausgabe der Sitzung.
 # „Stopp“ fehlt mit Absicht: Damit hält man oft Claude selbst an, etwa in T3 Code während
 # einer laufenden Antwort, und das Wort soll dann bei Claude ankommen
@@ -541,8 +562,12 @@ NUR_MACOS = "audiotoolbox"
 # kein Rückruf. Ohne Semikolon und ohne einfaches Anführungszeichen, weil SPIELER_WAHL ihn in
 # einfachen Anführungszeichen an sh gibt und FERN_PLAYER_NAME bis zum nächsten Semikolon liest
 SD_PLAYER_PY = (
-    "import sys\n"
+    "import os, sys\n"
     "import sounddevice as sd\n"
+    # Nur mit Kopfhörer (SPERRE_PY): Wechselte die Ausgabe seit der Prüfung, bleibt es still
+    "soll = os.environ.get(\"STIMMWERK_GERAET\")\n"
+    "if soll and sd.query_devices(kind=\"output\")[\"name\"] != soll:\n"
+    "    sys.exit(78)\n"
     "rest = b\"\"\n"
     "with sd.RawOutputStream(samplerate=24000, channels=1, dtype=\"int16\") as strom:\n"
     "    while teil := sys.stdin.buffer.read(4800):\n"
@@ -629,6 +654,22 @@ HOERBAR_DAUER = "Die ganze Antwort, etwa {} Minuten."
 # Quelle beim Neuvertonen, für Stoppwort und taste-stopp. sprechdienst.py hält denselben Wert und
 # schreibt Aufträge damit auch über ssh nicht in den Verlauf
 VERLAUF_QUELLE = "verlauf"
+# Nachhören (nachhoeren_befehl): Ein Hintergrundprozess spielt nacheinander die letzte Antwort
+# jeder Sitzung, die still blieb. Eigene Quelle, damit ein Stopp nur diesen Lauf trifft;
+# sprechdienst.py hält denselben Wert
+NACHHOEREN_QUELLE = "nachhoeren"
+NACHHOEREN_ALTER = 12 * 3600  # Sekunden (Setzung); Älteres steht weiter im Verlauf
+NACHHOEREN_SPERRE = "nachhoeren.lock"  # hält der laufende Prozess, es gibt höchstens einen
+# Zeitpunkt des letzten Stopps in Nanosekunden: Stopp, „Psst“ und Stumm beenden den ganzen Lauf,
+# auch wenn gerade nichts oder die Antwort einer anderen Sitzung klingt
+NACHHOEREN_STOPP = "nachhoeren.stopp"
+NACHHOEREN_TAKT = 0.2  # Sekunden zwischen zwei Blicken auf NACHHOEREN_STOPP
+NACHHOEREN_RESERVE = 600  # Sekunden über die Obergrenze einer Wiedergabe hinaus, für Wartezeiten
+NACHHOEREN_LAUF = "--lauf"  # intern: der Hintergrundprozess, dahinter sein Beginn in Nanosekunden
+NACHHOEREN_WORTE = ("nachhören", "nachhoeren")  # /sprechen nachhören
+NACHHOEREN_EINE = "Eine verpasste Antwort."
+NACHHOEREN_MEHRERE = "{} verpasste Antworten."
+NACHHOEREN_PROJEKT = "Aus Projekt {}."
 # Aufträge, die über ssh von einem anderen Gerät kommen, schreibt sprechdienst.py auf dem Mac, der
 # rechnet, in dessen Verlauf. Ist der Aufrufer selbst ein Hook dieses Skripts, steht der Eintrag
 # schon hier; die Variable sagt das dem Kind, auch wenn Claude Code in einer ssh-Sitzung läuft.
@@ -636,7 +677,17 @@ VERLAUF_QUELLE = "verlauf"
 VERLAUF_GEMERKT = "SPRECHEN_VERLAUF_GEMERKT"
 STILL_STUMM = "stumm"
 STILL_KEIN_GERAET = "kein-geraet"
+STILL_PAUSE = "pause"  # in einer Pause des Dienstes verfallen; meist vermerkt es sprechdienst.py
+PAUSE_RC = 79  # sprechen.sh --liefern: Die Lieferung verfiel in einer Pause
+# Felder der Zustandsdatei des Dienstes, solange er pausiert: von Hand und bei belegtem Mikrofon
+PAUSE_FELDER = ("pause", "mikrofon_belegt")
+IN_DER_PAUSE = "Die Ausgabe ist angehalten, erst weitersprechen lassen (taste-pause)"
+STILL_KOPFHOERER = "kopfhoerer"  # nur mit Kopfhörer sprechen, und keiner war da
+KOPFHOERER_RC = 78  # der Halter der Sperre spielte deshalb nicht oder nicht zu Ende
 STILL_PROJEKT = "projekt"
+# Gründe, aus denen eine Antwort als verpasst gilt. Ein stummes Projekt und Solo gehören nicht
+# dazu: Diese Stille hat der Nutzer für das Projekt gewählt
+STILL_VERPASST = (STILL_KEIN_GERAET, STILL_STUMM, STILL_PAUSE, STILL_KOPFHOERER)
 # Projekte auf Zeit stumm (projekt_stumm_schalten): eine Zeile FRIST<TAB>NAME je Projekt in
 # STUMM_PROJEKTE neben STUMM, nur auf dem Gerät, das rechnet. Geschrieben unter
 # STUMM_PROJEKTE_SPERRE, gelesen ohne Sperre; abgelaufene Zeilen räumt nur das Schreiben weg.
@@ -717,6 +768,14 @@ SPIELER_WAHL = (
 # liest sie je Block neu und blendet einen neuen Wert über den Block über; mitgeschrieben wird
 # der Ton, wie er ankommt. Der Ton ist s16le wie von --liefern, ein Rest mit ungerader Länge
 # wartet auf den nächsten Block
+# Liegt NUR_KOPFHOERER neben der Sperrdatei, fragt er vor dem Warten und noch einmal direkt vor dem
+# Start kopfhoerer.py in einem eigenen Prozess mit Frist, denn Core Audio kann hängen. Den Text des
+# Skripts trägt er bei sich, auf einem Gerät ohne Klon läge es nicht. Der Player ist dann an das
+# geprüfte Gerät gebunden: ffmpeg über dessen Platz in der Geräteliste, ohne ffmpeg das Python der
+# App; ffplay kann es nicht, dann bleibt es still. Verschwindet das Gerät, wandert der Ton nicht auf
+# den Lautsprecher, aber ffmpeg hängt und übergeht SIGTERM (gemessen 29.12.2026 beim Trennen von
+# AirPods und beim Ziehen des Kabels). Deshalb beobachtet ein zweiter Prozess das Gerät, und der
+# Halter beendet den Player mit SIGKILL. Exit KOPFHOERER_RC, auch mitten in der Antwort
 SPERRE_DATEI = "$HOME/.cache/stimmwerk/player.lock"
 LETZTE_PCM = "letzte.pcm"
 STUMM = "stumm"
@@ -737,12 +796,44 @@ VORRAT_LETZTE = "letzte"  # wie LETZTE in vorrat.py
 # Antworten ausreden lassen (ausreden_befehl): Schalter wie AUSREDEN_AUS in sprechdienst.py, ohne
 # Datei an
 AUSREDEN_AUS = "ausreden-aus"
+# Nur mit Kopfhörer sprechen (kopfhoerer_befehl): Schalter wie NUR_KOPFHOERER in sprechdienst.py
+NUR_KOPFHOERER = "nur-kopfhoerer"
+KOPFHOERER_GERAETE = "kopfhoerer-geraete"  # bestätigte Geräte, wie GERAETE in kopfhoerer.py
+KOPFHOERER_FRIST = 5  # Sekunden für eine Abfrage; während ein Gerät kommt oder geht, bis 3,1
+
+
+def _kopfhoerer_text() -> str:
+    """kopfhoerer.py als Text, leer, wenn es fehlt: Der Halter bleibt dann still."""
+    try:
+        return (REPO / "werkzeuge" / "kopfhoerer.py").read_text(encoding="utf-8")
+    except (OSError, ValueError):
+        return ""
+
+
+KOPFHOERER_PY = _kopfhoerer_text()
 STUMM_RC = 75  # kein Fehler des Players, abspielen meldet es als stumm
 SPERRE_ALTER = 600  # Sekunden; eine gesprochene Antwort dauert selten eine Minute
 SPERRE_PY = (
     "import fcntl, os, select, sys, time\n"
     "eltern = os.getppid()\n"
+    f"pruefer = {KOPFHOERER_PY!a}\n"
+    "def hoerer():\n"
+    "    import json, subprocess\n"
+    "    try:\n"
+    "        r = subprocess.run([sys.executable, '-c', pruefer, os.path.dirname(sys.argv[1])],\n"
+    "                           stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,\n"
+    f"                           stderr=subprocess.DEVNULL, timeout={KOPFHOERER_FRIST})\n"
+    "        g = json.loads(r.stdout)\n"
+    "        if r.returncode == 0 and g['hoerer'] is True:\n"
+    "            return g['uid'], str(g['index']), g['name']\n"
+    "    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):\n"
+    "        pass\n"
+    f"    sys.exit({KOPFHOERER_RC})\n"
+    "nur = sys.platform == 'darwin' and os.path.exists(\n"
+    f"    os.path.join(os.path.dirname(sys.argv[1]), {NUR_KOPFHOERER!r}))\n"
     "select.select([0], [], [])\n"
+    "if nur:\n"
+    "    hoerer()\n"
     "try:\n"
     "    os.makedirs(os.path.dirname(sys.argv[1]), exist_ok=True)\n"
     "    f = open(sys.argv[1], 'a+')\n"
@@ -783,6 +874,8 @@ SPERRE_PY = (
     "except (OSError, ValueError, IndexError):\n"
     f"    sys.exit({STUMM_RC})\n"
     "if f is None:\n"
+    "    if nur:\n"
+    f"        sys.exit({KOPFHOERER_RC})\n"
     "    os.execvp(sys.argv[2], sys.argv[2:])\n"
     "f.seek(0); f.truncate(); f.write('%d %d' % (os.getpid(), time.time())); f.flush()\n"
     "import signal, stat, subprocess, threading\n"
@@ -827,7 +920,34 @@ SPERRE_PY = (
     "    if sys.byteorder == 'big':\n"
     "        a.byteswap()\n"
     "    return a.tobytes(), r\n"
-    "aus = kind = None\n"
+    "aus = kind = blick = None\n"
+    "weg = False\n"
+    "befehl = sys.argv[2:]\n"
+    "def gebunden():\n"
+    "    global blick, befehl\n"
+    "    import shutil\n"
+    "    uid, platz, name = hoerer()\n"
+    "    if shutil.which('ffmpeg'):\n"
+    "        befehl = ['ffmpeg', '-v', 'error', '-f', 's16le', '-ar', '24000', '-ac', '1',\n"
+    "                  '-i', '-', '-f', 'audiotoolbox', '-audio_device_index', platz, '-']\n"
+    f"    elif os.access({APP_PYTHON!r}, os.X_OK):\n"
+    f"        befehl = [{APP_PYTHON!r}, '-I', '-B', '-c', {SD_PLAYER_PY!r}]\n"
+    f"    elif befehl[-1] != {SD_PLAYER_PY!r}:\n"
+    f"        sys.exit({KOPFHOERER_RC})\n"
+    "    os.environ['STIMMWERK_GERAET'] = name\n"
+    "    blick = subprocess.Popen([sys.executable, '-c', pruefer, '--wache', uid, platz],\n"
+    "                             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE)\n"
+    "    if not noch_da():\n"
+    f"        sys.exit({KOPFHOERER_RC})\n"
+    "def noch_da():\n"
+    f"    da = select.select([blick.stdout], [], [], {KOPFHOERER_FRIST})[0]\n"
+    "    return bool(da) and bool(os.read(blick.stdout.fileno(), 4096))\n"
+    "def beobachten():\n"
+    "    global weg\n"
+    "    while noch_da():\n"
+    "        pass\n"
+    "    weg = True\n"
+    "    kind.kill()\n"
     "rest = b''\n"
     "rc = 0\n"
     "try:\n"
@@ -836,7 +956,11 @@ SPERRE_PY = (
     "            aus = open(neu, 'wb', opener=lambda p, f: os.open(p, f, 0o600))\n"
     "        except OSError:\n"
     "            pass\n"
-    "    kind = subprocess.Popen(sys.argv[2:], stdin=subprocess.PIPE)\n"
+    "    if nur:\n"
+    "        gebunden()\n"
+    "    kind = subprocess.Popen(befehl, stdin=subprocess.PIPE)\n"
+    "    if nur:\n"
+    "        threading.Thread(target=beobachten, daemon=True).start()\n"
     "    try:\n"
     "        while True:\n"
     "            block = os.read(0, 65536)\n"
@@ -852,10 +976,16 @@ SPERRE_PY = (
     "    except BrokenPipeError:\n"
     "        pass\n"
     "    rc = kind.wait()\n"
+    "    if weg:\n"
+    f"        rc = {KOPFHOERER_RC}\n"
     "except SystemExit as e:\n"
     "    if kind is not None:\n"
     "        kind.terminate()\n"
-    "        kind.wait()\n"
+    "        try:\n"
+    "            kind.wait(2)\n"
+    "        except subprocess.TimeoutExpired:\n"
+    "            kind.kill()\n"
+    "            kind.wait()\n"
     "        try:\n"
     "            kind.stdin.close()\n"
     "        except OSError:\n"
@@ -863,6 +993,8 @@ SPERRE_PY = (
     "    rc = e.code\n"
     "finally:\n"
     "    signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+    "    if blick is not None:\n"
+    "        blick.kill()\n"
     "    if aus is not None:\n"
     "        aus.close()\n"
     "        try:\n"
@@ -881,13 +1013,17 @@ SPERRE_DA = ('{ [ "$(uname)" != Darwin ] || [ "$(command -v python3)" != /usr/bi
 # denselben Regeln wie SPERRE_PY, nur ohne aufzuräumen: still, solange die Datei liegt und keine
 # Frist nennt oder ihre Frist noch nicht vorbei ist
 FERN_STUMM = f'"$HOME/.cache/stimmwerk/{STUMM}"'
+FERN_NUR_KOPFHOERER = f'"$HOME/.cache/stimmwerk/{NUR_KOPFHOERER}"'
 FERN_PLAYER = (
     f'{FERN_PATH}S="{SPERRE_DATEI}"; '
     f"if {SPERRE_DA}; then exec python3 -c {shlex.quote(SPERRE_PY)} \"$S\" "
     f"sh -c {shlex.quote(SPIELER_WAHL)}; fi; "
     f"if [ -e {FERN_STUMM} ]; then b=$(sed -n 2p {FERN_STUMM}); "
     f"case $b in ''|*[!0-9]*) exit {STUMM_RC};; esac; "
-    f'[ "$(date +%s)" -lt "$b" ] && exit {STUMM_RC}; fi; {SPIELER_WAHL}')
+    f'[ "$(date +%s)" -lt "$b" ] && exit {STUMM_RC}; fi; '
+    # Ohne python3 lässt sich das Gerät nicht prüfen
+    f'if [ -e {FERN_NUR_KOPFHOERER} ] && [ "$(uname)" = Darwin ]; then exit {KOPFHOERER_RC}; fi; '
+    f"{SPIELER_WAHL}")
 # Stoppwort ohne eigene Ausgabe: den Player beenden, der dort gerade die Sperre hält. Ist sie
 # frei, klingt dort nichts, und die PID in der Datei gehört einem beendeten Player
 STOPP_PY = (
@@ -1102,10 +1238,10 @@ def _erstes_wort(argumente: str) -> str:
 
 
 def _modus_wort(argumente: str) -> str | None:
-    """Modus aus den Argumenten von /sprechen: "aus", "datei", sonst "an"; None für stumm, laut
-    und ganz, die den Modus der Sitzung nicht ändern."""
+    """Modus aus den Argumenten von /sprechen: "aus", "datei", sonst "an"; None für stumm, laut,
+    ganz und nachhören, die den Modus der Sitzung nicht ändern."""
     erstes = _erstes_wort(argumente)
-    if erstes in SCHALTER or erstes == GANZ:
+    if erstes in SCHALTER or erstes == GANZ or erstes in NACHHOEREN_WORTE:
         return None
     return erstes if erstes in ("aus", "datei") else "an"
 
@@ -1121,6 +1257,12 @@ def ganz_aus_eingabe(prompt: str) -> bool:
     """Ob die Eingabe /sprechen ganz (oder $sprechen ganz) ist."""
     treffer = SPRECHEN_EINGABE.match(prompt or "")
     return bool(treffer) and _erstes_wort(treffer.group(1) or "") == GANZ
+
+
+def nachhoeren_aus_eingabe(prompt: str) -> bool:
+    """Ob die Eingabe /sprechen nachhören (oder $sprechen nachhören) ist."""
+    treffer = SPRECHEN_EINGABE.match(prompt or "")
+    return bool(treffer) and _erstes_wort(treffer.group(1) or "") in NACHHOEREN_WORTE
 
 
 def schalter_aus_eingabe(prompt: str) -> str | None:
@@ -2011,7 +2153,10 @@ def zwischensatz_veraltet(auftrag: dict) -> bool:
 def abspielen(auftrag: dict) -> int:
     """Im Hintergrundprozess: Gerät wählen, der Reihe nach warten, dann den gelieferten Ton in
     den Player leiten. Die Marke mit der eigenen PID lässt den Prompt-Hook diesen Prozess samt
-    ssh und Player beenden; sie fallen in dieselbe Prozessgruppe."""
+    ssh und Player beenden; sie fallen in dieselbe Prozessgruppe. Mit warten im Auftrag kehrt er
+    auch dann erst nach dem Ende zurück, wenn der Dienst hier selbst spielt, und schreibt eine
+    Zeile JSON nach stdout: ausgang ist gespielt, still, projekt (Projekt stumm oder nicht im
+    Solo) oder abgebrochen. Ohne diese Zeile hat ihn ein Stopp beendet."""
     global _UHR
     ziel = os.environ.get("SPRECHEN_ENTFERNT", "")
     ordner = zustand_ordner()
@@ -2048,6 +2193,8 @@ def abspielen(auftrag: dict) -> int:
     # Fester Teil für den Vorrat, nur an das sprechen.sh dieses Geräts (vertonen)
     fest = str(auftrag.get("fest") or "")
     fest = ["--fest", fest] if fest and not WINDOWS else []
+    warten = auftrag.get("warten") is True
+    ende = "abgebrochen"
     try:
         geraet = None
         if geraete():
@@ -2060,16 +2207,21 @@ def abspielen(auftrag: dict) -> int:
                 log.info("kein Gerät in Benutzung, die Antwort bleibt stumm")
                 verlauf_still(str(auftrag.get("kennung") or ""), STILL_KEIN_GERAET)
                 melden("kein_geraet")
+                ende = "still"
                 return 0
         if geraet in (None, HIER) and stumm_seit() is not None:
             # Spielt ein anderes Gerät, prüft dessen Halter (SPERRE_PY) seine eigene Datei
             log.info("stumm geschaltet, die Antwort bleibt still")
             verlauf_still(str(auftrag.get("kennung") or ""), STILL_STUMM)
             melden("still")
+            ende = "still"
             return 0
         if zwischensatz_veraltet(auftrag):
             log.info("Zwischensatz veraltet, er entfällt")
             melden("veraltet")
+            return 0
+        if warten and geraet in (None, HIER) and not ziel and not WINDOWS:
+            ende = _hier_abwarten(auftrag)
             return 0
         if geraet == HIER and not ziel and not WINDOWS:
             # Rechnet und spielt dieses Gerät, spielt der Dienst selbst wie ohne Gerätewahl.
@@ -2086,6 +2238,7 @@ def abspielen(auftrag: dict) -> int:
                 uhr.marke("aufruf")
             subagent = ["--subagent"] if auftrag.get("subagent") is True else []
             rc = aufrufen([*auftrag["args"], *vorrang, *abloesen, *subagent, *zwischen,
+                           *_kennung_option(str(auftrag.get("kennung") or "")),
                            *ergebnis_optionen(auftrag.get("ergebnis")), *fest, "-"],
                           auftrag["text"])
             if uhr is not None:
@@ -2174,19 +2327,32 @@ def abspielen(auftrag: dict) -> int:
                 # Endet der Player vorzeitig, stirbt ssh an SIGPIPE; kein Fehler des Macs. Ein
                 # stummes Projekt und Solo zuerst: Dann kam kein Ton, und ein Player, der an
                 # leerer Eingabe scheitert, ist kein Fehler
-                if ssh.returncode in (STUMM_PROJEKT_RC, SOLO_RC):
+                if ssh.returncode == PAUSE_RC:
+                    ausgang = ende = "still"
+                    log.info("Der Dienst pausierte zu lange, die Antwort bleibt still")
+                    verlauf_still(str(auftrag.get("kennung") or ""), STILL_PAUSE)
+                elif ssh.returncode in (STUMM_PROJEKT_RC, SOLO_RC):
                     ausgang = "still"
+                    ende = "projekt"
                     _projekt_still_vermerken(str(auftrag.get("kennung") or ""), ssh.returncode)
                 elif spieler.returncode == STUMM_RC:
                     ausgang = "stumm"
+                    ende = "still"
                     log.info("%s ist stumm geschaltet, die Antwort bleibt still", geraet or HIER)
                     verlauf_still(str(auftrag.get("kennung") or ""), STILL_STUMM)
+                elif spieler.returncode == KOPFHOERER_RC:
+                    ausgang = "kopfhoerer"
+                    ende = "still"
+                    log.info("%s spricht nur mit Kopfhörer, und keiner war da; die Antwort bleibt "
+                             "still", geraet or HIER)
+                    verlauf_still(str(auftrag.get("kennung") or ""), STILL_KOPFHOERER)
                 elif spieler.returncode == 0 and ssh.returncode != 0:
                     log.error("sprechen.sh auf %s endete mit %s", ziel or HIER, ssh.returncode)
                 elif spieler.returncode != 0:
                     log.error("Player %s endete mit %s", name, spieler.returncode)
                 else:
                     ausgang = "fertig"
+                    ende = "gespielt"
                     log.info("Wiedergabe auf %s fertig nach %.1f s", geraet or HIER,
                              time.monotonic() - beginn)
             finally:
@@ -2200,6 +2366,8 @@ def abspielen(auftrag: dict) -> int:
         # Ein Ausgang ohne eigene Zeile, etwa eine Ausnahme vor dem Übergeben
         melden("fehler")
         marke.unlink(missing_ok=True)
+        if warten:
+            print(json.dumps({"ausgang": ende}), flush=True)
         if WINDOWS:
             try:
                 if _spielt_pfad().read_text(encoding="utf-8") == _ich():
@@ -2210,6 +2378,73 @@ def abspielen(auftrag: dict) -> int:
         # diesen Prozess nicht mehr. Wartet höchstens bis zur Frist der Wahl
         nachzuegler_einsammeln()
     return 0
+
+
+def _hier_abwarten(auftrag: dict) -> str:
+    """Auftrag mit --warten an den Dienst dieses Geräts; liefert den Ausgang für abspielen. Der
+    Dienst meldet dann, wie viel Ton klang und ob er abbrach. aufrufen taugt dafür nicht: Es gibt
+    nach TIMEOUT auf, während der Dienst weiterspricht. Eine Pause zählt nicht zur Obergrenze, sie
+    hat im Dienst ihre eigene."""
+    frist = OBERGRENZE_GRUND + OBERGRENZE_JE_ZEICHEN * len(auftrag["text"])
+    try:
+        lauf = subprocess.Popen(kern_befehl([*auftrag["args"], "--warten", "-"]),
+                                stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE, text=True, encoding="utf-8",
+                                **_ohne_fenster())
+    except OSError as e:
+        log.error("sprechen.sh scheiterte: %s", e)
+        return "abgebrochen"
+    text: str | None = auftrag["text"]
+    with lauf:
+        while True:
+            try:
+                aus, fehler = lauf.communicate(text, timeout=WARTEN_TAKT)
+                break
+            except subprocess.TimeoutExpired:
+                text = None  # ist schon unterwegs
+                if not dienst_pausiert():
+                    frist -= WARTEN_TAKT
+                if frist <= 0:
+                    log.error("Wiedergabe nicht rechtzeitig fertig, gestoppt (Obergrenze)")
+                    lauf.kill()
+                    # Sonst klänge sie später doch
+                    aufrufen(["--stopp", "--quelle", auftrag["quelle"]])
+                    return "abgebrochen"
+    if lauf.returncode in (STUMM_PROJEKT_RC, SOLO_RC):
+        return "projekt"
+    if lauf.returncode != 0:
+        log.error("sprechen.sh: %s", fehler.strip() or f"Exit {lauf.returncode}")
+        return "abgebrochen"
+    try:
+        ergebnis = json.loads(aus.strip().splitlines()[-1])
+        if ergebnis.get("still") == STILL_KOPFHOERER:
+            return "still"
+        gehoert = ergebnis.get("abgebrochen") is False and float(ergebnis.get("audio_s") or 0) > 0
+    except (ValueError, IndexError, AttributeError, TypeError):
+        gehoert = False
+    return "gespielt" if gehoert else "abgebrochen"
+
+
+def _kennung_option(kennung: str) -> list[str]:
+    """Der Dienst dieses Geräts vermerkt im Verlauf, wenn die Antwort in einer Pause verfällt. Nur
+    für ihn: Ein älteres sprechen.sh auf einem anderen Gerät bräche an der Option ab."""
+    return ["--verlauf-kennung", kennung] if kennung else []
+
+
+def dienst_pausiert() -> bool:
+    """Ob der Dienst dieses Geräts gerade pausiert, laut seiner Zustandsdatei: Sie zu lesen
+    kostet keinen Prozess. Fehlt sie oder lebt ihr Prozess nicht mehr, nein."""
+    datei = Path(os.environ.get("SPRECHDIENST_SOCKET") or DIENST_SOCKET).with_suffix(".zustand")
+    try:
+        zustand = json.loads(datei.read_text(encoding="utf-8"))
+        if not any(feld in zustand for feld in PAUSE_FELDER):
+            return False
+        os.kill(int(zustand["pid"]), 0)
+    except PermissionError:
+        return True
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+    return True
 
 
 def _weiterleiten(strom, name: str) -> threading.Thread:
@@ -2399,7 +2634,9 @@ def ausgabe_stoppen(sitzung: str, quelle: list[str], entfernt: str,
                     fremd: bool = False) -> None:
     """Ausgabe der eigenen Sitzung beenden. Mit fremd (Stoppwort) und ohne eigene Ausgabe
     das, was gerade klingt, auch wenn es aus einer anderen Sitzung oder von einem anderen
-    Rechner kommt."""
+    Rechner kommt; ein Nachhören endet dann ganz."""
+    if fremd:
+        nachhoeren_beenden()
     # Mit Gerätewahl läuft die Wiedergabe womöglich als Hintergrundprozess; ohne Marke
     # kostet das nur einen Blick in den Ordner
     eigene = wiedergabe_stoppen(sitzung)
@@ -2439,7 +2676,9 @@ def ausgabe_stoppen(sitzung: str, quelle: list[str], entfernt: str,
 def taste_stopp() -> int:
     """Tastenkürzel: beenden, was auf diesem Gerät klingt. Das ist der Halter der Sperre
     (FERN_PLAYER, Fernbetrieb, „Nochmal“) und, wo der Dienst selbst spielt, dessen Auftrag.
-    Wartende Antworten bleiben, wie beim Stoppwort ohne eigene Ausgabe."""
+    Wartende Antworten bleiben, wie beim Stoppwort ohne eigene Ausgabe; ein Nachhören endet
+    ganz."""
+    nachhoeren_beenden()
     # Der Dienst zuerst, wie beim Stoppwort: Wartet seine Antwort auf die Sperre, gibt ein
     # beendeter Halter sie frei, und ein Stopp danach träfe die wartende Antwort. Eine Quelle
     # ohne Aufträge: So trifft --sonst-aktuell nur, was der Dienst selbst abspielt. Ohne
@@ -2460,6 +2699,29 @@ def taste_stopp() -> int:
                            stdin=subprocess.DEVNULL, capture_output=True)
         except (OSError, subprocess.TimeoutExpired) as e:
             log.error("Sperre nicht prüfbar: %s", e)
+    return 0
+
+
+def taste_pause() -> int:
+    """Tastenkürzel: anhalten, was der Dienst dieses Geräts spielt und was bei ihm wartet, oder
+    mit dem angefangenen Satz weitersprechen. Ein Gerät ohne eigenen Dienst kann es nicht: Dort
+    liegt der Ton schon im Player. Der Satz geht nach stdout, eine Ablehnung nach stderr, mit
+    Exit 1."""
+    if WINDOWS or kern_python() is None:
+        log.error("Die Pause gibt es nur auf einem Gerät, dessen Sprechdienst selbst spielt")
+        return 1
+    try:
+        lauf = subprocess.run(kern_befehl(["--pause-umschalten"]), text=True, encoding="utf-8",
+                              stdin=subprocess.DEVNULL, capture_output=True, timeout=TIMEOUT)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        log.error("sprechen.sh scheiterte: %s", type(e).__name__)
+        return 1
+    if lauf.returncode != 0:
+        # Die letzte Zeile ohne die Uhrzeit, mit der sprechdienst.py sie schreibt
+        zeile = (lauf.stderr.strip().splitlines() or [f"Exit {lauf.returncode}"])[-1]
+        log.error("%s", re.sub(r"^\d\d:\d\d:\d\d ", "", zeile))
+        return 1
+    print(lauf.stdout.strip())
     return 0
 
 
@@ -2484,6 +2746,14 @@ def nochmal() -> int:
     if stumm_seit() is not None:
         # Der Halter spielte ohnehin nicht; so sagt es das Tastenkürzel
         log.error("Dieses Gerät ist stumm geschaltet, /sprechen laut hebt es auf")
+        return 1
+    if dienst_pausiert():
+        # Der Player wartete sonst auf die Sperre, die der Dienst in der Pause hält
+        log.error("%s", IN_DER_PAUSE)
+        return 1
+    if (grund := kopfhoerer_fehlt()) is not None:
+        # Der Halter prüft es noch einmal; so sagt es das Tastenkürzel
+        log.error("%s", grund)
         return 1
     try:
         with open(ton, "rb") as eingabe, open(wiedergabe_log(), "a") as protokoll:
@@ -2733,6 +3003,8 @@ def stumm_schalten(stumm: bool, frist: int | None = None, unverstanden: str = ""
     weiter. unverstanden ist eine Dauer, die stumm_dauer nicht verstand."""
     datei = player_sperre().with_name(STUMM)
     hier_ok = True
+    if stumm:
+        nachhoeren_beenden()
     try:
         if stumm:
             inhalt = f"{int(time.time())}\n" + (f"{int(frist)}\n" if frist is not None else "")
@@ -3488,6 +3760,105 @@ def mikrofon_befehl(argumente: list[str]) -> int:
     return 0
 
 
+def nur_kopfhoerer_an() -> bool:
+    return sys.platform == "darwin" and player_sperre().with_name(NUR_KOPFHOERER).exists()
+
+
+def kopfhoerer_lesen() -> dict | None:
+    """Das jetzige Ausgabegerät laut kopfhoerer.py: name, uid, hoerer; None, wenn es keines gibt
+    oder Core Audio nicht antwortet. Ein eigener Prozess mit Frist, denn die Abfrage kann hängen."""
+    if sys.platform != "darwin" or not KOPFHOERER_PY:
+        return None
+    try:
+        lauf = subprocess.run([sys.executable, "-I", "-c", KOPFHOERER_PY,
+                               str(player_sperre().parent)], stdin=subprocess.DEVNULL,
+                              capture_output=True, timeout=KOPFHOERER_FRIST, check=False)
+        geraet = json.loads(lauf.stdout) if lauf.returncode == 0 else None
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+    return geraet if isinstance(geraet, dict) and geraet.get("uid") else None
+
+
+def kopfhoerer_fehlt() -> str | None:
+    """Der Satz für den Nutzer, wenn dieses Gerät gerade deshalb schweigt; sonst None."""
+    if not nur_kopfhoerer_an():
+        return None
+    geraet = kopfhoerer_lesen()
+    if geraet is not None and geraet.get("hoerer") is True:
+        return None
+    wohin = f"der Ton ginge an {geraet.get('name')}" if geraet else "das Ausgabegerät ist unbekannt"
+    return f"Dieses Gerät spricht nur mit Kopfhörer, {wohin}"
+
+
+def _hoerer_geraet_merken(uid: str, an: bool) -> None:
+    """UID in die Liste der bestätigten Kopfhörer aufnehmen oder daraus streichen. Rechte 600 und
+    nie ins Protokoll: Bei Bluetooth steht darin die Adresse des Geräts."""
+    datei = player_sperre().with_name(KOPFHOERER_GERAETE)
+    try:
+        zeilen = datei.read_text(encoding="utf-8").splitlines()
+    except FileNotFoundError:
+        zeilen = []
+    neu = [z for z in zeilen if z.strip() and z.strip() != uid] + ([uid] if an else [])
+    if neu:
+        _ersetzen(datei, ("\n".join(neu) + "\n").encode())
+    else:
+        datei.unlink(missing_ok=True)
+
+
+def kopfhoerer_befehl(argumente: list[str]) -> int:
+    """kopfhoerer [an|aus|geraet-an|geraet-aus] [--json]: nur mit Kopfhörer sprechen, auf diesem
+    Gerät und nur unter macOS; ohne Angabe nur lesen. geraet-an merkt sich das jetzige
+    Ausgabegerät als Kopfhörer, wenn es sich nicht selbst so meldet, geraet-aus vergisst es. Gibt
+    den Stand aus, mit --json als {"kopfhoerer": true|false, "geraet": Name oder "", "da":
+    true|false|null (Gerät unbekannt), "bestaetigt": true|false}. Exit 1, wenn es hier nicht geht
+    oder der Schalter nicht schreibbar ist, 2 bei falschem Aufruf."""
+    parser = argparse.ArgumentParser(prog="claude_sprechen.py kopfhoerer",
+                                     description="Nur mit Kopfhörer sprechen")
+    parser.add_argument("schalter", nargs="?", choices=("an", "aus", "geraet-an", "geraet-aus"),
+                        help="ohne Angabe nur lesen")
+    parser.add_argument("--json", action="store_true", help="Ergebnis als JSON")
+    args = parser.parse_args(argumente)
+    datei = player_sperre().with_name(NUR_KOPFHOERER)
+    if args.schalter not in (None, "aus") and (sys.platform != "darwin" or not KOPFHOERER_PY):
+        log.error("Nur mit Kopfhörer sprechen geht nur unter macOS")
+        return 1
+    try:
+        if args.schalter == "an":
+            _ersetzen(datei, b"")
+        elif args.schalter == "aus":
+            datei.unlink(missing_ok=True)
+        elif args.schalter is not None:
+            geraet = kopfhoerer_lesen()
+            if geraet is None:
+                log.error("Das Ausgabegerät ist gerade nicht bestimmbar")
+                return 1
+            _hoerer_geraet_merken(geraet["uid"], args.schalter == "geraet-an")
+    except (OSError, ValueError) as e:
+        log.error("Schalter „Nur mit Kopfhörer sprechen“ nicht schreibbar: %s", e)
+        return 1
+    an = nur_kopfhoerer_an()
+    geraet = kopfhoerer_lesen()
+    da = geraet.get("hoerer") is True if geraet else None
+    name = str(geraet.get("name") or "") if geraet else ""
+    if args.json:
+        print(json.dumps({"kopfhoerer": an, "geraet": name, "da": da,
+                          "bestaetigt": bool(geraet) and _hoerer_bestaetigt(geraet["uid"])},
+                         ensure_ascii=False))
+    else:
+        stand = {True: f"{name} ist ein Kopfhörer", None: "Ausgabegerät unbekannt",
+                 False: f"{name} ist kein Kopfhörer"}[da]
+        print(f"Nur mit Kopfhörer sprechen: {'an' if an else 'aus'} ({stand})")
+    return 0
+
+
+def _hoerer_bestaetigt(uid: str) -> bool:
+    try:
+        text = player_sperre().with_name(KOPFHOERER_GERAETE).read_text(encoding="utf-8")
+    except (OSError, ValueError):
+        return False
+    return uid in (zeile.strip() for zeile in text.splitlines())
+
+
 def ausreden_an() -> bool:
     # os.path.exists wie im Dienst (_ausreden): So lesen beide auch bei gesperrtem Ordner dasselbe
     return not os.path.exists(player_sperre().with_name(AUSREDEN_AUS))
@@ -3832,6 +4203,16 @@ def sprechen_lassen(eingabe: dict, text: str, marke: str = "", vorrang: bool = F
              ergebnis, subagent)
 
 
+def _sprech_optionen(stimme: str, quelle: str, name: str = "") -> list[str]:
+    """Optionen für sprechen.sh, die jede Ansage trägt: Stimme, Tempo und Lautstärke wie
+    eingestellt, dazu die Quelle und mit ihr die Ansage name."""
+    return ["-v", stimme,
+            "-t", os.environ.get("SPRECHEN_TEMPO", TEMPO),
+            "--lauter", os.environ.get("SPRECHEN_LAUTER", LAUTER),
+            *(["--quelle", quelle] if quelle else []),
+            *(["--ansage", name] if name and quelle else [])]
+
+
 def vertonen(text: str, stimme: str, quelle: str, name: str = "", kennung: str = "",
              vorrang: bool = False, fest: str = "", abloesen: int = 0,
              zwischen: int = 0, ergebnis: dict | None = None, subagent: bool = False) -> int:
@@ -3854,11 +4235,7 @@ def vertonen(text: str, stimme: str, quelle: str, name: str = "", kennung: str =
 
     if WINDOWS:
         fest = ""  # Der Dienst dort liefert nur, einen Vorrat hat er nicht
-    sprechen = ["-v", stimme,
-                "-t", os.environ.get("SPRECHEN_TEMPO", TEMPO),
-                "--lauter", os.environ.get("SPRECHEN_LAUTER", LAUTER),
-                *(["--quelle", quelle] if quelle else []),
-                *(["--ansage", name] if name and quelle else [])]
+    sprechen = _sprech_optionen(stimme, quelle, name)
     if WINDOWS and not os.environ.get("SPRECHEN_ENTFERNT") and kern_python() is None:
         gescheitert(OHNE_RECHNER_WINDOWS)
         return 1
@@ -3882,6 +4259,7 @@ def vertonen(text: str, stimme: str, quelle: str, name: str = "", kennung: str =
                    *(["--abloesen", str(abloesen)] if abloesen > 0 and quelle else []),
                    *(["--subagent"] if subagent else []),
                    *(["--zwischen", str(zwischen)] if zwischen > 0 and quelle else []),
+                   *_kennung_option(kennung),
                    *ergebnis_optionen(ergebnis),
                    *(["--fest", fest] if fest else []), "-"], text, gescheitert)
     if _UHR is not None and rc in (0, STUMM_PROJEKT_RC, SOLO_RC):
@@ -4446,6 +4824,14 @@ def verlauf_befehl(argumente: list[str]) -> int:
     return 0
 
 
+def _eintrag_stimme(eintrag: dict) -> str:
+    """Stimme eines Eintrags; gibt es sie nicht mehr, die eingestellte."""
+    standard = os.environ.get("SPRECHEN_STIMME", STIMME)
+    stimme = str(eintrag.get("stimme") or standard)
+    vorhanden = vorhandene_stimmen()
+    return standard if vorhanden and stimme not in vorhanden else stimme
+
+
 def verlauf_spielen(eintrag: dict, text: str | None = None) -> int:
     """Eintrag neu vertonen, über die Gerätewahl wie eine Antwort: Wer im Menü klickt, hat das
     Gerät gerade benutzt. Stimme aus dem Eintrag, Tempo und Lautstärke wie eingestellt, Quelle
@@ -4454,12 +4840,14 @@ def verlauf_spielen(eintrag: dict, text: str | None = None) -> int:
     if stumm_seit() is not None:
         log.error("Dieses Gerät ist stumm geschaltet, /sprechen laut hebt es auf")
         return 1
-    standard = os.environ.get("SPRECHEN_STIMME", STIMME)
-    stimme = str(eintrag.get("stimme") or standard)
-    vorhanden = vorhandene_stimmen()
-    if vorhanden and stimme not in vorhanden:
-        stimme = standard
-    return vertonen(eintrag["text"] if text is None else text, stimme, VERLAUF_QUELLE)
+    if dienst_pausiert():
+        log.error("%s", IN_DER_PAUSE)
+        return 1
+    if (grund := kopfhoerer_fehlt()) is not None:
+        log.error("%s", grund)
+        return 1
+    return vertonen(eintrag["text"] if text is None else text, _eintrag_stimme(eintrag),
+                    VERLAUF_QUELLE)
 
 
 def nochmal_befehl(argumente: list[str]) -> int:
@@ -4517,6 +4905,241 @@ def nochmal_befehl(argumente: list[str]) -> int:
         log.error("In dieser Antwort steht nichts zum Vorlesen")
         return 1
     return verlauf_spielen(eintrag, text)
+
+
+# --- Nachhören -----------------------------------------------------------------------------
+# Spielt nach, was still blieb, weil niemand da oder das Gerät stumm war: je Sitzung nur die
+# letzte Antwort, die älteste zuerst. Ein eigener Prozess wartet jede Antwort ab und bestimmt die
+# Liste danach neu, denn inzwischen kommen Antworten dazu, und beantwortete Sitzungen fallen weg.
+
+def _nachhoeren_pfad(name: str) -> Path:
+    return player_sperre().with_name(name)
+
+
+def nachhoeren_liste(jetzt: float | None = None) -> tuple[list[dict], int]:
+    """Verpasste Antworten, älteste zuerst, und wie viele Sitzungen wegen eines stummen Projekts
+    oder Solo ausgelassen sind. Eine Sitzung zählt, wenn ihr neuester Eintrag (ohne
+    Zwischensätze) still blieb, höchstens NACHHOEREN_ALTER alt ist und dort seither keine Eingabe
+    kam: Der Prompt-Hook löscht dann den Vermerk, den gesprochen_von liest. Ist der Verlauf nicht
+    lesbar, OSError."""
+    jetzt = time.time() if jetzt is None else jetzt
+    stumme = projekte_stumm_lesen(jetzt)
+    verpasst, ausgelassen, gesehen = [], 0, set()
+    for eintrag in verlauf_lesen():
+        if eintrag["zeit"] < jetzt - NACHHOEREN_ALTER:
+            break
+        sitzung = str(eintrag.get("quelle") or "")
+        if eintrag.get("zwischen") or not sitzung or sitzung in gesehen:
+            continue
+        gesehen.add(sitzung)
+        still = eintrag.get("still")
+        if (still not in (*STILL_VERPASST, STILL_PROJEKT, STILL_SOLO)
+                or not gesprochen_von(sitzung, eintrag["text"])):
+            continue
+        name = str(eintrag.get("projekt") or "")
+        if (still not in STILL_VERPASST or projekt_schluessel(name) in stumme
+                or solo_schweigt(name, jetzt)):
+            ausgelassen += 1
+        else:
+            verpasst.append(eintrag)
+    return verpasst[::-1], ausgelassen
+
+
+def nachhoeren_beenden() -> None:
+    """Für jeden Stopp, vor dem eigentlichen Stopp: Der laufende Prozess sieht die Marke und
+    beendet sich samt seiner Ausgabe. Ohne je ein Nachhören gibt es nichts zu tun."""
+    if not _nachhoeren_pfad(NACHHOEREN_SPERRE).exists():
+        return
+    try:
+        _ersetzen(_nachhoeren_pfad(NACHHOEREN_STOPP), f"{time.time_ns()}\n".encode())
+    except OSError as e:
+        log.error("Nachhören nicht gestoppt: %s", e)
+
+
+def _nachhoeren_gestoppt(beginn: int) -> bool:
+    """Ob seit beginn (Nanosekunden) jemand gestoppt hat."""
+    try:
+        return int(_nachhoeren_pfad(NACHHOEREN_STOPP).read_text(encoding="utf-8")) >= beginn
+    except FileNotFoundError:
+        return False
+    except (OSError, ValueError) as e:
+        # Nicht lesbar heißt gestoppt: Ein Lauf, den niemand mehr anhalten kann, wäre schlimmer
+        log.error("Stoppmarke nicht lesbar, das Nachhören endet: %s", e)
+        return True
+
+
+def _nachhoeren_laeuft() -> bool:
+    try:
+        with open(_nachhoeren_pfad(NACHHOEREN_SPERRE), "r+", encoding="utf-8") as sperre:
+            _sperren(sperre, 0)
+    except TimeoutError:
+        return True
+    except OSError:
+        return False  # noch nie nachgehört
+    return False
+
+
+def _nachhoeren_vorspann(eintrag: dict, anzahl: int | None) -> str:
+    """Was vor der Antwort klingt: vor der ersten die Anzahl, vor jeder ihr Projekt. Im Text
+    statt als --ansage, denn die spricht der Dienst nur beim Wechsel der Quelle."""
+    teile = []
+    if anzahl == 1:
+        teile.append(NACHHOEREN_EINE)
+    elif anzahl is not None:
+        wort = _zahlwort(anzahl) if anzahl < 60 else str(anzahl)
+        teile.append(NACHHOEREN_MEHRERE.format(wort[:1].upper() + wort[1:]))
+    name = projekt_anzeige(str(eintrag.get("projekt") or ""))
+    if name:
+        teile.append(NACHHOEREN_PROJEKT.format(name))
+    return " ".join(teile)
+
+
+def _nachhoeren_spielen(eintrag: dict, vorspann: str, beginn: int) -> str:
+    """Einen Eintrag spielen und das Ende abwarten; liefert den Ausgang von abspielen. Kommt
+    währenddessen ein Stopp, beendet es die Wiedergabe und den Auftrag im Dienst. Das Projekt geht
+    als Merkmal mit, damit im Fernbetrieb auch der rechnende Rechner ein stummes auslässt."""
+    umgebung = dict(os.environ)
+    name = str(eintrag.get("projekt") or "")
+    if name:
+        umgebung[PROJEKT_VARIABLE] = umgebung[HERKUNFT_VARIABLE] = name
+    text = f"{vorspann} {eintrag['text']}".strip()
+    # Ohne Kennung: abspielen vermerkte sonst einen neuen Grund, und der Eintrag soll verpasst
+    # bleiben, bis er wirklich klang
+    auftrag = {"args": _sprech_optionen(_eintrag_stimme(eintrag), NACHHOEREN_QUELLE),
+               "text": text, "quelle": NACHHOEREN_QUELLE, "warten": True}
+    kind = subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "abspielen"],
+                            stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=umgebung,
+                            **_hintergrund())
+    frist = (time.monotonic() + OBERGRENZE_GRUND + OBERGRENZE_JE_ZEICHEN * len(text)
+             + NACHHOEREN_RESERVE)
+    with kind:
+        try:
+            kind.stdin.write(json.dumps(auftrag).encode())
+            kind.stdin.close()
+        except BrokenPipeError:
+            pass  # der Prozess endete schon; dann fehlt unten seine Zeile
+        while kind.poll() is None:
+            gestoppt = _nachhoeren_gestoppt(beginn)
+            if gestoppt or time.monotonic() > frist:
+                if not gestoppt:
+                    log.error("Nachhören: Wiedergabe endete nicht, abgebrochen")
+                try:
+                    _gruppe_beenden(kind.pid)
+                except OSError:
+                    pass  # gerade selbst zu Ende
+                _warten(kind, 2)
+                # Erst danach den Dienst: Sonst käme der Auftrag womöglich nach dem Stopp an
+                ausgabe_stoppen(NACHHOEREN_QUELLE, ["--quelle", NACHHOEREN_QUELLE],
+                                os.environ.get("SPRECHEN_ENTFERNT", ""))
+                return "abgebrochen"
+            time.sleep(NACHHOEREN_TAKT)
+            if dienst_pausiert():
+                frist += NACHHOEREN_TAKT
+        try:
+            return str(json.loads(kind.stdout.read())["ausgang"])
+        except (ValueError, KeyError, TypeError):
+            return "abgebrochen"
+
+
+def _nachhoeren_lauf(beginn: int) -> int:
+    """Der Hintergrundprozess: spielt, bis nichts Verpasstes übrig ist, jemand stoppt oder eine
+    Antwort nicht zu Ende klang. Nur was zu Ende klang, gilt danach als gehört."""
+    with open(_nachhoeren_pfad(NACHHOEREN_SPERRE), "a", encoding="utf-8") as sperre:
+        try:
+            _sperren(sperre, 1)  # kurz hält sie auch, wer nur nachsieht (_nachhoeren_laeuft)
+        except TimeoutError:
+            log.info("Nachhören läuft schon")
+            return 0
+        # Gehört oder übergangen: Scheitert der Vermerk im Verlauf, klänge der Eintrag sonst endlos
+        erledigt: set[str] = set()
+        gespielt = 0
+        while not _nachhoeren_gestoppt(beginn):
+            offen = [e for e in nachhoeren_liste()[0] if e["kennung"] not in erledigt]
+            if not offen:
+                log.info("Nachhören fertig, %d Antwort(en) gespielt", gespielt)
+                return 0
+            eintrag = offen[0]
+            vorspann = _nachhoeren_vorspann(eintrag, None if gespielt else len(offen))
+            ausgang = _nachhoeren_spielen(eintrag, vorspann, beginn)
+            if ausgang == "gespielt":
+                gespielt += 1
+                verlauf_still(eintrag["kennung"], "")
+            elif ausgang != "projekt":
+                log.info("Nachhören endet nach %d Antwort(en): %s", gespielt, ausgang)
+                return 0
+            erledigt.add(eintrag["kennung"])
+        log.info("Nachhören gestoppt nach %d Antwort(en)", gespielt)
+        return 0
+
+
+def nachhoeren_starten() -> tuple[int, str]:
+    """Nachhören im Hintergrund beginnen. Liefert Exit-Code und Satz für den Nutzer: 0 gestartet
+    oder nichts verpasst, 1 geht gerade nicht."""
+    if stumm_seit() is not None:
+        return 1, "Dieses Gerät ist stumm geschaltet, /sprechen laut hebt es auf"
+    if dienst_pausiert():
+        return 1, IN_DER_PAUSE
+    if (grund := kopfhoerer_fehlt()) is not None:
+        return 1, grund
+    if _nachhoeren_laeuft():
+        return 1, "Das Nachhören läuft schon, Stopp beendet es"
+    try:
+        verpasst, ausgelassen = nachhoeren_liste()
+    except OSError as e:
+        return 1, f"Verlauf nicht lesbar: {e}"
+    rest = ""
+    if ausgelassen:
+        rest = (f" {ausgelassen} weitere aus stillen Projekten "
+                f"{'bleibt' if ausgelassen == 1 else 'bleiben'} aus.")
+    if not verpasst:
+        return 0, "Nichts verpasst." + rest
+    try:
+        # Vor dem Start anlegen: Ohne die Datei schriebe ein Stopp keine Marke
+        _nachhoeren_pfad(NACHHOEREN_SPERRE).parent.mkdir(parents=True, exist_ok=True)
+        _nachhoeren_pfad(NACHHOEREN_SPERRE).touch()
+        with open(wiedergabe_log(), "a", encoding="utf-8") as protokoll:
+            subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "nachhoeren",
+                              NACHHOEREN_LAUF, str(time.time_ns())], stdin=subprocess.DEVNULL,
+                             stdout=subprocess.DEVNULL, stderr=protokoll, **_hintergrund())
+    except OSError as e:
+        return 1, f"Nachhören nicht startbar: {e}"
+    anzahl = "1 verpasste Antwort" if len(verpasst) == 1 else f"{len(verpasst)} verpasste Antworten"
+    return 0, f"{anzahl}, die älteste zuerst. Stopp beendet das Nachhören." + rest
+
+
+def nachhoeren_befehl(argumente: list[str]) -> int:
+    """nachhoeren: verpasste Antworten spielen, kehrt sofort zurück; mit --json nur die Liste.
+    Exit 0, 1 wenn es nicht geht oder der Verlauf nicht lesbar ist, 2 bei falschem Aufruf. Mit
+    --json immer eine Zeile mit ok, damit die App leer von kaputt unterscheidet."""
+    if argumente[:1] == [NACHHOEREN_LAUF] and argumente[1:] and argumente[1].isdigit():
+        try:
+            return _nachhoeren_lauf(int(argumente[1]))
+        except OSError as e:
+            log.error("Nachhören gescheitert: %s", e)
+            return 1
+    parser = argparse.ArgumentParser(prog="claude_sprechen.py nachhoeren",
+                                     description="verpasste Antworten nachhören, je Sitzung die "
+                                                 "letzte, die älteste zuerst")
+    parser.add_argument("--json", action="store_true",
+                        help="nichts spielen, nur die Liste als JSON")
+    args = parser.parse_args(argumente)
+    if not args.json:
+        rc, satz = nachhoeren_starten()
+        print(satz, file=sys.stderr if rc else sys.stdout)
+        return rc
+    try:
+        verpasst, ausgelassen = nachhoeren_liste()
+    except OSError as e:
+        print(json.dumps({"ok": False, "fehler": f"Verlauf nicht lesbar: {e}"},
+                         ensure_ascii=False))
+        return 1
+    jetzt = time.time()
+    print(json.dumps({"ok": True, "ausgelassen": ausgelassen, "laeuft": _nachhoeren_laeuft(),
+                      "eintraege": [
+                          {"kennung": e["kennung"], "wann": _wann(e["zeit"], jetzt),
+                           "projekt": str(e.get("projekt") or ""), "anfang": _anfang(e["text"]),
+                           "still": e["still"]} for e in verpasst]}, ensure_ascii=False))
+    return 0
 
 
 def hinweis(eingabe: dict) -> str:
@@ -5433,6 +6056,8 @@ def _dienst(rc: int, aus: str, fehler: str) -> tuple[str, bool]:
     if zustand == "fehler" or not status.get("ok"):
         return f"Dienst mit Fehler: {status.get('fehler') or zustand}", True
     text = f"Dienst {zustand}"
+    if status.get("pause"):
+        text += ", von Hand angehalten (taste-pause spricht weiter)"
     if status.get("version"):
         text += f", {status['version']}"
     if status.get("kern"):
@@ -5603,6 +6228,31 @@ def _mikrofon_pruefen(ziel: str, status: dict | None) -> tuple[str, bool, bool]:
                           for p in belegt if isinstance(p, dict))
         return f"Pause an, belegt von {namen}; {MIKROFON_AUSNEHMEN}", False, True
     return "Pause an, Mikrofon frei (Dienst aus)", False, False
+
+
+def _kopfhoerer_pruefen(status: dict | None) -> tuple[str, bool, bool]:
+    """Zeile Kopfhörer in pruefen, wenn der Schalter liegt: (Text, Problem, Hinweis)."""
+    geraet = kopfhoerer_lesen()
+    if not KOPFHOERER_PY:
+        return "an, aber kopfhoerer.py fehlt im Kern; hier bleibt alles still", True, False
+    if (isinstance(status, dict) and status.get("zustand") not in (None, "aus")
+            and "kopfhoerer" not in status):
+        return ("an, aber der laufende Dienst ist älter und spricht trotzdem; sprechen.sh "
+                "--beenden startet ihn neu", False, True)
+    if geraet is None:
+        return "an, das Ausgabegerät ist nicht bestimmbar; hier bleibt alles still", False, True
+    if geraet.get("hoerer") is not True:
+        return (f"an, {geraet.get('name')} ist kein Kopfhörer; hier bleibt alles still. Ist es "
+                "einer, hilft kopfhoerer geraet-an", False, True)
+    try:
+        umgeleitet = daempfen_modul().soundsource_laeuft()
+    # Breit: ein fehlendes oder kaputtes daempfen.py zeigt schon die Zeile Dämpfen
+    except Exception:
+        umgeleitet = False
+    if umgeleitet:
+        return (f"an, {geraet.get('name')}. SoundSource läuft: Leitet es Stimmwerk auf ein anderes "
+                "Gerät um, sieht der Schalter das nicht", False, True)
+    return f"an, {geraet.get('name')}", False, False
 
 
 def _ausreden_pruefen(ziel: str, status: dict | None) -> str | None:
@@ -5892,6 +6542,9 @@ def pruefen(als_json: bool = False) -> int:
     if mikrofon_an():
         text, problem, hinweis = _mikrofon_pruefen(ziel, status_hier)
         melden("Mikrofon", text, problem, hinweis)
+    if nur_kopfhoerer_an():
+        text, problem, hinweis = _kopfhoerer_pruefen(status_hier)
+        melden("Kopfhörer", text, problem, hinweis)
     ausreden = _ausreden_pruefen(ziel, status_hier)
     if ausreden is not None:
         melden("Ausreden", ausreden, hinweis=True)
@@ -6771,6 +7424,9 @@ def main() -> int:
     if sys.argv[1:2] == ["mikrofon"]:
         logging.basicConfig(stream=sys.stderr, level=logging.INFO, format="%(message)s")
         return mikrofon_befehl(sys.argv[2:])
+    if sys.argv[1:2] == ["kopfhoerer"]:
+        logging.basicConfig(stream=sys.stderr, level=logging.INFO, format="%(message)s")
+        return kopfhoerer_befehl(sys.argv[2:])
     if sys.argv[1:2] == ["ausreden"]:
         logging.basicConfig(stream=sys.stderr, level=logging.INFO, format="%(message)s")
         return ausreden_befehl(sys.argv[2:])
@@ -6812,6 +7468,15 @@ def main() -> int:
         if sys.argv[1] == "verlauf":
             return verlauf_befehl(sys.argv[2:])
         return nochmal_befehl(sys.argv[2:])
+    # Vor argparse wie die Projekte unten: Ein älterer Stand meldete sonst still Erfolg. Die
+    # Gerätewahl steht oft nur vor dem Stop-Hook in settings.json
+    if sys.argv[1:2] == ["nachhoeren"]:
+        lauf = sys.argv[2:3] == [NACHHOEREN_LAUF]
+        logging.basicConfig(stream=sys.stderr, level=logging.INFO,
+                            format=LOG_FORMAT if lauf else "%(message)s", datefmt=LOG_ZEIT)
+        konfig_anwenden(melden=False)
+        _aus_settings()
+        return nachhoeren_befehl(sys.argv[2:])
     # Projekte auf Zeit stumm: vor argparse, weil ein älterer Stand unbekannte Ereignisse still
     # mit Exit 0 übergeht und die App das von Erfolg nicht unterscheiden könnte
     if sys.argv[1:2] in (["projekte"], ["projekt-stumm"], ["projekt-laut"], ["projekt-solo"],
@@ -6838,6 +7503,10 @@ def main() -> int:
     parser.add_argument("ereignis", choices=["stop", "prompt", "start", "notification",
                                              "frage", "freigabe", "abbruch", "pruefen",
                                              "abspielen", "taste-stopp", "taste-stumm"])
+    if sys.argv[1:2] == ["taste-pause"]:
+        # Vor argparse wie nachhoeren: Ein älterer Stand meldete sonst still Erfolg
+        logging.basicConfig(stream=sys.stderr, level=logging.INFO, format="%(message)s")
+        return taste_pause()
     try:
         args = parser.parse_args()
     except SystemExit:
@@ -6972,13 +7641,23 @@ def main() -> int:
                 satz += solo_hinweis(projekt(eingabe))
             print(json.dumps({"decision": "block", "reason": satz}, ensure_ascii=False))
             return 0
+        if nachhoeren_aus_eingabe(prompt):
+            # Vor gesprochen_vergessen: Die Eingabe ist keine Antwort, und sonst fiele gerade das
+            # Verpasste dieser Sitzung aus der Liste
+            _aus_settings()
+            satz = f"Gesprächsmodus: {nachhoeren_starten()[1]}"
+            print(json.dumps({"decision": "block", "reason": satz}, ensure_ascii=False))
+            return 0
         # /sprechen ganz geht an Claude (sprechen.md, „Bei ganz“), außer niemand hörte die Antwort
         ganz = ganz_aus_eingabe(prompt)
         satz = ganz_sperre(prompt, sitzung, eingabe) if ganz else ""
         if satz:
             print(json.dumps({"decision": "block", "reason": satz}, ensure_ascii=False))
             return 0
-        gesprochen_vergessen(sitzung)
+        stoppwort = ist_stoppwort(prompt)
+        if not stoppwort:
+            # Ein Stoppwort beginnt keinen Zug; was hier verpasst ist, bleibt nachhörbar
+            gesprochen_vergessen(sitzung)
         angesagt_vergessen(sitzung)
         abgebrochen_vergessen(sitzung)
         ganz_vergessen(sitzung)
@@ -6992,7 +7671,6 @@ def main() -> int:
                 log.error("Modus nicht festgehalten: %s", e)
         # Eine neue Eingabe lässt die laufende Antwort zu Ende sprechen; die nächste reiht sich
         # dahinter ein. Nur ein Stoppwort oder SPRECHEN_UNTERBRECHEN=1 bricht ab
-        stoppwort = ist_stoppwort(prompt)
         if not stoppwort and (neu or modus_lesen(sitzung)) in ("an", "datei"):
             # Ist der Dienst nach dem Leerlauf beendet, lädt er das Modell, während Claude
             # schreibt, statt erst mit der Antwort

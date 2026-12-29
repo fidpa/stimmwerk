@@ -29,8 +29,8 @@ die es nicht mehr gibt (STOPP_PY). Unter macOS sieht F_GETLK eine flock-Sperre, 
 - Der Dienst sperrt schon vor dem Rechnen des ersten Satzes, rund 2,5 s vor dem ersten Ton
   (gemessen 05.12.2026). Bei ihm wartet die Wache deshalb VORLAUF Sekunden, außer der erste Ton
   liegt schon beim Player: Dann steht SPIELT in der Sperrdatei, und sie dämpft sofort.
-- Still ist, wenn der Dienst die Sperre in der Pause bei belegtem Mikrofon hält (mikrofon_belegt
-  in sprechdienst.zustand) und wenn ein Halter mit PID sie länger als SPERRE_ALTER hält: Der
+- Still ist, wenn der Dienst die Sperre in einer Pause hält (mikrofon_belegt oder pause in
+  sprechdienst.zustand) und wenn ein Halter mit PID sie länger als SPERRE_ALTER hält: Der
   hängt (abgerissene Verbindung) und gibt sie erst frei, wenn jemand anderes spielen will.
 - Zurück erst nach NACHLAUF Sekunden ohne Klang, damit die Musik zwischen Rückfrage und Antwort
   oder zwei Antworten nicht pumpt; dazwischen ist die Sperre kurz frei.
@@ -166,7 +166,9 @@ SICHERUNG = "daempfen.soundsource"
 SICHERUNG_SPERRE = "daempfen.soundsource.lock"
 SPERRE_HALTER = "dienst"  # wie in sprechdienst.py: der Dienst schreibt ein Wort statt einer PID
 SPIELT = "spielt"  # wie SPERRE_SPIELT in sprechdienst.py: der erste Ton liegt beim Player
-MIKROFON_BELEGT = "mikrofon_belegt"  # Feld der Zustandsdatei in der Pause bei belegtem Mikrofon
+# Felder der Zustandsdatei in der Pause bei belegtem Mikrofon und in der von Hand
+MIKROFON_BELEGT = "mikrofon_belegt"
+PAUSE_VON_HAND = "pause"
 
 RC_LAEUFT_SCHON = 3
 
@@ -1154,7 +1156,8 @@ class Wache:
             return False, ""
         teile = inhalt.split()
         if teile[:1] == [SPERRE_HALTER]:
-            return MIKROFON_BELEGT not in (self.zustand_quelle() or {}), inhalt
+            zustand = self.zustand_quelle() or {}
+            return MIKROFON_BELEGT not in zustand and PAUSE_VON_HAND not in zustand, inhalt
         if len(teile) >= 2 and teile[0].isdigit():
             try:
                 if self.wanduhr() - float(teile[1]) > SPERRE_ALTER:

@@ -149,6 +149,13 @@ class SoundSourceAttrappe:
 
 
 class Wache(unittest.TestCase):
+    def test_still_in_jeder_pause_des_dienstes(self):
+        self.halter = (True, f"{daempfen.SPERRE_HALTER} 1999999 500 {daempfen.SPIELT}")
+        self.assertTrue(self.wache.klingt()[0])
+        for feld in ("pause", "mikrofon_belegt"):
+            self.zustand = {"pid": 500, feld: {}}
+            self.assertFalse(self.wache.klingt()[0], feld)
+
     def setUp(self):
         weg_an(self)
         self.tmp = Path(tempfile.mkdtemp(prefix="daempfen"))
