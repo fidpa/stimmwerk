@@ -56,6 +56,8 @@ Schritt der Einrichtung ruft einen Befehl des Kerns auf und liest dessen JSON:
 | Menü „Stimme“ | `claude_sprechen.py einstellen SPRECHEN_STIMME=… --json` |
 | Menü „Tempo“ | `claude_sprechen.py einstellen SPRECHEN_TEMPO=… --json` |
 | Menü „Stumm“, „Stopp“, „Nochmal“ | `claude_sprechen.py taste-stumm`, `taste-stopp`, `nochmal` |
+| Rechtsklick oder ⌃-Klick auf das Symbol | `claude_sprechen.py taste-stopp`, das Menü bleibt zu |
+| Tastenkürzel | dieselben Befehle wie „Stopp“, „Pause“, „Nochmal“ und „Stumm“ im Menü; Anmeldung und Einstellungen ohne den Kern (`Tastenkuerzel.swift`) |
 | Menü „Pause“ und „Weiter“ | `claude_sprechen.py taste-pause`; der Titel aus der Zustandsdatei des Dienstes (Feld `pause`), was wartet, aus seinem Status |
 | Menü „Verpasstes nachhören“ | `claude_sprechen.py nachhoeren --json` für die Anzahl, ein Klick `nachhoeren` |
 | Menü „Stumm für“ | `claude_sprechen.py taste-stumm 5m` bis `taste-stumm 360m` |
@@ -119,6 +121,30 @@ mit einem Stand vor v0.34.0 kennt die Frist nicht und bleibt danach stumm, bis e
 dort spielt oder „Stumm“ es wieder laut schaltet. Zeigen die Hooks auf einen Klon, der die Dauer
 noch nicht kennt, meldet die App das, statt still nichts zu tun. Welche Geräte ssh nicht erreicht
 hat, zeigt das Menü nicht; das steht in `wiedergabe.log`.
+
+**Tastenkürzel:** „Tastenkürzel …“ öffnet ein Fenster mit einem Schalter (ab Werk aus) und je einem
+Kürzel für Stopp, Pause und Weiter, Nochmal und Stumm. Vorgeschlagen sind ⌃⌥⌘S, ⌃⌥⌘P, ⌃⌥⌘N und
+⌃⌥⌘M. Ein Klick auf ein Kürzel nimmt neue Tasten auf, ⎋ bricht ab, ⌫ oder das Kreuz entfernt es. Die
+Kürzel gelten in jedem Programm, solange die App läuft, und brauchen keine Freigabe in den
+Systemeinstellungen. Verlangt sind mindestens zwei der Tasten ⌃, ⌥ und ⌘ oder eine Funktionstaste, sonst
+fehlten in anderen Programmen Befehle wie ⌘C oder Zeichen wie @.
+
+Die App meldet die Kürzel exklusiv an (`RegisterEventHotKey` mit `kEventHotKeyExclusive`). Ohne das
+reagierten zwei Programme auf denselben Druck, und „Stumm“ höbe sich selbst auf. Was dabei gilt,
+gemessen am 30.12.2026 unter macOS 27.3.1:
+
+| Das Kürzel nutzt schon | Was geschieht |
+|---|---|
+| macOS selbst, etwa ⌃← | Das Fenster lehnt es ab und nennt den Ort in den Systemeinstellungen |
+| ein anderer Befehl der App | Das Fenster lehnt es ab und nennt ihn |
+| ein Programm, das es exklusiv angemeldet hat | Das Fenster lehnt es ab |
+| ein Programm, das es ohne diese Option angemeldet hat, etwa Alfred | Nur Stimmwerk reagiert, das andere Programm merkt es nicht. Bei der Aufnahme kommt ein solches Kürzel gar nicht im Fenster an, solange das andere Programm läuft; das betrifft die Vorschläge nicht, sie stehen schon da |
+
+Gilt ein Kürzel trotz Schalter nicht, etwa weil ein Programm es vor dem Start der App exklusiv
+angemeldet hat, zählt der Menüeintrag mit („Tastenkürzel … (1 ohne Wirkung)“), und das Fenster nennt den Grund. Beim Öffnen
+von Menü oder Fenster versucht die App es erneut. Gespeichert wird in den UserDefaults der App
+(`tastenkuerzelAn`, `tastenkuerzelBelegung`), als Platz auf der Tastatur: Nach einem Wechsel der
+Tastaturbelegung bleibt die Taste, und das Fenster zeigt ihr neues Zeichen.
 
 **Hängendes Core Audio:** Antwortet der Tondienst von macOS (coreaudiod) nicht, klingt auf dem Mac
 nichts mehr, und ein Neustart des Sprechdienstes hilft nicht. Der Dienst stellt das fest und
@@ -266,6 +292,7 @@ solche Pfade ebenfalls ab.
 | `Einrichtung.swift` | Fenster in fünf Schritten (SwiftUI) |
 | `Kern.swift` | Aufrufe des Kerns, Umgebung |
 | `Zustand.swift` | Zustandsdatei, Stummschalter, Status über den Socket |
+| `Tastenkuerzel.swift`, `TastenkuerzelFenster.swift` | systemweite Tastenkürzel: Anmeldung, Belegung und Prüfung; das Fenster dazu (SwiftUI). Geprüft von `tests/test_tastenkuerzel_app.py` |
 | `Symbol.swift` | Orgelpfeifen als Template-Bild |
 | `Texte.swift`, `Kennung.swift` | sichtbare Texte; Namen und Pfade, für den Port nach voicemill an einer Stelle |
 

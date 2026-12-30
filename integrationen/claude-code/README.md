@@ -917,8 +917,13 @@ an beiden Stellen, gilt auch für das Stoppwort das Präfix vor dem Stop-Hook.
 
 ## Tastenkürzel: Stopp, Nochmal und Stumm
 
-Befehle für Tastenkürzel auf dem Gerät, das spielt. Sie lesen kein stdin und brauchen nur
-`python3` (ab 3.9) und einen Klon dieses Repos auf dem Gerät:
+**Mit der Mac-App** genügt „Tastenkürzel …“ im Menü: Ein Fenster schaltet systemweite Kürzel für
+Stopp, Pause, Nochmal und Stumm ein und ändert sie (ab Werk aus, vorgeschlagen ⌃⌥⌘S, P, N und M). Ein
+Rechtsklick auf das Symbol in der Menüleiste stoppt ohne Kürzel. Einzelheiten stehen im
+[README der App](../../app/README.md#die-hülle-in-swift).
+
+Ohne die App gibt es Befehle für Tastenkürzel auf dem Gerät, das spielt. Sie lesen kein stdin und
+brauchen nur `python3` (ab 3.9) und einen Klon dieses Repos auf dem Gerät:
 
 | Befehl | Wirkung |
 |---|---|
@@ -953,7 +958,8 @@ Letzteres nur mit installierten Command Line Tools, sonst öffnet jeder Tastendr
 zur Installation. In den Einstellungen der App unter
 „Erweitert“ muss das Ausführen von Skripten erlaubt sein. `nochmal` ergänzt Homebrew selbst im
 PATH, weil die App ohne startet. Die Bezeichnungen in der Oberfläche können je nach macOS-Version
-abweichen.
+abweichen. Manche Programme verschlucken diese Kürzel, solange sie vorn sind, etwa T3 Code; die der
+Mac-App kommen dort an.
 
 **Linux mit GNOME:** Einstellungen, Tastatur, „Eigene Tastenkürzel“, mit demselben Befehl.
 

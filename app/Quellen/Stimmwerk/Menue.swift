@@ -114,6 +114,14 @@ final class Menue: NSObject, NSMenuDelegate {
     private var projekteSoloBis: Date?
     /// Projekt der Antwort, die gerade klingt, aus dem Status des Dienstes; leer, wenn keines
     private var sprechendesProjekt = ""
+    /// Systemweite Tastenkürzel (Tastenkuerzel.swift) und ihr Fenster
+    private let tastenkuerzel = Tastenkuerzel(speicher: .standard, anmeldung: CarbonAnmeldung())
+    private lazy var tastenkuerzelFenster = TastenkuerzelFenster(tastenkuerzel)
+    private lazy var tastenkuerzelEintrag = eintrag(Texte.tastenkuerzel(ohneWirkung: 0),
+                                                    #selector(tastenkuerzelZeigen),
+                                                    Kennung.symbolTastenkuerzel)
+    /// Meldungen, die offen sind oder gleich aufgehen
+    private var offeneMeldungen: Set<String> = []
     private lazy var anmeldeEintrag = eintrag(Texte.beiAnmeldung, #selector(anmeldungSchalten),
                                               Kennung.symbolAnmeldung)
 
@@ -126,6 +134,8 @@ final class Menue: NSObject, NSMenuDelegate {
         zustand.beobachten()
         symbolSetzen()
         item.menu = menueBauen()
+        rechtsklickBeobachten()
+        tastenkuerzel.starten { [weak self] in self?.kuerzelGedrueckt($0) }
         daempfer.geaendert = { [weak self] in self?.daempfenAnzeigen() }
         daempfer.abgleichen()
         kernBestimmen { hooks in
@@ -133,6 +143,21 @@ final class Menue: NSObject, NSMenuDelegate {
             if hooks.isEmpty && !UserDefaults.standard.bool(forKey: Kennung.einrichtungGezeigt) {
                 self.einrichten()
             }
+        }
+    }
+
+    /// Rechtsklick oder ⌃-Klick auf das Symbol stoppt, statt das Menü zu öffnen. Mit item.menu
+    /// öffnet macOS es bei jedem Klick; der Monitor nimmt den Klick vorher heraus, und der
+    /// Linksklick bleibt, wie er ist. Unter macOS 27.3.1 kommt auch der ⌃-Klick als
+    /// rightMouseDown an (gemessen am 30.12.2026); die Abfrage der Taste gilt für ältere Systeme
+    private func rechtsklickBeobachten() {
+        NSEvent.addLocalMonitorForEvents(matching: [.rightMouseDown, .leftMouseDown]) {
+            [weak self] ereignis in
+            let rechts = ereignis.type == .rightMouseDown || ereignis.modifierFlags.contains(.control)
+            guard let self, rechts, let fenster = self.item.button?.window,
+                  ereignis.window === fenster else { return ereignis }
+            self.stopp()
+            return nil
         }
     }
 
@@ -188,7 +213,9 @@ final class Menue: NSObject, NSMenuDelegate {
         projekteFuellen()
         menue.addItem(.separator())
         menue.addItem(pauseEintrag)
-        menue.addItem(eintrag(Texte.stopp, #selector(stopp), Kennung.symbolStopp))
+        let stoppEintrag = eintrag(Texte.stopp, #selector(stopp), Kennung.symbolStopp)
+        stoppEintrag.toolTip = Texte.stoppHilfe
+        menue.addItem(stoppEintrag)
         menue.addItem(eintrag(Texte.nochmal, #selector(nochmal), Kennung.symbolNochmal))
         menue.addItem(nachhoerenEintrag)
         menue.addItem(untermenue(NSMenuItem(title: Texte.verlauf, action: nil, keyEquivalent: ""),
@@ -212,7 +239,7 @@ final class Menue: NSObject, NSMenuDelegate {
         daempfungZeile = zeile
         menue.addItem(zeile)
         menue.addItem(kurzbefehleEintrag)
-        menue.addItem(mitteilungEintrag)
+        menue.addItem(.separator())
         let modusMenue = NSMenu()
         markeEintrag.toolTip = Texte.markeHilfe
         modusMenue.addItem(markeEintrag)
@@ -234,6 +261,8 @@ final class Menue: NSObject, NSMenuDelegate {
         menue.addItem(untermenue(NSMenuItem(title: Texte.gespraechsmodus, action: nil,
                                             keyEquivalent: ""),
                                  modusMenue, Kennung.symbolGespraechsmodus))
+        menue.addItem(tastenkuerzelEintrag)
+        menue.addItem(mitteilungEintrag)
         menue.addItem(dienstBeendenEintrag)
         menue.addItem(anmeldeEintrag)
         menue.addItem(protokollEintrag)
@@ -384,6 +413,9 @@ final class Menue: NSObject, NSMenuDelegate {
         coreAudioAnzeigen()
         mitteilung.erlaubnisLesen()
         anmeldeEintrag.state = SMAppService.mainApp.status == .enabled ? .on : .off
+        // Was beim letzten Mal belegt war, kann inzwischen frei sein
+        if !tastenkuerzel.fehler.isEmpty { tastenkuerzel.abgleichen() }
+        tastenkuerzelEintrag.title = Texte.tastenkuerzel(ohneWirkung: tastenkuerzel.fehler.count)
         let wahltaste = NSEvent.modifierFlags.contains(.option)
         dienstBeendenEintrag.isHidden = !wahltaste
         protokollEintrag.isHidden = !wahltaste
@@ -1118,7 +1150,7 @@ final class Menue: NSObject, NSMenuDelegate {
     /// binnen KURZBEFEHLE_RUNDE (daempfen.py) und meldet sie, dann verschwindet der Eintrag
     @objc private func kurzbefehleEinrichten() {
         guard !kurzbefehleLaeuft else { return }
-        melden(Texte.kurzbefehleTitel, Texte.kurzbefehleImport)
+        meldenUndWarten(Texte.kurzbefehleTitel, Texte.kurzbefehleImport)
         kurzbefehleLaeuft = true
         daempfenAnzeigen()
         hook(["daempfen", "kurzbefehle", "--json"]) { lauf in
@@ -1238,6 +1270,18 @@ final class Menue: NSObject, NSMenuDelegate {
 
     @objc private func stopp() { hook(["taste-stopp"]) }
     @objc private func nochmal() { hook(["nochmal"]) }
+
+    @objc private func tastenkuerzelZeigen() { tastenkuerzelFenster.zeigen() }
+
+    /// Ein Kürzel tut dasselbe wie der Eintrag im Menü
+    private func kuerzelGedrueckt(_ befehl: KuerzelBefehl) {
+        switch befehl {
+        case .stopp: stopp()
+        case .pause: pauseUmschalten()
+        case .nochmal: nochmal()
+        case .stumm: stummSchalten()
+        }
+    }
 
     @objc private func stimmeWaehlen(_ sender: NSMenuItem) {
         let name = sender.title
@@ -1382,7 +1426,7 @@ final class Menue: NSObject, NSMenuDelegate {
         alarm.addButton(withTitle: Texte.quelltext)
         NSApp.activate(ignoringOtherApps: true)
         if alarm.runModal() == .alertSecondButtonReturn {
-            NSWorkspace.shared.open(URL(string: "\(Kennung.repo)/releases/tag/v\(version)")!)
+            NSWorkspace.shared.open(URL(string: "\(Kennung.repo)/tree/v\(version)")!)
         }
     }
 
@@ -1419,7 +1463,20 @@ final class Menue: NSObject, NSMenuDelegate {
 
     @objc private func beenden() { NSApp.terminate(nil) }
 
+    /// Dieselbe Meldung kommt nur einmal, solange sie offen ist: Ein Kürzel lässt sich mehrmals
+    /// drücken, während sie wartet. Über den RunLoop statt sofort: Ein runModal im Block der
+    /// Hauptwarteschlange hielte die Ergebnisse der weiteren Aufrufe zurück, und sie meldeten
+    /// sich nach dem Schließen nacheinander. Verschiedene Meldungen folgen aufeinander
     private func melden(_ titel: String, _ text: String) {
+        guard offeneMeldungen.insert(titel + text).inserted else { return }
+        RunLoop.main.perform(inModes: [.default]) {
+            self.meldenUndWarten(titel, text)
+            self.offeneMeldungen.remove(titel + text)
+        }
+    }
+
+    /// Kehrt erst zurück, wenn die Meldung geschlossen ist
+    private func meldenUndWarten(_ titel: String, _ text: String) {
         let alarm = NSAlert()
         alarm.messageText = titel
         alarm.informativeText = text

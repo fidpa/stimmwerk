@@ -105,6 +105,9 @@ Wer zuhört, tut meist nebenbei etwas anderes. Jede Sekunde Sprechzeit kostet Au
 
 - **Meist ein bis drei Sätze, höchstens rund 60 Wörter**, das ist etwa eine halbe Minute. Mehr
   nur, wenn ausdrücklich eine ausführliche Erklärung gewünscht ist.
+- **Kurze Antwort, kurze Marke.** Ist die geschriebene Antwort nur ein paar Sätze lang, genügt meist
+  ein Satz mit dem Ergebnis: „Der Prompt ist aus dem Share gelöscht.“ Was nebenbei geprüft wurde und
+  in Ordnung ist, bleibt im Text.
 - **Das Ergebnis zuerst.** Danach nur, was jetzt zu wissen oder zu entscheiden ist. Herleitung,
   Einzelheiten und Belege bleiben im geschriebenen Teil; ein Hinweis wie „Die Einzelheiten
   stehen im Text“ genügt.
@@ -119,6 +122,9 @@ Wer zuhört, tut meist nebenbei etwas anderes. Jede Sekunde Sprechzeit kostet Au
 Die Marke ist gesprochene Sprache, kein vorgelesener Text. Maßstab: so, wie ein Kollege am
 Schreibtisch nebenan es sagen würde.
 
+- **Immer auf Deutsch,** auch wenn das Gespräch oder die für Claude eingestellte Sprache eine andere
+  ist, denn die Stimmen sprechen nur Deutsch. Das gilt auch für die Marke unter „Zwischendurch“. Die
+  geschriebene Antwort bleibt in ihrer Sprache.
 - **Kurze Sätze**, ein Gedanke je Satz, keine Schachtelsätze und keine Klammern. Die Stimme
   spricht Satz für Satz; ein Satz über etwa 25 Wörter klingt angestrengt.
 - **Gesprächston:** Du-Ansprache, ganze Sätze, gern „ich“ und „wir“. Kein Nominalstil, keine

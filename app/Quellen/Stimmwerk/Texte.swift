@@ -146,6 +146,7 @@ enum Texte {
     static let pauseKernZuAlt = "Die eingetragene Installation kennt die Pause noch nicht. "
         + "Aktualisiere sie oder stelle im Gesprächsmodus auf die App um."
     static let stopp = "Stopp"
+    static let stoppHilfe = "Geht auch mit einem Rechtsklick auf das Symbol in der Menüleiste"
     static let nochmal = "Nochmal"
     /// Mit der Anzahl, nil solange sie nicht gelesen ist
     static func nachhoeren(_ anzahl: Int?) -> String {
@@ -227,6 +228,36 @@ enum Texte {
     static let entfernen = "Entfernen …"
     static let dienstBeenden = "Dienst beenden"
     static let beiAnmeldung = "Bei Anmeldung starten"
+    /// Tastenkürzel: Menüeintrag, Fenster und Gründe, warum eines nicht geht
+    static func tastenkuerzel(ohneWirkung: Int) -> String {
+        ohneWirkung == 0 ? "Tastenkürzel …" : "Tastenkürzel … (\(ohneWirkung) ohne Wirkung)"
+    }
+    static let kuerzelTitel = "Tastenkürzel"
+    static let kuerzelEinschalten = "Tastenkürzel in jedem Programm nutzen"
+    static let pauseUndWeiter = "Pause und Weiter"
+    static let kuerzelKeines = "kein Kürzel"
+    static let kuerzelDruecken = "Tasten drücken …"
+    static func kuerzelAendern(_ befehl: String) -> String { "Kürzel für \(befehl) ändern" }
+    static func kuerzelLeeren(_ befehl: String) -> String { "Kürzel für \(befehl) entfernen" }
+    static let kuerzelVorschlaege = "Vorschläge wiederherstellen"
+    static let kuerzelHinweis = "Die Kürzel gelten, solange Stimmwerk in der Menüleiste läuft. "
+        + "Nutzt ein anderes Programm dasselbe Kürzel, reagiert meist nur noch Stimmwerk. "
+        + "Erkennen kann Stimmwerk das nicht."
+    static let kuerzelAufnahmeHinweis = "⎋ bricht ab, ⌫ entfernt das Kürzel. Kommt ein Druck "
+        + "hier nicht an, nutzt ihn schon ein anderes Programm oder macOS."
+    static let kuerzelZuWenig = "Nimm mindestens zwei der Tasten ⌃, ⌥ und ⌘ dazu, sonst fehlt das "
+        + "Kürzel in anderen Programmen. Funktionstasten gehen auch allein."
+    static func kuerzelDoppelt(_ befehl: String) -> String { "Schon vergeben für „\(befehl)“." }
+    static let kuerzelVonMacOS = "Das nutzt macOS selbst. Ändern lässt es sich in den "
+        + "Systemeinstellungen unter Tastatur > Tastaturkurzbefehle."
+    static let kuerzelBelegt = "Ein anderes Programm hat dieses Kürzel fest belegt."
+    static func kuerzelAbgelehnt(_ status: Int32) -> String {
+        "macOS nimmt dieses Kürzel nicht an (Fehler \(status))."
+    }
+    static let leertaste = "Leertaste"
+    /// Eine 5 im Ziffernblock ist eine andere Taste als die in der oberen Reihe
+    static func ziffernblock(_ zeichen: String) -> String { "\(zeichen) (Ziffernblock)" }
+    static func tasteNummer(_ nummer: UInt32) -> String { "Taste \(nummer)" }
     static let protokollOeffnen = "Protokoll öffnen"
     static let ueber = "Über Stimmwerk"
     static let updates = "Nach Updates suchen …"

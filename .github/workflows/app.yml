@@ -19,11 +19,11 @@ name: app
 on:
   pull_request:
     paths: [app/**, werkzeuge/**, integrationen/**, stimmen/**, sprechen.sh, requirements.txt,
-            .github/workflows/app.yml]
+            tests/*tastenkuerzel*, .github/workflows/app.yml]
   push:
     branches: [main]
     paths: [app/**, werkzeuge/**, integrationen/**, stimmen/**, sprechen.sh, requirements.txt,
-            .github/workflows/app.yml]
+            tests/*tastenkuerzel*, .github/workflows/app.yml]
   workflow_dispatch:
   workflow_call:
     inputs:
@@ -57,6 +57,10 @@ jobs:
         with:
           version: '0.13.10'
           enable-cache: false
+
+      # Swift-Test, den lint.yml unter Linux überspringt; meldet keine echten Kürzel an
+      - name: Tastenkürzel prüfen
+        run: python3 -m unittest -v tests.test_tastenkuerzel_app
 
       - name: Bauen und prüfen
         env:

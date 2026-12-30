@@ -61,10 +61,11 @@ jobs:
                       "$(grep -E '^soundfile==' requirements.txt)" \
                       "$(grep -E '^scipy==' requirements.txt)"
 
-      # Fünf Tests überspringen sich hier immer (vier brauchen mlx-audio: der Player unter der
+      # Sechs Tests überspringen sich hier immer (vier brauchen mlx-audio: der Player unter der
       # Sperre, die Rücknahme aus seinem Puffer für den Vorrang und zwei Proben des Streamings
-      # mit dem echten Player). Mehr heißt: Ein Test hat still eine Abhängigkeit verloren, und
-      # die CI prüft weniger, als sie zeigt.
+      # mit dem echten Player; die Tastenkürzel der Mac-App prüft app.yml auf einem Mac). Mehr
+      # heißt: Ein Test hat still eine Abhängigkeit verloren, und die CI prüft weniger, als sie
+      # zeigt.
       # shell: bash setzt pipefail. Ohne die Angabe zählte nur der Exit-Code von tee, und der Job
       # bliebe mit gescheiterten Tests grün
       - name: Run tests
@@ -72,8 +73,8 @@ jobs:
         run: |
           python -m unittest discover -s tests -v 2>&1 | tee ausgabe.txt
           uebersprungen="$(grep -oE 'skipped=[0-9]+' ausgabe.txt | cut -d= -f2 || true)"
-          if [ "${uebersprungen:-0}" -gt 5 ]; then
-            echo "::error::${uebersprungen} Tests übersprungen, erwartet höchstens 5"
+          if [ "${uebersprungen:-0}" -gt 6 ]; then
+            echo "::error::${uebersprungen} Tests übersprungen, erwartet höchstens 6"
             exit 1
           fi
 

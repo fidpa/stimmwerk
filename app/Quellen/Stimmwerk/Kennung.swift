@@ -74,6 +74,7 @@ enum Kennung {
     static let symbolDienstBeenden = "power"
     static let symbolCoreAudio = "arrow.clockwise"
     static let symbolCoreAudioMelden = "bell"
+    static let symbolTastenkuerzel = "keyboard"
     static let symbolAnmeldung = "person.crop.circle.badge.checkmark"
     static let symbolProtokoll = "doc.text"
     static let symbolUeber = "info.circle"
@@ -154,6 +155,12 @@ enum Kennung {
     /// UserDefaults: Mitteilung bei hängendem Core Audio an, und ob dieser Hänger gemeldet ist
     static let coreAudioMelden = "coreAudioMelden"
     static let coreAudioGemeldet = "coreAudioGemeldet"
+    /// UserDefaults: Schalter der Tastenkürzel (ab Werk aus) und ihre Belegung je Befehl; ohne
+    /// Belegung gelten die Vorschläge (KuerzelBefehl.vorschlag)
+    static let tastenkuerzelAn = "tastenkuerzelAn"
+    static let tastenkuerzelBelegung = "tastenkuerzelBelegung"
+    /// Vier Zeichen, an denen die App ihre Kürzel bei macOS erkennt („STWK“)
+    static let tastenkuerzelZeichen: UInt32 = 0x5354_574B
     /// Kennung der Mitteilung; eine neue ersetzt die alte
     static let coreAudioMitteilung = "core-audio"
     /// Rechter Rand der Spalte im Menü „Projekte“ (bis wann stumm, wann zuletzt gesprochen)

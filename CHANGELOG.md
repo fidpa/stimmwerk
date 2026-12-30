@@ -6,6 +6,36 @@ dokumentiert.
 Das Format orientiert sich an [Keep a Changelog](https://keepachangelog.com/de/1.1.0/),
 und dieses Projekt folgt [Semantic Versioning](https://semver.org/lang/de/).
 
+## [0.64.0] - 2026-12-30: Tastenkürzel in der Mac-App, Rechtsklick stoppt
+
+### Hinzugefügt
+
+- **Tastenkürzel in der Mac-App.** „Tastenkürzel …“ im Menü schaltet systemweite Kürzel für Stopp, Pause,
+  Nochmal und Stumm ein. Vorgeschlagen sind ⌃⌥⌘S, ⌃⌥⌘P, ⌃⌥⌘N und ⌃⌥⌘M, jedes lässt sich im selben Fenster
+  ändern oder entfernen. Ab Werk sind sie aus. Sie brauchen keine Freigabe in den Systemeinstellungen
+  und gehen auch, während T3 Code vorn ist, das die Kürzel der Kurzbefehle-App verschluckt.
+- Kürzel, die macOS oder ein anderer Befehl der App nutzt, lehnt das Fenster ab. Nutzt ein anderes
+  Programm dasselbe Kürzel, reagiert meist nur noch Stimmwerk; erkennen kann die App das nicht.
+- **Rechtsklick auf das Symbol stoppt.** Ein Rechtsklick oder ⌃-Klick auf das Symbol in der Menüleiste
+  beendet, was gerade klingt, ohne das Menü zu öffnen.
+
+### Geändert
+
+- **„Quelltext“ unter „Über Stimmwerk“ öffnet den Quelltext.** Der Link in der Mac-App führt jetzt zur
+  README und zu den Dateien der installierten Version statt zu deren Release-Seite.
+- **Das Menü der Mac-App trennt Sprechen und Einrichtung.** Zwischen den Schaltern für das Sprechen
+  („Antworten ausreden lassen“ bis „Andere Töne dämpfen“) und „Gesprächsmodus“, „Mitteilung, wenn Core
+  Audio hängt“ und „Bei Anmeldung starten“ steht jetzt eine Linie.
+- **Zu einer kurzen Antwort gehört eine kurze gesprochene Fassung.** Nach `sprechen.md` genügt bei einer
+  geschriebenen Antwort von ein paar Sätzen jetzt meist ein gesprochener Satz mit dem Ergebnis. Bisher
+  las Claude oft auch vor, was es nebenbei geprüft hatte.
+
+### Behoben
+
+- **Die gesprochene Fassung ist in jeder Sitzung deutsch.** `sprechen.md` sagte das nicht ausdrücklich.
+  In einem Gespräch in einer anderen Sprache konnte Claude die Sprechmarke in dieser Sprache schreiben,
+  und die deutsche Stimme las sie vor. Die geschriebene Antwort behält ihre Sprache.
+
 ## [0.63.0] - 2026-12-30: Alles ab einer Stelle im Verlauf abspielen
 
 ### Hinzugefügt
@@ -2210,6 +2240,7 @@ es die Referenz bei jedem Satz neu kodiert.
 - **Test der Hörfassung** mit einem selbst erzeugten Test-PDF und erwarteter Ausgabe von
   `hoerfassung.py` und `pruefen.py`, als eigener Job in der CI
 
+[0.64.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.64.0
 [0.63.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.63.0
 [0.62.1]: https://github.com/fidpa/stimmwerk/releases/tag/v0.62.1
 [0.62.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.62.0
