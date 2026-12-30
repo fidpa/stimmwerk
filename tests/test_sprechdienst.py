@@ -3539,6 +3539,32 @@ class FremderVerlauf(unittest.TestCase):
         self.assertEqual([(e["projekt"], e["text"]) for e in self._eintraege()],
                          [("Notizen", "Hallo.")])
 
+    def test_zwischensatz_ist_im_verlauf_gekennzeichnet(self):
+        # Beide Wege, die ein anderes Gerät nimmt: die Variable vor dem Aufruf und --zwischen.
+        # Dazu die drei Stellen, an denen der Aufruf den Eintrag schreibt
+        def aufruf(text, *optionen, umgebung=None, **ersatz):
+            argv = ["sprechdienst.py", "--liefern", "--quelle", "abc", *optionen, text]
+            ersatz = {"_projekt_stumm": False, "_solo_schweigt": False, **ersatz}
+            with unittest.mock.patch.object(sys, "argv", argv), \
+                    unittest.mock.patch.dict(os.environ, umgebung or {}), \
+                    unittest.mock.patch.object(self.s, "dienst_starten", return_value=True), \
+                    unittest.mock.patch.object(self.s, "empfangen", return_value=0), \
+                    unittest.mock.patch.multiple(self.s, **{
+                        name: unittest.mock.Mock(return_value=wert)
+                        for name, wert in ersatz.items()}):
+                self.s.main()
+
+        variable = {self.s.ZWISCHEN_VARIABLE: "1700000000000"}
+        aufruf("Antwort.")
+        aufruf("Variable.", umgebung=variable)
+        aufruf("Option.", "--zwischen", "1700000000000")
+        aufruf("Stumm.", umgebung={**variable, self.s.PROJEKT_VARIABLE: "x"}, _projekt_stumm=True)
+        aufruf("Solo.", umgebung={**variable, self.s.HERKUNFT_VARIABLE: "x"}, _solo_schweigt=True)
+        self.assertEqual({e["text"]: (e.get("zwischen", False), e["still"])
+                          for e in self._eintraege()},
+                         {"Antwort.": (False, ""), "Variable.": (True, ""), "Option.": (True, ""),
+                          "Stumm.": (True, "projekt"), "Solo.": (True, "solo")})
+
 
 @unittest.skipUnless(ABHAENGIG, "numpy und soundfile fehlen")
 class ProjektStumm(FremderVerlauf):
@@ -3561,6 +3587,7 @@ class ProjektStumm(FremderVerlauf):
     test_wiederholung_aus_dem_verlauf_kein_neuer_eintrag = None
     test_fehlendes_hook_skript_kostet_nur_den_eintrag = None
     test_liefern_schreibt_vor_dem_ton = None
+    test_zwischensatz_ist_im_verlauf_gekennzeichnet = None
 
     def _main(self, *argv: str, projekt: str | None = None):
         umgebung = {self.s.PROJEKT_VARIABLE: projekt} if projekt is not None else {}
@@ -3716,6 +3743,7 @@ class Solo(FremderVerlauf):
     test_wiederholung_aus_dem_verlauf_kein_neuer_eintrag = None
     test_fehlendes_hook_skript_kostet_nur_den_eintrag = None
     test_liefern_schreibt_vor_dem_ton = None
+    test_zwischensatz_ist_im_verlauf_gekennzeichnet = None
 
     def _main(self, *argv: str, **umgebung: str):
         with unittest.mock.patch.object(sys, "argv", ["sprechdienst.py", *argv]), \
@@ -3965,7 +3993,8 @@ class GanzerTon(unittest.TestCase):
                 # Daneben liegen auch Stummschalter, Solo und Lautstärke dieses Rechners
                 unittest.mock.patch.object(sprechdienst, "LETZTE_PCM", self.ordner / "letzte.pcm"),
                 unittest.mock.patch.object(sprechdienst, "ausgabe_waehlen", lambda: None),
-                unittest.mock.patch.object(sprechdienst, "fremden_auftrag_merken", lambda *_: ""),
+                unittest.mock.patch.object(sprechdienst, "fremden_auftrag_merken",
+                                           lambda *_, **__: ""),
                 unittest.mock.patch.object(sprechdienst.Dienst, "_mikrofon_laden", lambda _: None),
                 unittest.mock.patch.object(sprechdienst, "_dienst_prozess", self._starten),
                 unittest.mock.patch.object(qwen, "modell_laden", self._modell),

@@ -6,6 +6,29 @@ dokumentiert.
 Das Format orientiert sich an [Keep a Changelog](https://keepachangelog.com/de/1.1.0/),
 und dieses Projekt folgt [Semantic Versioning](https://semver.org/lang/de/).
 
+## [0.63.0] - 2026-12-30: Alles ab einer Stelle im Verlauf abspielen
+
+### Hinzugefügt
+
+- **Alles ab einer Stelle abspielen.** „Alles abspielen ab …“ im Menü „Verlauf“ der Mac-App oder
+  `claude_sprechen.py nachhoeren --ab N` (Nummer aus `verlauf`) spielt jede Antwort vom gewählten Eintrag
+  bis zum neuesten, die ältesten zuerst, auch schon gehörte. Das hilft, wenn du nur kurz weg warst: Bis
+  zu 30 Minuten ohne Eingabe gelten Antworten als gehört, und „Verpasstes nachhören“ findet sie nicht.
+- Zwischensätze, die Ansagen von Rückfragen, Freigaben und Abbrüchen und stille Projekte bleiben aus; der
+  Befehl nennt, wie viele Antworten aus stillen Projekten fehlen. Stopp und „Psst“ beenden alles. Gibt es
+  ab der Stelle nichts zu spielen, endet der Befehl mit Exit 1.
+
+### Geändert
+
+- **Das Protokoll unterscheidet beide Wege.** In `wiedergabe.log` steht „Nachhören“ oder „Abspielen ab
+  einer Stelle“.
+
+### Behoben
+
+- **Zwischensätze anderer Geräte sind im Verlauf gekennzeichnet.** Rechnet der Mac für ein anderes Gerät,
+  fehlte das bisher. War der Zwischensatz der neueste Eintrag, meldete `nochmal --ganz`, es gebe nur eine
+  Kurzfassung, statt die Antwort davor zu lesen. Ältere Einträge bleiben ohne Kennzeichen.
+
 ## [0.62.1] - 2026-12-30: Schnellere Hooks, Einrichtung in eigener Datei
 
 ### Geändert
@@ -2187,6 +2210,7 @@ es die Referenz bei jedem Satz neu kodiert.
 - **Test der Hörfassung** mit einem selbst erzeugten Test-PDF und erwarteter Ausgabe von
   `hoerfassung.py` und `pruefen.py`, als eigener Job in der CI
 
+[0.63.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.63.0
 [0.62.1]: https://github.com/fidpa/stimmwerk/releases/tag/v0.62.1
 [0.62.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.62.0
 [0.61.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.61.0

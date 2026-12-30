@@ -38,6 +38,9 @@ Usage (als Hook, Eingabe ist das Hook-JSON auf stdin; Einrichtung: README.md dan
     python3 integrationen/claude-code/claude_sprechen.py nachhoeren [--json]   spielt je Sitzung
         die letzte Antwort, wenn sie still blieb, weil niemand da oder das Gerät stumm war; mit
         --json nur die Liste; Exit 1, wenn es gerade nicht geht
+    python3 integrationen/claude-code/claude_sprechen.py nachhoeren --ab N | --ab-kennung ID
+        spielt alle Antworten ab diesem Eintrag des Verlaufs bis zur neuesten, auch schon gehörte;
+        Exit 1 auch, wenn es dort nichts zu spielen gibt
     python3 integrationen/claude-code/claude_sprechen.py taste-stumm  alle Geräte stumm oder laut
         (stumm mit SPRECHEN_STUMM_DAUER, wenn die Einstellungsdatei sie setzt)
     python3 integrationen/claude-code/claude_sprechen.py taste-stumm DAUER   alle Geräte stumm
@@ -150,6 +153,9 @@ steht in README.md daneben; hier nur das Nötigste zum Lesen des Codes:
   verpassten Antworten nacheinander spielt (nachhoeren_liste) und jede abwartet. Stopp, „Psst“
   und Stumm schreiben eine Marke (NACHHOEREN_STOPP), die ihn ganz beendet. Was zu Ende klang,
   verliert den Vermerk still. Was andere Rechner verpasst haben, steht nur in deren Verlauf.
+  Mit --ab N oder --ab-kennung ID spielt derselbe Prozess alles ab einer Stelle im Verlauf bis zu
+  dem Eintrag, der beim Start der neueste war (verlauf_ab), ohne Zwischensätze, feste Ansagen,
+  stumme Projekte und, was wegen Solo still ist.
 - /sprechen ganz geht an Claude (sprechen.md, „Bei ganz“) und ändert den Modus nicht; der
   Prompt-Hook fängt es ab, wo niemand die Antwort hörte (ganz_sperre).
 - /sprechen stumm und /sprechen laut (oder taste-stumm) legen die Datei STUMM neben player.lock
@@ -391,6 +397,7 @@ AUSWAHL_KENNZEICHEN = re.compile(r"\s*\((?:SC|MC)\)\s*$")
 # Median 29 s und hielten 40 % der Wartezeit in der Schlange (Backlog D, „Kürzere Rückfragen“);
 # eine längere Frage nennt nur ihr Thema aus dem Feld header (FRAGE_THEMA)
 FRAGE_GANZ_MAX = 120
+FRAGE_GANZ = "Claude fragt:"
 FRAGE_THEMA = "Claude fragt zu"
 FRAGE_MAX = 400  # Zeichen; eine längere Ansage hört niemand zu Ende, sie steht im Fenster
 FREIGABE_GRUND_MAX = 150  # Zeichen der Beschreibung, die eine Freigabe-Ansage mitspricht
@@ -429,6 +436,7 @@ LIMIT_TEXT = re.compile(r"hit your (5-hour|weekly) limit\s*\W\s*resets "
                         r"(?:([a-z]{3})[a-z]*\.? (\d{1,2}),? at )?"
                         r"(\d{1,2})(?::(\d{2}))?\s*([ap]m)\b", re.IGNORECASE)
 LIMIT_NAME = {"5-hour": "Das Fünf-Stunden-Limit", "weekly": "Das Wochenlimit"}
+LIMIT_ERREICHT = "ist erreicht. Es geht"
 MONATE = {"jan": "Januar", "feb": "Februar", "mar": "März", "apr": "April", "may": "Mai",
           "jun": "Juni", "jul": "Juli", "aug": "August", "sep": "September", "oct": "Oktober",
           "nov": "November", "dec": "Dezember"}
@@ -664,6 +672,9 @@ NACHHOEREN_WORTE = ("nachhören", "nachhoeren")  # /sprechen nachhören
 NACHHOEREN_EINE = "Eine verpasste Antwort."
 NACHHOEREN_MEHRERE = "{} verpasste Antworten."
 NACHHOEREN_PROJEKT = "Aus Projekt {}."
+# Dasselbe mit --ab, ab einer Stelle im Verlauf: Gehört sein können die Antworten schon
+VERLAUF_AB_EINE = "Eine Antwort aus dem Verlauf."
+VERLAUF_AB_MEHRERE = "{} Antworten aus dem Verlauf."
 # Aufträge, die über ssh von einem anderen Gerät kommen, schreibt sprechdienst.py auf dem Mac, der
 # rechnet, in dessen Verlauf. Ist der Aufrufer selbst ein Hook dieses Skripts, steht der Eintrag
 # schon hier; die Variable sagt das dem Kind, auch wenn Claude Code in einer ssh-Sitzung läuft.
@@ -4085,6 +4096,18 @@ def fester_teil(text: str) -> str:
     return max(treffer, key=len, default="")
 
 
+def nur_ansage(text: str) -> bool:
+    """Ob ein Text aus dem Verlauf nur eine feste Ansage ist (Rückfrage, Plan, Freigabe, Abbruch).
+    Sie steht dort, wenn ein anderes Gerät sie rechnen ließ oder Solo sie still hielt. Erkannt wird
+    sie am Text, das gilt auch für ältere Einträge. Steht eine Antwort davor, zählt der Eintrag als
+    Antwort, ebenso ERSATZ: Er steht für eine."""
+    if text in feste_saetze():
+        return text != ERSATZ
+    anfaenge = (RUECKFRAGE, FRAGE_GANZ, FRAGE_THEMA, *freigabe_anfaenge(),
+                *(f"{name} {LIMIT_ERREICHT}" for name in LIMIT_NAME.values()))
+    return text.startswith(tuple(f"{a} " for a in anfaenge))
+
+
 def ergebnis_optionen(ergebnis) -> list[str]:
     """Optionen für das sprechen.sh dieses Geräts, damit der Dienst die Ansage beendet, sobald das
     Ergebnis des Aufrufs im Transkript steht (sprechdienst.py --bis-ergebnis, ohne Kennung
@@ -4795,6 +4818,20 @@ def verlauf_spielen(eintrag: dict, text: str | None = None) -> int:
                     VERLAUF_QUELLE)
 
 
+def _verlauf_eintrag(eintraege: list[dict], nummer: int | None,
+                     kennung: str | None) -> dict | None:
+    """Eintrag mit dieser Kennung, sonst mit dieser Nummer (ab 1, neueste zuerst); None ohne."""
+    if kennung is not None:
+        return next((e for e in eintraege if e["kennung"] == kennung), None)
+    return eintraege[nummer - 1] if nummer and nummer <= len(eintraege) else None
+
+
+def _ohne_eintrag(eintraege: list[dict]) -> str:
+    """Satz, wenn _verlauf_eintrag nichts fand."""
+    return ("Diesen Eintrag gibt es im Verlauf nicht (mehr)" if eintraege
+            else "Der Verlauf ist leer")
+
+
 def nochmal_befehl(argumente: list[str]) -> int:
     """nochmal: ohne Argument die letzte Ausgabe dieses Geräts (letzte.pcm), mit N oder
     --kennung einen Eintrag des Verlaufs, neu vertont; mit --ganz die ganze Antwort des Eintrags
@@ -4830,13 +4867,9 @@ def nochmal_befehl(argumente: list[str]) -> int:
         # wegen Solo still blieb (sonst träfe es meist ein anderes Projekt)
         eintraege = [e for e in eintraege
                      if not e.get("zwischen") and e.get("still") != STILL_SOLO]
-    if args.kennung is not None:
-        eintrag = next((e for e in eintraege if e["kennung"] == args.kennung), None)
-    else:
-        eintrag = eintraege[args.nummer - 1] if args.nummer <= len(eintraege) else None
+    eintrag = _verlauf_eintrag(eintraege, args.nummer, args.kennung)
     if eintrag is None:
-        log.error("Der Verlauf ist leer" if not eintraege
-                  else "Diesen Eintrag gibt es im Verlauf nicht (mehr)")
+        log.error("%s", _ohne_eintrag(eintraege))
         return 1
     if not args.ganz:
         return verlauf_spielen(eintrag)
@@ -4890,6 +4923,33 @@ def nachhoeren_liste(jetzt: float | None = None) -> tuple[list[dict], int]:
     return verpasst[::-1], ausgelassen
 
 
+def verlauf_stelle(eintrag: dict) -> tuple[float, str]:
+    """Platz eines Eintrags in der Zeitfolge, wie verlauf_lesen sortiert."""
+    return eintrag["zeit"], eintrag["kennung"]
+
+
+def verlauf_ab(ab: tuple[float, str], bis: tuple[float, str],
+               jetzt: float | None = None) -> tuple[list[dict], int]:
+    """Antworten von ab bis bis (verlauf_stelle, beide eingeschlossen), älteste zuerst, auch schon
+    gespielte, und wie viele wegen eines stummen Projekts oder Solo ausgelassen sind. Zwischensätze
+    und feste Ansagen fehlen ohne Zählung. Verglichen werden Werte, deshalb darf der Eintrag an
+    einer der beiden Stellen inzwischen gelöscht sein. Ist der Verlauf nicht lesbar, OSError."""
+    jetzt = time.time() if jetzt is None else jetzt
+    stumme = projekte_stumm_lesen(jetzt)
+    antworten, ausgelassen = [], 0
+    for eintrag in reversed(verlauf_lesen()):
+        if (not ab <= verlauf_stelle(eintrag) <= bis or eintrag.get("zwischen")
+                or nur_ansage(eintrag["text"])):
+            continue
+        name = str(eintrag.get("projekt") or "")
+        if (eintrag.get("still") in (STILL_PROJEKT, STILL_SOLO)
+                or projekt_schluessel(name) in stumme or solo_schweigt(name, jetzt)):
+            ausgelassen += 1
+        else:
+            antworten.append(eintrag)
+    return antworten, ausgelassen
+
+
 def nachhoeren_beenden() -> None:
     """Für jeden Stopp, vor dem eigentlichen Stopp: Der laufende Prozess sieht die Marke und
     beendet sich samt seiner Ausgabe. Ohne je ein Nachhören gibt es nichts zu tun."""
@@ -4924,17 +4984,22 @@ def _nachhoeren_laeuft() -> bool:
     return False
 
 
-def _nachhoeren_vorspann(eintrag: dict, anzahl: int | None) -> str:
+def _nachhoeren_vorspann(eintrag: dict, anzahl: int | None, verlauf: bool = False,
+                         davor: str | None = None) -> str:
     """Was vor der Antwort klingt: vor der ersten die Anzahl, vor jeder ihr Projekt. Im Text
-    statt als --ansage, denn die spricht der Dienst nur beim Wechsel der Quelle."""
+    statt als --ansage, denn die spricht der Dienst nur beim Wechsel der Quelle. verlauf: Die
+    Antworten sind nicht verpasst, sondern ab einer Stelle im Verlauf gewählt. davor ist das
+    Projekt der zuletzt gespielten; bleibt es gleich, entfällt der Satz dazu."""
     teile = []
     if anzahl == 1:
-        teile.append(NACHHOEREN_EINE)
+        teile.append(VERLAUF_AB_EINE if verlauf else NACHHOEREN_EINE)
     elif anzahl is not None:
         wort = _zahlwort(anzahl) if anzahl < 60 else str(anzahl)
-        teile.append(NACHHOEREN_MEHRERE.format(wort[:1].upper() + wort[1:]))
-    name = projekt_anzeige(str(eintrag.get("projekt") or ""))
-    if name:
+        satz = VERLAUF_AB_MEHRERE if verlauf else NACHHOEREN_MEHRERE
+        teile.append(satz.format(wort[:1].upper() + wort[1:]))
+    projekt_name = str(eintrag.get("projekt") or "")
+    name = projekt_anzeige(projekt_name)
+    if name and projekt_name != davor:
         teile.append(NACHHOEREN_PROJEKT.format(name))
     return " ".join(teile)
 
@@ -4986,9 +5051,12 @@ def _nachhoeren_spielen(eintrag: dict, vorspann: str, beginn: int) -> str:
             return "abgebrochen"
 
 
-def _nachhoeren_lauf(beginn: int) -> int:
+def _nachhoeren_lauf(beginn: int, ab: tuple[float, str] | None = None,
+                     bis: tuple[float, str] | None = None) -> int:
     """Der Hintergrundprozess: spielt, bis nichts Verpasstes übrig ist, jemand stoppt oder eine
-    Antwort nicht zu Ende klang. Nur was zu Ende klang, gilt danach als gehört."""
+    Antwort nicht zu Ende klang. Nur was zu Ende klang, gilt danach als gehört. Mit ab und bis
+    spielt er stattdessen alle Antworten dieses Abschnitts (verlauf_ab)."""
+    art = "Nachhören" if ab is None else "Abspielen ab einer Stelle"  # fürs Protokoll
     with open(_nachhoeren_pfad(NACHHOEREN_SPERRE), "a", encoding="utf-8") as sperre:
         try:
             _sperren(sperre, 1)  # kurz hält sie auch, wer nur nachsieht (_nachhoeren_laeuft)
@@ -4998,28 +5066,55 @@ def _nachhoeren_lauf(beginn: int) -> int:
         # Gehört oder übergangen: Scheitert der Vermerk im Verlauf, klänge der Eintrag sonst endlos
         erledigt: set[str] = set()
         gespielt = 0
+        davor = None  # Projekt der zuletzt gespielten; beim Nachhören nennt jede Antwort ihres
         while not _nachhoeren_gestoppt(beginn):
-            offen = [e for e in nachhoeren_liste()[0] if e["kennung"] not in erledigt]
+            liste = nachhoeren_liste()[0] if ab is None or bis is None else verlauf_ab(ab, bis)[0]
+            offen = [e for e in liste if e["kennung"] not in erledigt]
             if not offen:
-                log.info("Nachhören fertig, %d Antwort(en) gespielt", gespielt)
+                log.info("%s fertig, %d Antwort(en) gespielt", art, gespielt)
                 return 0
             eintrag = offen[0]
-            vorspann = _nachhoeren_vorspann(eintrag, None if gespielt else len(offen))
+            vorspann = _nachhoeren_vorspann(eintrag, None if gespielt else len(offen),
+                                            ab is not None, davor)
             ausgang = _nachhoeren_spielen(eintrag, vorspann, beginn)
             if ausgang == "gespielt":
                 gespielt += 1
-                verlauf_still(eintrag["kennung"], "")
+                if ab is not None:
+                    davor = str(eintrag.get("projekt") or "")
+                # Nur mit Vermerk: Schreiben setzt die Änderungszeit neu, nach der der Verlauf
+                # aufräumt, und eine schon gehörte Antwort bliebe sonst länger liegen
+                if eintrag.get("still"):
+                    verlauf_still(eintrag["kennung"], "")
             elif ausgang != "projekt":
-                log.info("Nachhören endet nach %d Antwort(en): %s", gespielt, ausgang)
+                log.info("%s endet nach %d Antwort(en): %s", art, gespielt, ausgang)
                 return 0
             erledigt.add(eintrag["kennung"])
-        log.info("Nachhören gestoppt nach %d Antwort(en)", gespielt)
+        log.info("%s gestoppt nach %d Antwort(en)", art, gespielt)
         return 0
 
 
-def nachhoeren_starten() -> tuple[int, str]:
+def _nachhoeren_abschnitt(nummer: int | None, kennung: str | None
+                          ) -> tuple[str, list[dict], int, list[str]]:
+    """Was nachhoeren --ab spielt: Fehlersatz (sonst leer), Antworten, wie viele wegen eines
+    stummen Projekts oder Solo ausbleiben, und die Grenzen als Argumente für den
+    Hintergrundprozess. Er bekommt Zeit und Kennung statt der Nummer, denn die Nummern
+    verschieben sich mit jeder neuen Antwort. OSError, wenn der Verlauf nicht lesbar ist."""
+    eintraege = verlauf_lesen()
+    gewaehlt = _verlauf_eintrag(eintraege, nummer, kennung)
+    if gewaehlt is None:
+        return _ohne_eintrag(eintraege), [], 0, []
+    ab, bis = verlauf_stelle(gewaehlt), verlauf_stelle(eintraege[0])
+    antworten, ausgelassen = verlauf_ab(ab, bis)
+    return "", antworten, ausgelassen, [repr(ab[0]), ab[1], repr(bis[0]), bis[1]]
+
+
+def nachhoeren_starten(nummer: int | None = None,
+                       kennung: str | None = None) -> tuple[int, str]:
     """Nachhören im Hintergrund beginnen. Liefert Exit-Code und Satz für den Nutzer: 0 gestartet
-    oder nichts verpasst, 1 geht gerade nicht."""
+    oder nichts verpasst, 1 geht gerade nicht. Mit nummer oder kennung spielt es alles ab diesem
+    Eintrag des Verlaufs; ist dort nichts zu spielen, ist das 1, denn die Mac-App zeigt nur dann
+    den Satz."""
+    ab = nummer is not None or kennung is not None
     if stumm_seit() is not None:
         return 1, "Dieses Gerät ist stumm geschaltet, /sprechen laut hebt es auf"
     if dienst_pausiert():
@@ -5028,36 +5123,57 @@ def nachhoeren_starten() -> tuple[int, str]:
         return 1, grund
     if _nachhoeren_laeuft():
         return 1, "Das Nachhören läuft schon, Stopp beendet es"
+    grenzen: list[str] = []
     try:
-        verpasst, ausgelassen = nachhoeren_liste()
+        if ab:
+            fehler, antworten, ausgelassen, grenzen = _nachhoeren_abschnitt(nummer, kennung)
+            if fehler:
+                return 1, fehler
+        else:
+            antworten, ausgelassen = nachhoeren_liste()
     except OSError as e:
         return 1, f"Verlauf nicht lesbar: {e}"
     rest = ""
     if ausgelassen:
-        rest = (f" {ausgelassen} weitere aus stillen Projekten "
+        rest = (f" {ausgelassen}{' weitere' if antworten or not ab else ''} aus stillen Projekten "
                 f"{'bleibt' if ausgelassen == 1 else 'bleiben'} aus.")
-    if not verpasst:
-        return 0, "Nichts verpasst." + rest
+    if not antworten:
+        return (1, "Ab dieser Stelle gibt es nichts zu spielen." + rest) if ab else (
+            0, "Nichts verpasst." + rest)
     try:
         # Vor dem Start anlegen: Ohne die Datei schriebe ein Stopp keine Marke
         _nachhoeren_pfad(NACHHOEREN_SPERRE).parent.mkdir(parents=True, exist_ok=True)
         _nachhoeren_pfad(NACHHOEREN_SPERRE).touch()
         with open(wiedergabe_log(), "a", encoding="utf-8") as protokoll:
             subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "nachhoeren",
-                              NACHHOEREN_LAUF, str(time.time_ns())], stdin=subprocess.DEVNULL,
-                             stdout=subprocess.DEVNULL, stderr=protokoll, **_hintergrund())
+                              NACHHOEREN_LAUF, str(time.time_ns()), *grenzen],
+                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=protokoll,
+                             **_hintergrund())
     except OSError as e:
         return 1, f"Nachhören nicht startbar: {e}"
-    anzahl = "1 verpasste Antwort" if len(verpasst) == 1 else f"{len(verpasst)} verpasste Antworten"
+    zahl = len(antworten)
+    if ab:
+        name = projekt_anzeige(str(antworten[0].get("projekt") or ""))
+        return 0, (f"{zahl} {'Antwort' if zahl == 1 else 'Antworten'} ab "
+                   f"{_wann(antworten[0]['zeit'], time.time())} Uhr"
+                   f"{f' (Projekt {name})' if name else ''}, die älteste zuerst. "
+                   "Stopp beendet das Abspielen." + rest)
+    anzahl = "1 verpasste Antwort" if zahl == 1 else f"{zahl} verpasste Antworten"
     return 0, f"{anzahl}, die älteste zuerst. Stopp beendet das Nachhören." + rest
 
 
 def nachhoeren_befehl(argumente: list[str]) -> int:
-    """nachhoeren: verpasste Antworten spielen, kehrt sofort zurück; mit --json nur die Liste.
-    Exit 0, 1 wenn es nicht geht oder der Verlauf nicht lesbar ist, 2 bei falschem Aufruf. Mit
-    --json immer eine Zeile mit ok, damit die App leer von kaputt unterscheidet."""
+    """nachhoeren: verpasste Antworten spielen, kehrt sofort zurück; mit --json nur die Liste, mit
+    --ab N oder --ab-kennung ID alle Antworten ab diesem Eintrag des Verlaufs. Exit 0, 1 wenn es
+    nicht geht, der Verlauf nicht lesbar ist oder es ab der Stelle nichts zu spielen gibt, 2 bei
+    falschem Aufruf. Mit --json immer eine Zeile mit ok, damit die App leer von kaputt
+    unterscheidet."""
     if argumente[:1] == [NACHHOEREN_LAUF] and argumente[1:] and argumente[1].isdigit():
+        grenzen = argumente[2:6]
         try:
+            if len(grenzen) == 4:
+                return _nachhoeren_lauf(int(argumente[1]), (float(grenzen[0]), grenzen[1]),
+                                        (float(grenzen[2]), grenzen[3]))
             return _nachhoeren_lauf(int(argumente[1]))
         except OSError as e:
             log.error("Nachhören gescheitert: %s", e)
@@ -5065,11 +5181,18 @@ def nachhoeren_befehl(argumente: list[str]) -> int:
     parser = argparse.ArgumentParser(prog="claude_sprechen.py nachhoeren",
                                      description="verpasste Antworten nachhören, je Sitzung die "
                                                  "letzte, die älteste zuerst")
-    parser.add_argument("--json", action="store_true",
+    gruppe = parser.add_mutually_exclusive_group()
+    gruppe.add_argument("--json", action="store_true",
                         help="nichts spielen, nur die Liste als JSON")
+    gruppe.add_argument("--ab", type=int, metavar="N",
+                        help="statt der verpassten alle Antworten ab Eintrag N des Verlaufs bis "
+                             "zur neuesten, auch schon gehörte")
+    gruppe.add_argument("--ab-kennung", metavar="ID", help="wie --ab, mit der Kennung")
     args = parser.parse_args(argumente)
+    if args.ab is not None and args.ab < 1:
+        parser.error("die Nummer beginnt bei 1")
     if not args.json:
-        rc, satz = nachhoeren_starten()
+        rc, satz = nachhoeren_starten(args.ab, args.ab_kennung)
         print(satz, file=sys.stderr if rc else sys.stdout)
         return rc
     try:
@@ -5147,7 +5270,7 @@ def frage_satz(eingabe: dict) -> str:
              for o in optionen if isinstance(o, dict)]
     lesbar = bool(namen) and len(namen) <= len(ORDNUNGSZAHLEN) and all(namen)
     if len(frage) <= FRAGE_GANZ_MAX:
-        teile = [f"Claude fragt: {_mit_punkt(frage)}"]
+        teile = [f"{FRAGE_GANZ} {_mit_punkt(frage)}"]
     else:
         thema = _sprechbar(erste.get("header")).rstrip(".:")
         if not thema and not lesbar:
@@ -5280,7 +5403,7 @@ def _limit_satz(text: str) -> str:
     stunde = stunde % 12 + (12 if tageszeit.lower() == "pm" else 0)
     uhr = "ein" if stunde == 1 else _zahlwort(stunde)
     zeit = f"{uhr} Uhr {_zahlwort(minute)}" if minute else f"{uhr} Uhr"
-    return f"{LIMIT_NAME[art.lower()]} ist erreicht. Es geht {datum}um {zeit} weiter."
+    return f"{LIMIT_NAME[art.lower()]} {LIMIT_ERREICHT} {datum}um {zeit} weiter."
 
 
 def abbruch_fehler(eingabe: dict) -> str:

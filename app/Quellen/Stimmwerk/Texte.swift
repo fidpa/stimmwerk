@@ -166,6 +166,13 @@ enum Texte {
     static let verlaufNichtLesbar = "Verlauf nicht lesbar"
     static let verlaufOhneAntwort = "Die eingetragene Installation kennt noch keinen Verlauf. "
         + "Aktualisiere sie oder stelle im Gesprächsmodus auf die App um."
+    static let verlaufAb = "Alles abspielen ab …"
+    static let verlaufAbHilfe = "Spielt alle Antworten von der gewählten bis zur neuesten, auch "
+        + "schon gehörte. Zwischensätze, Ansagen und stille Projekte bleiben aus. Stopp beendet es."
+    static let verlaufAbLaeuft = "Es läuft schon eine Wiedergabe mehrerer Antworten, Stopp beendet "
+        + "sie."
+    static let verlaufAbKernZuAlt = "Die eingetragene Installation kann noch nicht ab einer Stelle "
+        + "abspielen. Aktualisiere sie oder stelle im Gesprächsmodus auf die App um."
     /// Eintrag im Menü Verlauf: Zeit, Projekt und Anfang des Textes; vermerk sagt, warum die
     /// Antwort nicht klang (nichtGespielt: stumm, kein Gerät in Benutzung; projektStumm), leer,
     /// wenn sie klang. Als einfacher Text für VoiceOver, das Menü zeigt dieselben Teile

@@ -3920,6 +3920,191 @@ class Nachhoeren(unittest.TestCase):
         pfade = list(self.tmp.rglob("wiedergabe.log"))
         return pfade[0].read_text(encoding="utf-8") if pfade else ""
 
+    # --- ab einer Stelle im Verlauf (--ab, --ab-kennung) ---
+
+    def _ab(self, *argumente: str) -> list[str]:
+        """nachhoeren mit diesen Argumenten, bis der Lauf endet; liefert, was gesprochen wurde."""
+        self.protokoll.unlink(missing_ok=True)
+        lauf = self._lauf("nachhoeren", *argumente)
+        self.assertEqual(lauf.returncode, 0, lauf.stderr)
+        self.start = lauf.stdout
+        self._bis(lambda: "Abspielen ab einer Stelle fertig" in self._log(), "der Lauf endete nicht")
+        for pfad in self.tmp.rglob("wiedergabe.log"):
+            pfad.write_text("", encoding="utf-8")
+        self._zu_ende()
+        return self._gesprochen()
+
+    def test_ab_spielt_alles_ab_der_stelle_auch_gehoertes(self):
+        self._verpasst("notizen", "Davor.", vor=500, still="")
+        erste = self._verpasst("notizen", "Eins.", vor=400, still="")
+        self._verpasst("notizen", "Zwei.", vor=300, still="")
+        self._verpasst("dta-agent", "Drei.", vor=200, still="stumm")
+        self._verpasst("notizen", "Vier.", vor=100, still="")
+        # Das Projekt nur beim ersten und beim Wechsel
+        erwartet = ["Vier Antworten aus dem Verlauf. Aus Projekt Notizen. Eins.", "Zwei.",
+                    "Aus Projekt Dta agent. Drei.", "Aus Projekt Notizen. Vier."]
+        self.assertEqual(self._ab("--ab", "4"), erwartet)
+        self.assertTrue(self.start.startswith("4 Antworten ab "), self.start)
+        self.assertIn("(Projekt Notizen)", self.start)
+        self.assertIn("--quelle nachhoeren", self.protokoll.read_text(encoding="utf-8"))
+        self.assertEqual(self._ab("--ab-kennung", erste), erwartet)
+        self.assertEqual(self._ab("--ab", "1"),
+                         ["Eine Antwort aus dem Verlauf. Aus Projekt Notizen. Vier."])
+        self.assertTrue(self.start.startswith("1 Antwort ab "), self.start)
+
+    def test_ab_laesst_zwischensaetze_und_ansagen_aus(self):
+        import claude_sprechen as c
+        ansagen = ["Claude wartet auf deine Freigabe.", "Claude möchte den Plan freigeben lassen.",
+                   "Claude hat eine Frage an dich. Erstens: Ja. Zweitens: Nein.",
+                   "Claude fragt: Weiter? Erstens: Ja. Zweitens: Nein.",
+                   "Claude fragt zu Rückweg. Erstens: Ja. Zweitens: Nein.",
+                   "Claude wartet auf deine Freigabe für einen Befehl: Tests starten.",
+                   "Das Wochenlimit ist erreicht. Es geht um fünf Uhr weiter.",
+                   c.ABBRUCH_SONST, c.ABBRUCH_SAETZE["server_error"]]
+        antworten = [c.ERSATZ, "Alles grün. Claude fragt: Weiter? Erstens: Ja.",
+                     "Claude wartet auf deine Freigabe, sagt der Test.", "Claude fragt zurück."]
+        self.assertEqual([t for t in ansagen + antworten if c.nur_ansage(t)], ansagen)
+        self._verpasst("a", "Ich schaue nach.", vor=900, still="", zwischen=True)
+        for i, text in enumerate(ansagen + antworten):
+            self._verpasst("a", text, vor=800 - i, still="")
+        # Der gewählte Eintrag ist ein Zwischensatz: Es beginnt beim nächsten jüngeren
+        gesprochen = self._ab("--ab", str(1 + len(ansagen + antworten)))
+        self.assertEqual(gesprochen, [
+            f"Vier Antworten aus dem Verlauf. Aus Projekt A. {antworten[0]}", *antworten[1:]])
+
+    def test_ab_erkennt_was_der_hook_wirklich_ansagt(self):
+        # Gegen die Funktionen, die die Ansagen bauen, damit ein neuer Wortlaut hier auffällt
+        import claude_sprechen as c
+        optionen = [{"label": "Ja"}, {"label": "Nein"}]
+        for frage in ({"question": "Weiter?", "header": "Weg", "options": optionen},
+                      {"question": "Lang " * 40, "header": "Weg", "options": optionen},
+                      {"question": "Lang " * 40, "header": "", "options": optionen}, {}):
+            satz = c.frage_satz({"tool_name": "AskUserQuestion",
+                                 "tool_input": {"questions": [frage]}})
+            self.assertTrue(satz and c.nur_ansage(satz), satz)
+        for werkzeug in ("Bash", "Write", "mcp__x__y", "Unbekannt"):
+            for grund in ("", "Tests starten"):
+                eingabe = {"tool_name": werkzeug, "tool_input": {"description": grund}}
+                satz = c.freigabe_satz(eingabe)
+                self.assertTrue(satz and c.nur_ansage(satz), satz)
+        limit = "You've hit your {} limit · resets 11:40pm (Europe/Berlin)"
+        for art in ("5-hour", "weekly"):
+            satz = c.abbruch_satz({"error": "rate_limit",
+                                   "last_assistant_message": limit.format(art)})
+            self.assertIn("weiter", satz)
+            self.assertTrue(c.nur_ansage(satz), satz)
+
+    def test_ab_laesst_stille_projekte_aus_und_nennt_die_zahl(self):
+        self._verpasst("stumm", "Jetzt stumm.", vor=500, still="")
+        self._verpasst("damals", "War stumm.", vor=400, still="projekt")
+        self._verpasst("solo", "Nicht im Solo.", vor=300, still="solo")
+        self._verpasst("a", "Hörbar.", vor=200, still="")
+        (self.cache / "stumm-projekte").write_text(f"{int(time.time()) + 600}\tstumm\n",
+                                                   encoding="utf-8")
+        self.assertEqual(self._ab("--ab", "4"),
+                         ["Eine Antwort aus dem Verlauf. Aus Projekt A. Hörbar."])
+        self.assertIn("3 weitere aus stillen Projekten bleiben aus", self.start)
+        # Solo jetzt: Alles andere bleibt aus
+        (self.cache / "stumm-projekte").unlink()
+        (self.cache / "solo-projekte").write_text(f"{int(time.time()) + 600}\tstumm\n",
+                                                  encoding="utf-8")
+        self.assertEqual(self._ab("--ab", "4"),
+                         ["Eine Antwort aus dem Verlauf. Aus Projekt Stumm. Jetzt stumm."])
+
+    def test_ab_ohne_etwas_zu_spielen_ist_exit_1(self):
+        self.assertEqual(self._lauf("nachhoeren", "--ab", "1").returncode, 1)  # leerer Verlauf
+        self._verpasst("a", "War stumm.", vor=300, still="projekt")
+        self._verpasst("a", "Claude wartet auf deine Freigabe.", vor=200, still="")
+        lauf = self._lauf("nachhoeren", "--ab", "2")
+        self.assertEqual((lauf.returncode, lauf.stdout), (1, ""))
+        self.assertIn("nichts zu spielen. 1 aus stillen Projekten bleibt aus", lauf.stderr)
+        lauf = self._lauf("nachhoeren", "--ab", "1")
+        self.assertEqual(lauf.returncode, 1)
+        self.assertNotIn("stillen Projekten", lauf.stderr)
+        self.assertEqual(self._gesprochen(), [])
+
+    def test_ab_falscher_aufruf_und_unbekannter_eintrag(self):
+        kennung = self._verpasst("a", "Eins.")
+        for falsch in (("--ab", "0"), ("--ab", "-1"), ("--ab", "x"), ("--ab",),
+                       ("--ab", "1", "--json"), ("--ab-kennung", kennung, "--json"),
+                       ("--ab", "1", "--ab-kennung", kennung)):
+            with self.subTest(falsch=falsch):
+                self.assertEqual(self._lauf("nachhoeren", *falsch).returncode, 2)
+        # Exit 2 hieße in der App „Installation zu alt“
+        for unbekannt in (("--ab", "2"), ("--ab-kennung", "1-1"), ("--ab-kennung", "../x"),
+                          ("--ab-kennung", "")):
+            with self.subTest(unbekannt=unbekannt):
+                lauf = self._lauf("nachhoeren", *unbekannt)
+                self.assertEqual(lauf.returncode, 1)
+                self.assertIn("gibt es im Verlauf nicht", lauf.stderr)
+        self.assertEqual(self._gesprochen(), [])
+
+    def _ab_im_prozess(self, spielen, ab: str, bis: str) -> list[tuple[str, str]]:
+        """_nachhoeren_lauf im Testprozess; spielen(eintrag) liefert den Ausgang."""
+        import claude_sprechen as c
+        gespielt = []
+
+        def ersatz(eintrag, vorspann, beginn):
+            gespielt.append((vorspann, eintrag["text"]))
+            return spielen(eintrag)
+
+        with mock.patch.dict(os.environ, self.env), \
+                mock.patch.object(c, "_nachhoeren_spielen", ersatz):
+            stellen = {e["kennung"]: c.verlauf_stelle(e) for e in c.verlauf_lesen()}
+            (self.cache / c.NACHHOEREN_SPERRE).touch()
+            self.assertEqual(c._nachhoeren_lauf(time.time_ns(), stellen[ab], stellen[bis]), 0)
+        return gespielt
+
+    def test_ab_endet_beim_neuesten_eintrag_des_starts(self):
+        # Was währenddessen dazukommt, spricht von selbst; gelöschte Grenzen stören nicht
+        erste = self._verpasst("a", "Eins.", vor=300, still="")
+        self._verpasst("a", "Zwei.", vor=200, still="")
+        letzte = self._verpasst("a", "Drei.", vor=100, still="")
+        ordner = self.cache / "verlauf"
+
+        def spielen(eintrag):
+            if eintrag["text"] == "Eins.":
+                self._verpasst("a", "Neu.", vor=0, still="")
+                (ordner / f"{erste}.json").unlink()
+                (ordner / f"{letzte}.json").unlink()
+            return "gespielt"
+
+        self.assertEqual([t for _, t in self._ab_im_prozess(spielen, erste, letzte)],
+                         ["Eins.", "Zwei."])
+
+    def test_ab_stopp_zwischen_zwei_eintraegen(self):
+        import claude_sprechen as c
+        erste = self._verpasst("a", "Eins.", vor=200, still="")
+        letzte = self._verpasst("a", "Zwei.", vor=100, still="")
+
+        def spielen(eintrag):
+            c.nachhoeren_beenden()
+            return "gespielt"
+
+        self.assertEqual([t for _, t in self._ab_im_prozess(spielen, erste, letzte)], ["Eins."])
+
+    def test_ab_projekt_nach_einem_ausgelassenen(self):
+        # Verwirft der rechnende Rechner die Antwort dazwischen, gilt das Projekt davor weiter
+        erste = self._verpasst("a", "Eins.", vor=300, still="")
+        self._verpasst("b", "Stumm.", vor=200, still="")
+        letzte = self._verpasst("a", "Drei.", vor=100, still="")
+        gespielt = self._ab_im_prozess(
+            lambda e: "projekt" if e["text"] == "Stumm." else "gespielt", erste, letzte)
+        self.assertEqual(gespielt, [("Drei Antworten aus dem Verlauf. Aus Projekt A.", "Eins."),
+                                    ("Aus Projekt B.", "Stumm."), ("", "Drei.")])
+
+    def test_ab_schreibt_nur_eintraege_mit_vermerk_neu(self):
+        # Das Aufräumen zählt ab der Änderungszeit
+        gehoert = self._verpasst("a", "Eins.", vor=300, still="")
+        verpasst = self._verpasst("a", "Zwei.", vor=200, still="kein-geraet")
+        pfade = [self.cache / "verlauf" / f"{k}.json" for k in (gehoert, verpasst)]
+        for pfad in pfade:
+            os.utime(pfad, (1_000_000_000, 1_000_000_000))
+        self._ab_im_prozess(lambda e: "gespielt", gehoert, verpasst)
+        self.assertEqual(pfade[0].stat().st_mtime, 1_000_000_000)
+        self.assertGreater(pfade[1].stat().st_mtime, 1_000_000_000)
+        self.assertEqual(self._still(verpasst), "")
+
 
 class Stummschalter(unittest.TestCase):
     """/sprechen stumm und laut über ein falsches ssh, das den Befehl mit HOME unter

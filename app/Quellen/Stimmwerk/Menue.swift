@@ -91,6 +91,8 @@ final class Menue: NSObject, NSMenuDelegate {
     /// Verpasste Antworten nachhören; der Titel nennt die Anzahl aus nachhoeren --json
     private lazy var nachhoerenEintrag = eintrag(Texte.nachhoeren(nil), #selector(nachhoeren),
                                                  Kennung.symbolNachhoeren)
+    /// Ob gerade ein Lauf von nachhoeren spielt, auch einer ab einer Stelle im Verlauf
+    private var nachhoerenAktiv = false
     private let verlaufMenue = NSMenu()
     /// Zuletzt gelesener Verlauf (verlauf --json): Das Menü zeigt ihn sofort und baut das
     /// Untermenü nur neu, wenn sich etwas änderte; sonst sprängen die Einträge unter dem
@@ -416,6 +418,10 @@ final class Menue: NSObject, NSMenuDelegate {
                 return
             }
             let laeuft = json["laeuft"] as? Bool == true
+            if laeuft != self.nachhoerenAktiv {
+                self.nachhoerenAktiv = laeuft
+                self.verlaufFuellen()
+            }
             self.nachhoerenEintrag.title = laeuft ? Texte.nachhoerenLaeuft
                 : Texte.nachhoeren(liste.count)
             self.nachhoerenEintrag.toolTip = Texte.nachhoerenHilfe(
@@ -492,6 +498,41 @@ final class Menue: NSObject, NSMenuDelegate {
         return titel
     }
 
+    /// Eintrag aus verlauf --json als Menüeintrag; die Kennung liegt in representedObject. Ohne
+    /// vermerk steht dort, warum die Antwort still blieb
+    private func verlaufZeile(_ e: [String: Any], _ aktion: Selector,
+                              vermerk eigener: String? = nil) -> NSMenuItem {
+        let wann = e["wann"] as? String ?? "", projekt = e["projekt"] as? String ?? ""
+        let anfang = e["anfang"] as? String ?? ""
+        let still = e["still"] as? String ?? ""
+        let vermerk = eigener ?? (still.isEmpty ? ""
+            : still == Kennung.stillProjekt ? Texte.projektStumm
+            : still == Kennung.stillSolo ? Texte.projektNichtImSolo : Texte.nichtGespielt)
+        let zeile = eintrag(Texte.verlaufEintrag(wann: wann, projekt: projekt, anfang: anfang,
+                                                 vermerk: vermerk), aktion)
+        zeile.attributedTitle = Menue.verlaufTitel(wann: wann, projekt: projekt, anfang: anfang,
+                                                   vermerk: vermerk)
+        zeile.representedObject = e["kennung"] as? String
+        zeile.toolTip = e["text"] as? String
+        return zeile
+    }
+
+    /// „Alles abspielen ab …“: dieselben Einträge, ein Klick spielt von dort bis zum neuesten.
+    /// Grau ohne Untermenü, solange ein Lauf spielt oder kein Verlauf dasteht
+    private func verlaufAbEintrag() -> NSMenuItem {
+        let e = NSMenuItem(title: Texte.verlaufAb, action: nil, keyEquivalent: "")
+        e.toolTip = nachhoerenAktiv ? Texte.verlaufAbLaeuft : Texte.verlaufAbHilfe
+        guard let verlauf, !verlauf.isEmpty, verlaufFehler == nil, !nachhoerenAktiv else {
+            return e
+        }
+        let menue = NSMenu()
+        for antwort in verlauf {
+            menue.addItem(verlaufZeile(antwort, #selector(verlaufAbSpielen(_:))))
+        }
+        e.submenu = menue
+        return e
+    }
+
     /// Nie leer: Ein leeres Untermenü schließt sich sofort
     private func verlaufFuellen() {
         verlaufMenue.removeAllItems()
@@ -506,38 +547,18 @@ final class Menue: NSObject, NSMenuDelegate {
         if let verlauf {
             if verlauf.isEmpty && verlaufFehler == nil { grau(Texte.verlaufLeer) }
             for e in verlauf {
-                let wann = e["wann"] as? String ?? "", projekt = e["projekt"] as? String ?? ""
-                let anfang = e["anfang"] as? String ?? ""
-                let still = e["still"] as? String ?? ""
-                let vermerk = still.isEmpty ? ""
-                    : still == Kennung.stillProjekt ? Texte.projektStumm
-                    : still == Kennung.stillSolo ? Texte.projektNichtImSolo : Texte.nichtGespielt
-                let item = eintrag(Texte.verlaufEintrag(wann: wann, projekt: projekt,
-                                                        anfang: anfang, vermerk: vermerk),
-                                   #selector(verlaufSpielen(_:)))
-                item.attributedTitle = Menue.verlaufTitel(wann: wann, projekt: projekt,
-                                                          anfang: anfang, vermerk: vermerk)
-                item.representedObject = e["kennung"] as? String
+                let item = verlaufZeile(e, #selector(verlaufSpielen(_:)))
                 verlaufMenue.addItem(item)
                 // Ein älterer Kern liefert kein Feld ganz: dann keine Alternative
-                guard let ganz = e["ganz"] as? Bool else {
-                    item.toolTip = e["text"] as? String
-                    continue
-                }
+                guard let ganz = e["ganz"] as? Bool else { continue }
                 item.toolTip = [e["text"] as? String, Texte.ganzTipp].compactMap { $0 }
                     .joined(separator: "\n\n")
                 // Alternative direkt dahinter, sichtbar, solange ⌥ gedrückt ist. Ohne ganze
                 // Antwort grau, damit ⌥ nicht wortlos nichts tut
                 let anders = ganz ? Texte.ganzVorlesen : Texte.nurKurzfassung
-                let alternative = eintrag(Texte.verlaufEintrag(wann: wann, projekt: projekt,
-                                                               anfang: anfang, vermerk: anders),
-                                          #selector(verlaufGanz(_:)))
-                alternative.attributedTitle = Menue.verlaufTitel(wann: wann, projekt: projekt,
-                                                                 anfang: anfang, vermerk: anders)
+                let alternative = verlaufZeile(e, #selector(verlaufGanz(_:)), vermerk: anders)
                 alternative.isAlternate = true
                 alternative.keyEquivalentModifierMask = .option
-                alternative.representedObject = e["kennung"] as? String
-                alternative.toolTip = e["text"] as? String
                 if !ganz { alternative.action = nil }
                 verlaufMenue.addItem(alternative)
             }
@@ -546,6 +567,7 @@ final class Menue: NSObject, NSMenuDelegate {
             grau(Texte.verlaufLaedt)
         }
         verlaufMenue.addItem(.separator())
+        verlaufMenue.addItem(verlaufAbEintrag())
         verlaufMenue.addItem(eintrag(Texte.verlaufLoeschen, #selector(verlaufLoeschen)))
     }
 
@@ -759,6 +781,19 @@ final class Menue: NSObject, NSMenuDelegate {
     @objc private func verlaufSpielen(_ sender: NSMenuItem) {
         guard let kennung = sender.representedObject as? String else { return }
         hook(["nochmal", "--kennung", kennung])
+    }
+
+    /// Ein Kern mit nachhoeren, aber ohne diese Option endet mit 2, einer ganz ohne still mit 0
+    @objc private func verlaufAbSpielen(_ sender: NSMenuItem) {
+        guard let kennung = sender.representedObject as? String else { return }
+        hook(["nachhoeren", "--ab-kennung", kennung]) { lauf in
+            if lauf.rc == 2 || (lauf.rc == 0 && lauf.aus.trimmingCharacters(
+                in: .whitespacesAndNewlines).isEmpty) {
+                self.melden(Texte.fehlerTitel, Texte.verlaufAbKernZuAlt)
+            } else if lauf.rc != 0 {
+                self.melden(Texte.fehlerTitel, lauf.meldung)
+            }
+        }
     }
 
     @objc private func verlaufLoeschen() {

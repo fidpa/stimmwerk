@@ -4508,7 +4508,7 @@ def _still_vermerken(auftrag: Auftrag, grund: str) -> None:
 
 
 def fremden_auftrag_merken(text: str, stimme: str, quelle: str, ansage: str,
-                           projekt: str = "", still: str = "") -> str:
+                           projekt: str = "", still: str = "", zwischen: bool = False) -> str:
     """Auftrag eines anderen Geräts in den Verlauf dieses Rechners (VERLAUF_SKRIPT,
     verlauf_merken): Die Sitzung läuft dort, ihr Hook schreibt den Verlauf dort, und im Menü der
     App hier fehlte sie sonst. Nur über ssh (SSH_CONNECTION), nur mit Quelle (eine Antwort, keine
@@ -4517,8 +4517,8 @@ def fremden_auftrag_merken(text: str, stimme: str, quelle: str, ansage: str,
     einen Eintrag neu, der dort schon im Verlauf steht. Das Projekt ist das Merkmal einer
     fertigen Antwort (PROJEKT_VARIABLE), sonst kommt es aus der Ansage („Aus Notizen.“), die auch
     Hooks vor diesem Stand mitschicken. still vermerkt, dass die Antwort still bleibt
-    (STILL_PROJEKT). Gibt die Kennung des Eintrags zurück, leer ohne. Ein Fehler kostet nur den
-    Eintrag."""
+    (STILL_PROJEKT). zwischen kennzeichnet einen Zwischensatz, damit nachhoeren --ab ihn auslässt.
+    Gibt die Kennung des Eintrags zurück, leer ohne. Ein Fehler kostet nur den Eintrag."""
     if (not quelle or quelle in (VERLAUF_QUELLE, NACHHOEREN_QUELLE)
             or not os.environ.get("SSH_CONNECTION") or os.environ.get(VERLAUF_GEMERKT)):
         return ""
@@ -4526,11 +4526,8 @@ def fremden_auftrag_merken(text: str, stimme: str, quelle: str, ansage: str,
         treffer = ANSAGE_PROJEKT.fullmatch(ansage.strip())
         projekt = treffer.group(1) if treffer else ""
     try:
-        modul = _hook_modul()
-        if still:
-            return modul.verlauf_merken({"session_id": quelle}, text.strip(), stimme, projekt,
-                                        still)
-        return modul.verlauf_merken({"session_id": quelle}, text.strip(), stimme, projekt)
+        return _hook_modul().verlauf_merken({"session_id": quelle}, text.strip(), stimme, projekt,
+                                            still, zwischen=zwischen)
     # Breit, weil das Hook-Skript fehlen oder von einem anderen Stand sein kann; die Antwort
     # soll trotzdem klingen
     except Exception as e:
@@ -5287,6 +5284,10 @@ def main() -> int:
     if not text.strip():
         log.error("Kein Text")
         return 1
+    zwischen = args.zwischen
+    if args.liefern and not zwischen and re.fullmatch(r"[0-9]{1,15}",
+                                                      os.environ.get(ZWISCHEN_VARIABLE, "")):
+        zwischen = int(os.environ[ZWISCHEN_VARIABLE])
     # Merkmal einer fertigen Antwort (nur der Stop-Zweig des Hook-Skripts setzt es, über ssh als
     # env davor). Ist ihr Projekt stumm, nimmt der Aufruf sie gar nicht erst an, noch vor dem
     # Start des Dienstes; der Aufrufer vermerkt es mit STUMM_PROJEKT_RC im Verlauf
@@ -5295,7 +5296,7 @@ def main() -> int:
         log.info("Projekt %s ist stumm, Auftrag nicht angenommen", projekt)
         if args.liefern:
             fremden_auftrag_merken(text, args.stimme, args.quelle, args.ansage, projekt,
-                                   STILL_PROJEKT)
+                                   STILL_PROJEKT, zwischen > 0)
         return STUMM_PROJEKT_RC
     # Projekt jeder Ansage einer Sitzung, für Solo (sprechen_lassen im Hook-Skript, über ssh als
     # env davor). Ein Hook ohne Solo schickt nur das Merkmal oben; dann gilt es, und die Antwort
@@ -5307,7 +5308,7 @@ def main() -> int:
         log.info("Projekt %s ist nicht im Solo, Auftrag nicht angenommen", herkunft)
         if args.liefern:
             fremden_auftrag_merken(text, args.stimme, args.quelle, args.ansage, herkunft,
-                                   STILL_SOLO)
+                                   STILL_SOLO, zwischen > 0)
         return solo_rc
     neu_gestartet: list = []
     try:
@@ -5335,10 +5336,6 @@ def main() -> int:
         anfrage["subagent"] = True
     if args.verlauf_kennung:
         anfrage["verlauf_kennung"] = args.verlauf_kennung
-    zwischen = args.zwischen
-    if args.liefern and not zwischen and re.fullmatch(r"[0-9]{1,15}",
-                                                      os.environ.get(ZWISCHEN_VARIABLE, "")):
-        zwischen = int(os.environ[ZWISCHEN_VARIABLE])
     if zwischen > 0 and args.quelle:
         anfrage["zwischen"] = zwischen
     if args.transkript:
@@ -5356,7 +5353,8 @@ def main() -> int:
     if herkunft and not args.datei:
         anfrage["herkunft"] = herkunft
     if args.liefern:
-        kennung = fremden_auftrag_merken(text, args.stimme, args.quelle, args.ansage, herkunft)
+        kennung = fremden_auftrag_merken(text, args.stimme, args.quelle, args.ansage, herkunft,
+                                         zwischen=zwischen > 0)
         gezaehlt: list = []
         beginn = time.monotonic()
         try:

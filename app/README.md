@@ -69,7 +69,7 @@ Schritt der Einrichtung ruft einen Befehl des Kerns auf und liest dessen JSON:
 | Regler „Andere Töne“ | `claude_sprechen.py daempfung 0` bis `daempfung 100`, je mit `--json` |
 | Menü „Gesprächsmodus“ > „Sprechmarke in Apps zeigen“ | `claude_sprechen.py marke an --json`, `marke aus --json`; eingetragen wird der Hook dazu in der Einrichtung („Sprechmarke in Apps zeigen können“, `eintragen --anzeige`) |
 | Menü „Gesprächsmodus“ > „Feste Ansagen“ | „Vorrätig halten“ `claude_sprechen.py vorrat an --json`, `vorrat aus --json`; „Letzte neu vertonen“ `vorrat letzte-neu --json`; „Alle neu vertonen“ `vorrat leeren --json` |
-| Menü „Verlauf“ | `claude_sprechen.py verlauf --json --anzahl 25`, ein Klick `nochmal --kennung …`, mit ⌥ `nochmal --ganz --kennung …` (die ganze Antwort; grau „nur Kurzfassung“, wo das Feld `ganz` falsch ist; ein Kern ohne das Feld zeigt keine Alternative), „Verlauf löschen …“ `verlauf --loeschen --json` |
+| Menü „Verlauf“ | `claude_sprechen.py verlauf --json --anzahl 25`, ein Klick `nochmal --kennung …`, mit ⌥ `nochmal --ganz --kennung …` (die ganze Antwort; grau „nur Kurzfassung“, wo das Feld `ganz` falsch ist; ein Kern ohne das Feld zeigt keine Alternative), „Alles abspielen ab …“ `nachhoeren --ab-kennung …` (grau, solange ein Nachhören läuft oder der Verlauf leer oder nicht lesbar ist), „Verlauf löschen …“ `verlauf --loeschen --json` |
 | „Core Audio neu starten …“, nur solange der Dienst es als hängend meldet | kein Befehl des Kerns: `osascript` mit dem Passwortdialog von macOS (`CoreAudio.swift`) |
 | Menü „Mitteilung, wenn Core Audio hängt“ | kein Befehl des Kerns: Mitteilungen von macOS (`CoreAudio.swift`) |
 | Menü „Prüfen“; beim Start Wahl des Kerns, Stimme und Tempo | `claude_sprechen.py pruefen --json` |
@@ -153,7 +153,9 @@ Hooks auf einen Klon ohne den Befehl, meldet die App das.
 
 **Pause und Nachhören:** „Pause“ hält an, was der Dienst auf diesem Mac spricht und was wartet. Der
 Eintrag heißt dann „Weiter“, und die Statuszeile zählt, was wartet („Angehalten, 4 warten, 1
-Rückfrage“). „Verpasstes nachhören (3)“ spielt je Sitzung die letzte Antwort, die still blieb. Die
+Rückfrage“). „Verpasstes nachhören (3)“ spielt je Sitzung die letzte Antwort, die still blieb. Im
+Menü „Verlauf“ spielt „Alles abspielen ab …“ jede Antwort vom gewählten Eintrag bis zum neuesten,
+auch schon gehörte. Kennt der Klon, auf den die Hooks zeigen, das noch nicht, meldet die App es. Die
 Regeln stehen im README des Gesprächsmodus unter
 [Pause von Hand](../integrationen/claude-code/README.md#pause-von-hand) und
 [Verlauf](../integrationen/claude-code/README.md#verlauf-frühere-antworten-noch-einmal).

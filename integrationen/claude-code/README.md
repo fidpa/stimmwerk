@@ -299,7 +299,7 @@ ihn beendet; den nächsten Start übernimmt der Hook.
 | Ein Projekt eine Weile nicht hören, die anderen schon | `/sprechen stumm projekt 30m` für das Projekt dieser Sitzung, zurück mit `/sprechen laut projekt`; in der Mac-App das Menü „Projekte“. Rückfragen, Freigaben und Abbrüche kommen durch, siehe unten |
 | Eine Weile nur ein Projekt hören, auch neue schweigen | `/sprechen solo 2h` in einer Sitzung dieses Projekts, `/sprechen solo` in einer weiteren nimmt deren Projekt dazu; zurück mit `/sprechen solo aus`. In der Mac-App ⌥ im Menü „Projekte“. Aus allen anderen Projekten schweigt alles, auch Rückfragen, siehe unten |
 | Die letzte Antwort ganz hören, etwa wenn du nicht vor dem Bildschirm sitzt | `/sprechen ganz`: Claude spricht sie einmal ausführlich, bis rund 600 Wörter, Tabellen als Sätze; der Modus bleibt. Im Modus aus, im Datei-Modus, bei stummem Gerät oder Projekt antwortet nur der Hook. Ohne Zug an Claude: `nochmal --ganz` (siehe Verlauf) oder in der Mac-App ⌥ im Menü „Verlauf“ |
-| Hören, was du verpasst hast, während du weg warst oder das Gerät stumm war | `/sprechen nachhören` oder in der Mac-App „Verpasstes nachhören“; „Psst“ oder Stopp beendet es ganz, siehe Verlauf |
+| Hören, was du verpasst hast, während du weg warst oder das Gerät stumm war | `/sprechen nachhören` oder in der Mac-App „Verpasstes nachhören“; „Psst“ oder Stopp beendet es ganz, siehe Verlauf. Alles seit einem Zeitpunkt, auch schon Gespieltes: in der Mac-App „Verlauf“ > „Alles abspielen ab …“ |
 | Kurz anhalten und später weiterhören | `claude_sprechen.py taste-pause` als Tastenkürzel oder in der Mac-App „Pause“, siehe Pause von Hand |
 | Nur hören, wenn du einen Kopfhörer trägst, etwa im Büro | `claude_sprechen.py kopfhoerer an` oder in der Mac-App „Nur mit Kopfhörer sprechen“; zurück mit `kopfhoerer aus`, siehe Nur mit Kopfhörer |
 | Weiterfragen | einfach eingeben: Die laufende Antwort spricht zu Ende, die nächste folgt danach |
@@ -1245,10 +1245,12 @@ nennt ein Satz vorab die Dauer. In der Mac-App wird mit ⌥ jeder Eintrag im Men
 | `claude_sprechen.py nochmal --kennung ID` | vertont den Eintrag mit dieser Kennung neu |
 | `claude_sprechen.py nochmal --ganz [N \| --kennung ID]` | liest die ganze Antwort des Eintrags vor, ohne N die des neuesten; fehlt sie dort, sagt der Befehl das, statt eine ältere zu nehmen |
 | `claude_sprechen.py nachhoeren [--json]` | spielt die verpassten Antworten, siehe unten; mit `--json` nur die Liste |
+| `claude_sprechen.py nachhoeren --ab N \| --ab-kennung ID` | spielt alle Antworten von diesem Eintrag bis zum neuesten, auch schon gehörte, siehe unten |
 | `claude_sprechen.py verlauf --loeschen` | löscht den ganzen Verlauf |
 
 Abgespielt wird nicht der Ton von damals, sondern der Text neu vertont: mit der Stimme des
-Eintrags, Tempo und Lautstärke wie jetzt eingestellt, ohne Ansage des Projekts. Qwen3-TTS spricht
+Eintrags, Tempo und Lautstärke wie jetzt eingestellt. `nochmal` sagt das Projekt nicht an,
+`nachhoeren` schon. Qwen3-TTS spricht
 nie zweimal gleich, die Wiederholung ist also inhaltlich gleich, aber nicht wortgleich betont.
 Eine abgebrochene Antwort kommt so ganz. Gespielt wird über die Gerätewahl wie eine Antwort, also
 auf dem Gerät, das zuletzt benutzt wurde, und das ist bei einem Klick im Menü dieses. Ein Stumm
@@ -1266,6 +1268,20 @@ weil kein Gerät in Benutzung, das Gerät stumm oder kein Kopfhörer da war, ode
 - Stopp, „Psst“ und Stumm beenden das Nachhören ganz. Nur was zu Ende klang, gilt danach als gehört.
 - Es fehlt, was auf einem anderen Rechner verpasst wurde, denn das steht nur in dessen Verlauf. Es
   fehlen auch Antworten ohne Sprechmarke und die Ansagen von Rückfragen und Freigaben.
+
+**Alles ab einer Stelle.** Wer nur kurz weg war, findet unter „Verpasstes nachhören“ nichts: Bis
+`SPRECHEN_LEERLAUF` (30 Minuten) gilt das Gerät als benutzt, und die Antworten klangen im leeren
+Raum. `nachhoeren --ab N` spielt deshalb alles von Eintrag N (Nummer aus `verlauf`) bis zu dem, der
+beim Start der neueste war, die ältesten zuerst, auch schon Gehörtes. In der Mac-App steht das im Menü
+„Verlauf“ unter „Alles abspielen ab …“. Was währenddessen dazukommt, spricht wie sonst von selbst.
+
+- Vor der ersten Antwort steht die Anzahl. „Aus Projekt X.“ kommt nur dazu, wenn das Projekt wechselt.
+- Zwischensätze und die Ansagen von Rückfragen, Freigaben und Abbrüchen bleiben aus. Zwischensätze,
+  die der Mac bis v0.62.1 für ein anderes Gerät gerechnet hat, sind im Verlauf nicht gekennzeichnet
+  und klingen mit.
+- Stumme und per Solo ausgeblendete Projekte bleiben aus, der Befehl nennt ihre Zahl. Gibt es ab der
+  Stelle sonst nichts zu spielen, endet er mit Exit 1.
+- Stopp, „Psst“ und Stumm beenden alles, und es läuft höchstens ein Nachhören oder Abspielen zugleich.
 
 Der Verlauf liegt in `~/.cache/stimmwerk/verlauf/` auf dem Rechner, auf dem Claude Code läuft,
 eine Datei je Antwort mit Rechten 600, der Ordner mit 700. Was älter als sieben Tage ist, löscht
