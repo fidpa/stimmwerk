@@ -100,7 +100,8 @@ struct StummSchalten: AppIntent {
     var dauer: Measurement<UnitDuration>
 
     static var parameterSummary: some ParameterSummary {
-        When(\.$wahl, .equalTo, .stumm) {
+        // Mit Typnamen, weil Xcode 16.4 in der CI ihn hier nicht selbst findet
+        When(\StummSchalten.$wahl, .equalTo, StummWahl.stumm) {
             Summary("Schalte Stimmwerk \(\.$wahl) für \(\.$dauer)")
         } otherwise: {
             Summary("Schalte Stimmwerk \(\.$wahl)")
