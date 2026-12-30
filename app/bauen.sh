@@ -103,27 +103,25 @@ schritt "Kern"
 readonly ZIEL="${RES}/${KERN}"
 # Code auch, wenn er noch nicht committet ist (ein Entwicklungsbau braucht eine neue Datei
 # sofort); Stimmen nur, wenn git sie kennt: Eigene, ungetrackte Stimmen im Arbeitsbaum gehören
-# nicht in ein DMG, das öffentlich wird. Der Rechenweg für Windows (werkzeuge/qwen_gguf.py,
+# nicht in ein DMG, das öffentlich wird. Jede Datei steht hier mit Namen, denn ein Muster wie *.py
+# nähme auch Entwürfe mit. Der Rechenweg für Windows (werkzeuge/qwen_gguf.py,
 # werkzeuge/qwen3_tts_gguf/) fehlt mit Absicht: Auf dem Mac importiert ihn nichts, und jede Datei
 # müsste einzeln signiert werden
-CODE="$(git -C "${REPO}" ls-files --cached --others --exclude-standard -- sprechen.sh LICENSE \
-    THIRD_PARTY_LICENSES.md werkzeuge/sprechdienst.py werkzeuge/qwen.py werkzeuge/atem.py \
-    werkzeuge/modelle.py werkzeuge/sperre.py werkzeuge/mikrofon.py werkzeuge/daempfen.py \
-    werkzeuge/vorrat.py werkzeuge/laute.py werkzeuge/stillstand.py werkzeuge/kopfhoerer.py \
-    integrationen/claude-code/claude_sprechen.py \
-    integrationen/claude-code/sprechen.md integrationen/claude-code/README.md)" \
+readonly KERN_CODE=(
+    sprechen.sh LICENSE THIRD_PARTY_LICENSES.md
+    werkzeuge/sprechdienst.py werkzeuge/qwen.py werkzeuge/atem.py werkzeuge/modelle.py
+    werkzeuge/sperre.py werkzeuge/mikrofon.py werkzeuge/daempfen.py werkzeuge/vorrat.py
+    werkzeuge/laute.py werkzeuge/stillstand.py werkzeuge/kopfhoerer.py
+    integrationen/claude-code/claude_sprechen.py integrationen/claude-code/hook_einrichtung.py
+    integrationen/claude-code/sprechen.md integrationen/claude-code/README.md
+)
+CODE="$(git -C "${REPO}" ls-files --cached --others --exclude-standard -- "${KERN_CODE[@]}")" \
     || fehler "git ls-files scheiterte"
 STIMMEN="$(git -C "${REPO}" ls-files -- stimmen)" || fehler "git ls-files scheiterte"
+for datei in "${KERN_CODE[@]}"; do
+    [[ $'\n'"${CODE}"$'\n' == *$'\n'"${datei}"$'\n'* ]] || fehler "Kern unvollständig, es fehlt ${datei}"
+done
 KERN_DATEIEN="${CODE}"$'\n'"${STIMMEN}"
-[[ "${KERN_DATEIEN}" == *werkzeuge/modelle.py* ]] || fehler "Kern unvollständig: ${KERN_DATEIEN}"
-[[ "${KERN_DATEIEN}" == *werkzeuge/sprechdienst.py* ]] || fehler "Kern unvollständig: ${KERN_DATEIEN}"
-[[ "${KERN_DATEIEN}" == *werkzeuge/sperre.py* ]] || fehler "Kern unvollständig: ${KERN_DATEIEN}"
-[[ "${KERN_DATEIEN}" == *werkzeuge/mikrofon.py* ]] || fehler "Kern unvollständig: ${KERN_DATEIEN}"
-[[ "${KERN_DATEIEN}" == *werkzeuge/daempfen.py* ]] || fehler "Kern unvollständig: ${KERN_DATEIEN}"
-[[ "${KERN_DATEIEN}" == *werkzeuge/vorrat.py* ]] || fehler "Kern unvollständig: ${KERN_DATEIEN}"
-[[ "${KERN_DATEIEN}" == *werkzeuge/laute.py* ]] || fehler "Kern unvollständig: ${KERN_DATEIEN}"
-[[ "${KERN_DATEIEN}" == *werkzeuge/stillstand.py* ]] || fehler "Kern unvollständig: ${KERN_DATEIEN}"
-[[ "${KERN_DATEIEN}" == *werkzeuge/kopfhoerer.py* ]] || fehler "Kern unvollständig: ${KERN_DATEIEN}"
 while read -r datei; do
     mkdir -p "${ZIEL}/$(dirname "${datei}")" && cp "${REPO}/${datei}" "${ZIEL}/${datei}" \
         || fehler "nicht kopierbar: ${datei}"
@@ -149,6 +147,21 @@ schritt "Bytecode (unchecked-hash)"
 # schrieben neuen in das signierte Bundle
 "${PY}" -I -m compileall -q -f -j 0 --invalidation-mode unchecked-hash "${LIB}" "${ZIEL}" \
     >/dev/null || fehler "compileall scheiterte"
+
+schritt "Module des Kerns laden"
+# Eine Datei, die ein Modul importiert und die in KERN_CODE fehlt, fiele sonst erst beim Nutzer auf
+"${PY}" -I -B -c '
+import importlib, sys
+from pathlib import Path
+dateien = [Path(d) for d in sys.argv[1:] if d.endswith(".py")]
+sys.path[:0] = dict.fromkeys(str(d.parent) for d in dateien)
+for datei in dateien:
+    importlib.import_module(datei.stem)
+# Das Hook-Skript lädt dieses Modul erst im Befehl
+if sys.modules["claude_sprechen"]._einrichtung([]) is None:
+    sys.exit(1)
+print(len(dateien), "Module geladen", file=sys.stderr)
+' "${KERN_CODE[@]/#/${ZIEL}/}" || fehler "Ein Modul des Kerns lädt im Bundle nicht"
 
 schritt "Hülle in Swift"
 xcrun swiftc -O -target "arm64-apple-macos${MACOS_MIN}" \

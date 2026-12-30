@@ -111,6 +111,8 @@ steht in README.md daneben; hier nur das Nötigste zum Lesen des Codes:
 - Mit SPRECHEN_ENTFERNT oder SPRECHEN_GERAETE läuft die Wiedergabe in einem Hintergrundprozess
   (abspielen), damit der Stop-Hook sofort zurückkehrt. Sperren: wiedergabe.lock hier für die
   Sitzungen dieses Geräts, player.lock auf dem abspielenden Gerät (FERN_PLAYER).
+- pruefen, eintragen, austragen und einstellen stehen in hook_einrichtung.py daneben; kein Hook
+  lädt es (_einrichtung).
 - pruefen ist kein Hook, sondern ein Befehl für das Terminal: Er liest die Hook-Einträge aus
   ~/.claude/settings.json und meldet je Gerät, was fehlt (Exit 1).
 - eintragen und austragen ändern settings.json (unter CLAUDE_CONFIG_DIR, sonst ~/.claude) und den
@@ -292,9 +294,8 @@ import sys
 import threading
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import IO
 
 # Unter Windows spielt dieses Gerät, was ein anderer Rechner über ssh liefert (SPRECHEN_ENTFERNT)
 # oder der Dienst hier nach einrichten.sh. Die Hook-Einträge sind Befehle für Git Bash, Python von
@@ -377,7 +378,6 @@ RUECKFRAGE = "Claude hat eine Frage an dich."
 # Terminal: PreToolUse kommt sofort, PermissionRequest für eine Rückfrage 60 bis 130 ms danach,
 # Notification nach rund 6 s. freigabe lässt FRAGE_WERKZEUGE deshalb aus, und Notification
 # schweigt, wenn eine der beiden Ansagen in ANSAGE_FENSTER davor klang
-FRAGE_MATCHER = "AskUserQuestion|ExitPlanMode"
 FRAGE_WERKZEUGE = ("AskUserQuestion", "ExitPlanMode")
 PLAN = "Claude möchte den Plan freigeben lassen."
 ORDNUNGSZAHLEN = ("Erstens", "Zweitens", "Drittens", "Viertens")
@@ -522,10 +522,7 @@ ZAUN = re.compile(r"[ \t]*(`{3,}|~{3,})(.*)", re.DOTALL)
 MARKE_EINZUG = 3
 STIMME = "kollege"
 TEMPO = "1.0"  # nur bei 1.0 streamt der Dienst (sprechdienst.py, Strom)
-# Wie sprechdienst.py; ein Test hält beide gleich. Außerhalb lehnt der Dienst jeden Auftrag ab
-TEMPO_BEREICH = (0.5, 2.0)
 LAUTER = "8"
-LAUTER_BEREICH = (0, 15)  # dB, wie MAX_LAUTER im Dienst
 TIMEOUT = 30  # Sekunden; sprechen.sh kehrt nach dem Annehmen des Auftrags zurück
 # Fernbetrieb: Der Prompt-Hook hat 10 s; ssh darf ihn nicht aufbrauchen, wenn der Mac schläft
 # ServerAlive: Schläft ein Gerät mitten in der Wiedergabe ein, gibt ssh nach etwa 15 s auf. Sonst
@@ -581,9 +578,6 @@ OHNE_RECHNER_WINDOWS = ("Unter Windows rechnet Stimmwerk erst nach ./einrichten.
                         "Grafikkarte nötig); ohne sie SPRECHEN_ENTFERNT auf einen Mac mit Apple "
                         "Silicon oder Linux mit NVIDIA-Karte setzen "
                         "(integrationen/claude-code/README.md, „Unter Windows“)")
-# Unter Windows: ab diesem Faktor aus der Probe von einrichten.sh spricht der Gesprächsmodus ohne
-# Pausen (wie FAKTOR_FLUESSIG in werkzeuge/qwen_gguf.py)
-WINDOWS_FLUESSIG = 1.3
 # Gerätewahl: "hier" ist dieses Gerät, alles andere ein ssh-Ziel
 HIER = "hier"
 LEERLAUF_MAX = 1800
@@ -1041,12 +1035,6 @@ FERN_STOPP = (f'{FERN_PATH}S="{SPERRE_DATEI}"; if [ -f "$S" ] && {SPERRE_DA}; th
 # Stummschalter auf einem anderen Gerät aufheben (anlegen: fern_stumm_an): Exit 0, wenn die
 # Datei fort ist
 FERN_STUMM_AUS = f"rm -f {FERN_STUMM}"
-# Für pruefen: Beginn und Frist auf einer Zeile; die Ersetzung ohne Anführungszeichen trennt sie
-FERN_STUMM_LESEN = f"if [ -e {FERN_STUMM} ]; then echo {STUMM} $(sed -n 1,2p {FERN_STUMM}); fi"
-# Für pruefen: dieselbe Suche, nur den Namen ausgeben statt abzuspielen, dazu die Sperre
-FERN_PLAYER_NAME = (FERN_PATH + re.sub(r"exec (\S+)[^;]*;", r"printf %s \1;", SPIELER_WAHL)
-                    + f"; if {SPERRE_DA}; then echo ' mit Sperre'; "
-                    "else echo ' ohne Sperre (kein python3)'; fi")
 # Halbe Emoji in JSON von Claude Code (json_lesen). Die zweite Suche läuft über den rohen Text und
 # spart bei fast jeder Zeile eines Transkripts den Gang durch die Werte
 SURROGAT = re.compile(r"[\ud800-\udfff]")
@@ -1055,16 +1043,6 @@ SURROGAT_MOEGLICH = re.compile(r"\\u[dD][89a-fA-F]|[\ud800-\udfff]")
 HOOKS = {"Stop": "stop", "UserPromptSubmit": "prompt", "SessionStart": "start",
          "Notification": "notification", "PreToolUse": "frage", "PermissionRequest": "freigabe",
          "StopFailure": "abbruch", "MessageDisplay": "anzeige"}
-HOOKS_NOETIG = ("Stop", "UserPromptSubmit")
-# Trägt eintragen immer ein. StopFailure ist nicht nötig, schließt aber dieselbe Lücke wie der
-# Ersatzsatz am Ende eines Zugs: Ohne ihn bleibt ein Abbruch durch Fehler still
-HOOKS_GRUND = (*HOOKS_NOETIG, "StopFailure")
-# Die Ansage beim Warten (eintragen --ansage-warten): drei Hooks, die sich gegenseitig entdoppeln
-HOOKS_WARTEN = ("Notification", "PreToolUse", "PermissionRequest")
-# Zwischensätze sprechen und die Sprechmarke in Apps zeigen (eintragen --anzeige, Schalter
-# SPRECHEN_ZWISCHENDURCH und marke). Nicht im Grundbestand:
-# Claude Code wartet bei jedem Zeilenstapel im Terminal auf den Hook, rund 0,06 s je Zeile
-HOOKS_ANZEIGE = ("MessageDisplay",)
 # Was in der Einstellungsdatei je Gerät stehen darf (konfig_pfad); SPRECHEN_AUS nicht, es gilt
 # für einen Dienst, nicht für das Gerät
 KONFIG_NAMEN = ("SPRECHEN_STIMME", "SPRECHEN_STIMMEN", "SPRECHEN_ANSAGE", "SPRECHEN_TEMPO",
@@ -1072,21 +1050,9 @@ KONFIG_NAMEN = ("SPRECHEN_STIMME", "SPRECHEN_STIMMEN", "SPRECHEN_ANSAGE", "SPREC
                 "SPRECHEN_ENTFERNT", "SPRECHEN_ENTFERNT_REPO", "SPRECHEN_PLAYER",
                 "SPRECHEN_GERAETE", "SPRECHEN_LEERLAUF", "SPRECHDIENST_LEERLAUF",
                 "SPRECHEN_AUSGABE", STUMM_DAUER, MIKROFON_IGNORIEREN)
-# Gelten nur aus der Einstellungsdatei: Sie liest die App oder der Dienst, die ohne die Umgebung
-# von Claude Code laufen; env und Präfix überstimmen sie nicht
-NUR_DATEI = (STUMM_DAUER, MIKROFON_IGNORIEREN)
 # Gilt für den Sprechdienst, nicht für die Hooks: Er liest die Datei selbst (sprechdienst.py,
 # leerlauf_vorgabe), hier steht der Name nur, damit konfig_lesen die Zeile annimmt
 LEERLAUF_DIENST = "SPRECHDIENST_LEERLAUF"
-# Variablen, die zwischen den Hooks gleich sein müssen, die sie nutzen; True: sonst ein Fehler.
-# Der Prompt-Hook braucht den Fernbetrieb für den Stopp auf dem Mac, die Gerätewahl nicht
-VERGLEICH = (
-    (("SPRECHEN_ENTFERNT", "SPRECHEN_ENTFERNT_REPO"),
-     ("Stop", "StopFailure", "UserPromptSubmit", *HOOKS_WARTEN), True),
-    (("SPRECHEN_GERAETE", "SPRECHEN_LEERLAUF"), ("Stop", "StopFailure", *HOOKS_WARTEN), True),
-    (("SPRECHEN_STIMME", "SPRECHEN_STIMMEN", "SPRECHEN_ANSAGE", "SPRECHEN_TEMPO",
-      "SPRECHEN_LAUTER"), ("Stop", "StopFailure", *HOOKS_WARTEN), False),
-)
 
 log = logging.getLogger("claude_sprechen")
 
@@ -2044,22 +2010,6 @@ def _sperren(datei, hoechstens: float | None = None) -> None:
             time.sleep(0.2 if hoechstens is None else 0.05)
 
 
-def _allein(name: str) -> IO[str]:
-    """Sperre über Lesen, Ändern und Schreiben einer Datei, die auch das Menü der App und andere
-    Sitzungen ändern: Sonst verlöre der frühere Schreiber seine Änderung, und beide meldeten
-    Erfolg. Gilt, bis der Aufrufer die Datei schließt (with). Sie liegt neben player.lock und
-    nicht neben der geänderten Datei, deren Ordner oft ein Repo mit Dotfiles ist."""
-    pfad = player_sperre().with_name(name)
-    pfad.parent.mkdir(parents=True, exist_ok=True)
-    datei = open(pfad, "w", encoding="utf-8")
-    try:
-        _sperren(datei, SPERRE_WARTEN)
-    except BaseException:
-        datei.close()
-        raise
-    return datei
-
-
 def _ohne_fenster() -> dict:
     """Popen-Optionen für einen kurzen Aufruf aus dem Hook: unter Windows ohne Konsolenfenster,
     das sonst bei jedem Stopp oder Status aufblitzte."""
@@ -2955,10 +2905,6 @@ def stumm_seit() -> float | None:
         _abgelaufene_wegraeumen(player_sperre().with_name(STUMM))
         return None
     return seit
-
-
-def _seit(sekunden: float) -> str:
-    return f" seit {time.strftime('%d.%m. %H:%M', time.localtime(sekunden))}" if sekunden else ""
 
 
 def _bis_text(frist: int, jetzt: float | None = None) -> str:
@@ -3976,7 +3922,6 @@ def daempfung_lesen() -> int:
     return min(int(zeile), 100)
 
 
-
 def daempfen_befehl(argumente: list[str]) -> int:
     """daempfen [an|aus|wache|kurzbefehle] [--json]: andere Töne leiser, solange hier Stimmwerk
     klingt. an und aus schalten auf diesem Gerät (Datei DAEMPFEN neben player.lock), ohne Angabe
@@ -4263,7 +4208,7 @@ def vertonen(text: str, stimme: str, quelle: str, name: str = "", kennung: str =
                    *ergebnis_optionen(ergebnis),
                    *(["--fest", fest] if fest else []), "-"], text, gescheitert)
     if _UHR is not None and rc in (0, STUMM_PROJEKT_RC, SOLO_RC):
-        _UHR.marke("uebergabe")  # ohne sie schreibt main keine Zeile Kette
+        _UHR.marke("uebergabe")  # ohne sie keine Zeile Kette
     if rc in (STUMM_PROJEKT_RC, SOLO_RC):
         _projekt_still_vermerken(kennung, rc)
         return 0
@@ -5930,7 +5875,7 @@ def konfig_anwenden(melden: bool = True) -> None:
             AUS_DATEI.add(name)
 
 
-# --- pruefen -----------------------------------------------------------------------------
+# --- settings.json lesen: Variablen und Hook-Einträge (Einrichtung: hook_einrichtung.py) ---
 
 def settings_pfad() -> Path:
     return Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude") / "settings.json"
@@ -5969,50 +5914,6 @@ def hooks_lesen(daten: dict) -> tuple[dict[str, str], dict[str, list[str]],
     return umgebung, eingetragen, praefixe
 
 
-def geltender_wert(name: str, datei: dict[str, str], umgebung: dict[str, str],
-                   praefixe: dict[str, dict[str, str]]) -> str | None:
-    """Wert, mit dem der Stop-Hook läuft: die Einstellungsdatei, darüber env aus settings.json,
-    darüber das Präfix vor dem Stop-Hook; None, wenn keines ihn setzt. Dieselbe Reihenfolge wie
-    in pruefen, ein Test hält beide gleich. Die Umgebung des Terminals kennt nur Claude Code."""
-    return {**datei, **umgebung, **praefixe.get("Stop", {})}.get(name)
-
-
-def lauter_gueltig(wert: str) -> bool:
-    """Wie tempo_gueltig für SPRECHEN_LAUTER, eine Zahl in LAUTER_BEREICH."""
-    try:
-        zahl = float(wert)
-    except ValueError:
-        return False
-    return LAUTER_BEREICH[0] <= zahl <= LAUTER_BEREICH[1]
-
-
-def tempo_gueltig(wert: str) -> bool:
-    """Ob der Sprechdienst das Tempo annimmt: eine Zahl in TEMPO_BEREICH. nan und inf fallen
-    durch den Vergleich."""
-    try:
-        zahl = float(wert)
-    except ValueError:
-        return False
-    return TEMPO_BEREICH[0] <= zahl <= TEMPO_BEREICH[1]
-
-
-def _abweichungen(umgebung: dict[str, str], praefixe: dict[str, dict[str, str]],
-                  datei: dict[str, str] | None = None) -> list[tuple[str, bool]]:
-    """Variablen, die zwischen den Hooks abweichen, die sie nutzen, als Text und ob das ein
-    Problem ist. Je Hook gilt die Einstellungsdatei, darüber env aus settings.json, darüber
-    das Präfix."""
-    meldungen = []
-    for namen, ereignisse, problem in VERGLEICH:
-        dabei = [e for e in ereignisse if e in praefixe]
-        for name in namen:
-            werte = {e: {**(datei or {}), **umgebung, **praefixe[e]}.get(name) for e in dabei}
-            if len(set(werte.values())) > 1:
-                meldungen.append((f"{name} weicht ab: " + ", ".join(
-                    f"{e} {w if w is not None else '(nicht gesetzt)'}"
-                    for e, w in werte.items()), problem))
-    return meldungen
-
-
 def _lauf(befehl: list[str], frist: float) -> tuple[int, str, str]:
     """Befehl mit Frist; Rückgabe Exit-Code (124 bei Zeitablauf), stdout, letzte stderr-Zeile."""
     try:
@@ -6029,584 +5930,12 @@ def _lauf(befehl: list[str], frist: float) -> tuple[int, str, str]:
     return lauf.returncode, aus, zeilen[-1] if zeilen else ""
 
 
-def _version_hier() -> str:
-    # Erst VERSION (Bundle der App): Ohne Command Line Tools öffnete git einen Dialog
-    try:
-        version = (REPO / "VERSION").read_text(encoding="utf-8").strip()
-    except OSError:
-        version = ""
-    if version:
-        return version
-    rc, aus, _ = _lauf(["git", "-C", str(REPO), "describe", "--tags", "--always", "--dirty"],
-                       STOPP_TIMEOUT)
-    return aus.strip() if rc == 0 and aus.strip() else "unbekannt"
-
-
-def _dienst(rc: int, aus: str, fehler: str) -> tuple[str, bool]:
-    """Ausgabe von sprechen.sh --status als Text und ob sie ein Problem zeigt."""
-    try:
-        status = json.loads(aus)
-    except ValueError:
-        return f"sprechen.sh scheiterte ({rc}): {fehler or 'keine Ausgabe'}", True
-    if not isinstance(status, dict):
-        return f"sprechen.sh --status lieferte kein JSON-Objekt: {aus.strip()[:80]}", True
-    zustand = status.get("zustand")
-    if zustand == "aus":
-        return "Dienst aus, startet beim ersten Auftrag", False
-    if zustand == "fehler" or not status.get("ok"):
-        return f"Dienst mit Fehler: {status.get('fehler') or zustand}", True
-    text = f"Dienst {zustand}"
-    if status.get("pause"):
-        text += ", von Hand angehalten (taste-pause spricht weiter)"
-    if status.get("version"):
-        text += f", {status['version']}"
-    if status.get("kern"):
-        # Klon und App teilen sich den Dienst; welcher ihn gestartet hat, bestimmt, was klingt
-        text += f", aus {status['kern']}"
-    # Ohne Absenkung klingt jeder Atemzug; ein Dienst vor v0.20.0 kennt das Feld nicht
-    if status.get("atem") in ("fehlt", "fehler"):
-        return f"{text}; Atem wird nicht abgesenkt ({status['atem']}, siehe Protokoll)", True
-    return text, False
-
-
-def _core_audio_zeile(status) -> str | None:
-    """Text, wenn der Dienst hier oder auf einem anderen Gerät ein hängendes Core Audio meldet
-    (Feld core_audio), sonst None. Neu starten kann es nur der Nutzer; zuerst mit SIGTERM, denn das
-    genügte am 24.12.2026, am 09.10.2026 half erst -9."""
-    stand = status.get("core_audio") if isinstance(status, dict) else None
-    if not isinstance(stand, dict) or stand.get("haengt") is not True:
-        return None
-    seit = stand.get("seit_ms")
-    um = ""
-    if isinstance(seit, int):
-        zeit = time.localtime(seit / 1000)
-        heute = time.strftime("%Y%m%d", zeit) == time.strftime("%Y%m%d")
-        um = f" seit mindestens {time.strftime('%H:%M' if heute else '%d.%m. %H:%M', zeit)}"
-    return (f"Core Audio antwortet{um} nicht, auf diesem Gerät klingt nichts; Antworten für andere "
-            "Geräte laufen weiter. Zuerst nachsehen, ob macOS auf eine Erlaubnis wartet. Sonst "
-            "sudo killall coreaudiod (kappt laufende Anrufe und Aufnahmen), und nur wenn die "
-            "Meldung bleibt, sudo killall -9 coreaudiod")
-
-
-def _ausgabe_pruefen(status) -> tuple[str, bool, bool] | None:
-    """Zeile Ausgabe in pruefen aus dem Status des Dienstes hier: (Text, Problem, Hinweis),
-    oder None, wenn nichts zu melden ist oder der Dienst das Feld nicht kennt (vor dieser
-    Fassung). Eine Folge ohne Ton ist ein Problem, ein einzelner Auftrag ein Hinweis."""
-    if (core_audio := _core_audio_zeile(status)) is not None:
-        return core_audio, True, False
-    ausgabe = status.get("ausgabe") if isinstance(status, dict) else None
-    if not isinstance(ausgabe, dict):
-        return None
-    neustart = "sprechen.sh --beenden startet den Dienst neu"
-    steht = status.get("stillstand")
-    if isinstance(steht, dict) and steht.get("aufruf") == "laden":  # nur ein Dienst aus v0.56.0
-        return (f"Core Audio antwortet seit {steht.get('seit_s')} s nicht, der Dienst wartet beim "
-                "Laden darauf und spricht danach von selbst weiter; bleibt es dabei, hilft "
-                "sudo killall coreaudiod"), True, False
-    if isinstance(steht, dict):
-        woran = ("der laufende Auftrag kommt nicht weiter" if steht.get("aufruf") == "auftrag"
-                 else "die Tonausgabe antwortet nicht")
-        return (f"Dienst steht seit {steht.get('seit_s')} s, {woran}; er startet sich selbst neu, "
-                f"sonst: {neustart}"), True, False
-    if ausgabe.get("haengt"):
-        return (f"PortAudio hing beim Neustart, der Dienst spielt hier nichts mehr; "
-                f"{neustart}"), True, False
-    n = ausgabe.get("fehler_in_folge")
-    seit = ausgabe.get("seit_ms")
-    um = (f" seit {time.strftime('%H:%M', time.localtime(seit / 1000))}"
-          if isinstance(seit, int) else "")
-    meldung = f" ({ausgabe['meldung']})" if ausgabe.get("meldung") else ""
-    if ausgabe.get("gestoert") and not n:
-        # Die Tonausgabe ließ sich nicht laden; der nächste lokale Auftrag versucht es neu
-        return (f"Tonausgabe gestört{um}{meldung}; gelieferte Aufträge laufen weiter, der nächste "
-                "Auftrag hier versucht es neu"), True, False
-    if ausgabe.get("gestoert"):
-        return (f"Tonausgabe gestört{um}: {n} lokale Aufträge in Folge ohne Ton{meldung}; "
-                f"gelieferte Aufträge laufen weiter, {neustart}"), True, False
-    if isinstance(n, int) and n > 0:
-        return f"zuletzt ein Auftrag ohne Ton{um}{meldung}", False, True
-    erholt = status.get("erholt")
-    if isinstance(erholt, dict) and isinstance(erholt.get("zeit_ms"), int):
-        um = time.strftime("%d.%m. %H:%M", time.localtime(erholt["zeit_ms"] / 1000))
-        datei = f", Mitschnitt {erholt['mitschnitt']}" if erholt.get("mitschnitt") else ""
-        return (f"Dienst hing am {um} und hat sich selbst neu gestartet{datei}", False, True)
-    neustarts = ausgabe.get("neustarts")
-    if isinstance(neustarts, int) and neustarts > 0:
-        return (f"Tonausgabe ok, PortAudio {neustarts}-mal neu gestartet (siehe Protokoll)",
-                False, False)
-    return None
-
-
-MIKROFON_AUSNEHMEN = (f"ein Programm, das es dauerhaft hält, nimmt einstellen "
-                      f"{MIKROFON_IGNORIEREN}=… mit seiner Bundle-ID aus")
-
-
-def _daempfen_pruefen() -> str:
-    """Zeile Dämpfen in pruefen, wenn der Schalter liegt. Ob eine Wache läuft, fragt F_GETLK auf
-    ihre Sperre, ohne sie zu nehmen: Eine Wache, die gerade startet, endete sonst mit Exit 3."""
-    if sys.platform != "darwin":
-        return "andere Töne dämpfen geht nur unter macOS; daempfen aus räumt auf"
-    staerke = f"andere Töne beim Sprechen mit {daempfung_lesen()} %"
-    try:
-        modul = daempfen_modul()
-        laeuft, _ = modul.sperre_pruefen(player_sperre().with_name(modul.WACHE_SPERRE))
-        soundsource = modul.soundsource_laeuft()
-        ruht = _soundsource_ruht(modul) if soundsource else ""
-        kurzbefehle = soundsource and not ruht and modul.Kurzbefehle().da()
-    # Breit: ein fehlendes oder kaputtes daempfen.py soll nur die Zeile ändern
-    except Exception as e:
-        return f"{staerke}, aber daempfen.py ist nicht ladbar ({e})"
-    if ruht:
-        return (f"{staerke}, aber SoundSource läuft: Es spielt auch die Stimme selbst aus, "
-                f"deshalb dämpft Stimmwerk nicht, solange SoundSource läuft. {ruht}")
-    if soundsource and not kurzbefehle:
-        return (f"{staerke}, aber SoundSource läuft, und die Kurzbefehle dafür fehlen: Ohne sie "
-                "dämpft Stimmwerk nicht, solange SoundSource läuft. daempfen kurzbefehle "
-                "richtet sie ein, in der App der Eintrag „Kurzbefehle für SoundSource "
-                "einrichten“")
-    if laeuft:
-        return f"{staerke}; die Mac-App dämpft" + (" über SoundSource" if soundsource else "")
-    return (f"{staerke}, aber keine Wache läuft: Das Dämpfen wirkt nur, solange die Mac-App "
-            "läuft" + ("" if soundsource else " und Zugriff auf Systemaudio hat"))
-
-
-def _soundsource_pruefen() -> str | None:
-    """Zeile SoundSource in pruefen, wenn Quellen dort gedämpft gesichert sind, auch bei
-    ausgeschaltetem Dämpfen; sonst None."""
-    if sys.platform != "darwin":
-        return None
-    try:
-        modul = daempfen_modul()
-        ordner = player_sperre().parent
-        laeuft, _ = modul.sperre_pruefen(ordner / modul.WACHE_SPERRE)
-        return modul.sicherung_beschreiben(ordner, laeuft)
-    # Breit: ein fehlendes oder kaputtes daempfen.py zeigt schon die Zeile Dämpfen
-    except Exception:
-        return None
-
-
-def _mikrofon_pruefen(ziel: str, status: dict | None) -> tuple[str, bool, bool]:
-    """Zeile Mikrofon in pruefen, wenn der Schalter liegt: (Text, Problem, Hinweis). Läuft der
-    Dienst hier, gilt sein Status; sonst fragt mikrofon.py mit dem Python des Kerns."""
-    if sys.platform != "darwin":
-        return "Pause bei belegtem Mikrofon geht nur unter macOS; mikrofon aus räumt auf", \
-            False, True
-    python = kern_python()
-    if ziel or python is None:
-        return ("Pause an, wirkt hier aber nicht: Auf diesem Gerät spielt kein eigener Dienst",
-                False, True)
-    if isinstance(status, dict) and status.get("zustand") not in (None, "aus"):
-        mikrofon = status.get("mikrofon")
-        if not isinstance(mikrofon, dict):
-            return ("Pause an, der laufende Dienst kennt sie noch nicht; sprechen.sh --beenden "
-                    "startet ihn neu", False, True)
-        if mikrofon.get("abfrage") == "fehlt":
-            return "Pause an, aber mikrofon.py fehlt im Kern (siehe Protokoll)", True, False
-        if mikrofon.get("abfrage") == "unbekannt":
-            return ("Pause an, die Abfrage geht hier nicht (macOS ab 14.2), der Dienst spricht "
-                    "ohne Pause", False, True)
-        belegt = mikrofon.get("belegt") or []
-        if belegt:
-            seit = mikrofon.get("seit_s")
-            dauer = f" seit {seit} s" if isinstance(seit, int) else ""
-            return (f"Pause an, angehalten{dauer}: belegt von {', '.join(map(str, belegt))}; "
-                    f"{MIKROFON_AUSNEHMEN}", False, True)
-        return "Pause an, Mikrofon frei", False, False
-    ignorieren = konfig_lesen(konfig_pfad())[0].get(MIKROFON_IGNORIEREN, "")
-    rc, aus, fehler = _lauf([str(python), "-I", "-B", str(mikrofon_skript()), "--json",
-                             f"--ignorieren={ignorieren}"], STOPP_TIMEOUT)
-    try:
-        ergebnis = json.loads(aus)
-    except ValueError:
-        return f"Pause an, mikrofon.py scheiterte ({rc}): {fehler or 'keine Ausgabe'}", True, False
-    if not isinstance(ergebnis, dict) or not ergebnis.get("verfuegbar"):
-        return ("Pause an, die Abfrage geht hier nicht (macOS ab 14.2), der Dienst spräche ohne "
-                "Pause", False, True)
-    belegt = ergebnis.get("belegt") or []
-    if belegt:
-        namen = ", ".join(f"{p.get('anzeige')} ({p.get('bundle') or p.get('name')})"
-                          for p in belegt if isinstance(p, dict))
-        return f"Pause an, belegt von {namen}; {MIKROFON_AUSNEHMEN}", False, True
-    return "Pause an, Mikrofon frei (Dienst aus)", False, False
-
-
-def _kopfhoerer_pruefen(status: dict | None) -> tuple[str, bool, bool]:
-    """Zeile Kopfhörer in pruefen, wenn der Schalter liegt: (Text, Problem, Hinweis)."""
-    geraet = kopfhoerer_lesen()
-    if not KOPFHOERER_PY:
-        return "an, aber kopfhoerer.py fehlt im Kern; hier bleibt alles still", True, False
-    if (isinstance(status, dict) and status.get("zustand") not in (None, "aus")
-            and "kopfhoerer" not in status):
-        return ("an, aber der laufende Dienst ist älter und spricht trotzdem; sprechen.sh "
-                "--beenden startet ihn neu", False, True)
-    if geraet is None:
-        return "an, das Ausgabegerät ist nicht bestimmbar; hier bleibt alles still", False, True
-    if geraet.get("hoerer") is not True:
-        return (f"an, {geraet.get('name')} ist kein Kopfhörer; hier bleibt alles still. Ist es "
-                "einer, hilft kopfhoerer geraet-an", False, True)
-    try:
-        umgeleitet = daempfen_modul().soundsource_laeuft()
-    # Breit: ein fehlendes oder kaputtes daempfen.py zeigt schon die Zeile Dämpfen
-    except Exception:
-        umgeleitet = False
-    if umgeleitet:
-        return (f"an, {geraet.get('name')}. SoundSource läuft: Leitet es Stimmwerk auf ein anderes "
-                "Gerät um, sieht der Schalter das nicht", False, True)
-    return f"an, {geraet.get('name')}", False, False
-
-
-def _ausreden_pruefen(ziel: str, status: dict | None) -> str | None:
-    """Hinweis Ausreden in pruefen oder None. Beim Schalter „an“ nur, wenn der laufende Dienst
-    älter ist: Er unterbricht weiter, und sonst sähe das niemand. Beim Schalter „aus“, was er
-    bewirkt. Anhalten kann nur ein Dienst, der selbst spielt: nicht unter Windows, wo er nur
-    liefert, und nicht mit einer Gerätewahl, die dieses Gerät nie wählt."""
-    spielt_hier = not ziel and not WINDOWS and (not geraete() or HIER in geraete())
-    if ausreden_an():
-        laeuft = isinstance(status, dict) and status.get("zustand") not in (None, "aus")
-        if spielt_hier and laeuft and "ausreden" not in status:
-            return ("an, aber der laufende Dienst ist älter und unterbricht Antworten weiter; "
-                    "sprechen.sh --beenden startet ihn neu")
-        return None
-    if not spielt_hier or kern_python() is None:
-        return "aus, wirkt hier aber nicht: Auf diesem Gerät spielt kein eigener Dienst"
-    return ("aus: Rückfragen und Freigaben anderer Sitzungen unterbrechen laufende Antworten; "
-            "ausreden an stellt das ab")
-
-
-def pruefen(als_json: bool = False) -> int:
-    """Einrichtung dieses Geräts prüfen und Zeile für Zeile melden; Exit 1, wenn etwas fehlt.
-    Liest kein stdin und gehört in kein Hook-Ereignis. Mit als_json eine JSON-Zeile am Ende
-    statt der Zeilen (für die Mac-App)."""
-    probleme = 0
-    hinweise = 0
-    zeilen: list[dict] = []
-
-    def melden(bereich: str, text: str, problem: bool = False, hinweis: bool = False) -> None:
-        nonlocal probleme, hinweise
-        probleme += problem
-        hinweise += hinweis and not problem
-        stufe = "fehler" if problem else "hinweis" if hinweis else "ok"
-        zeilen.append({"bereich": bereich, "stufe": stufe, "text": text})
-        if not als_json:
-            vorsatz = {"fehler": "FEHLER: ", "hinweis": "Hinweis: ", "ok": ""}[stufe]
-            print(f"{bereich:<9} {vorsatz}{text}")
-
-    pfad = settings_pfad()
-    try:
-        daten = json.loads(pfad.read_text(encoding="utf-8"))
-        if not isinstance(daten, dict):
-            raise ValueError("kein JSON-Objekt")
-    except (OSError, ValueError) as e:
-        melden("Hooks", f"{pfad} nicht lesbar: {e}", True)
-        daten = {}
-    umgebung, eingetragen, praefixe = hooks_lesen(daten)
-    datei, meldungen = konfig_lesen(konfig_pfad())
-    if datei or meldungen:
-        melden("Datei", f"{konfig_pfad()}: {len(datei)} Einstellung(en)")
-    for meldung in meldungen:
-        melden("Datei", meldung, True)
-    if daten:
-        for ereignis, unterbefehl in HOOKS.items():
-            gefunden = eingetragen.get(ereignis, [])
-            if unterbefehl in gefunden:
-                melden("Hooks", f"{ereignis}: {unterbefehl}")
-            elif gefunden:
-                melden("Hooks", f"{ereignis} ruft {', '.join(gefunden)} auf statt {unterbefehl}",
-                       True)
-            else:
-                melden("Hooks", f"{ereignis} fehlt" +
-                       ("" if ereignis in HOOKS_NOETIG else " (optional)"),
-                       ereignis in HOOKS_NOETIG)
-        fehlen = [e for e in HOOKS_WARTEN if HOOKS[e] not in eingetragen.get(e, [])]
-        if 0 < len(fehlen) < len(HOOKS_WARTEN):
-            # Etwa eine ältere Einrichtung mit nur Notification: Rückfragen und Freigaben klingen
-            # dann erst nach rund 6 s und ohne Frage
-            melden("Hooks", f"Ansage beim Warten nur zum Teil eingetragen, es fehlt "
-                   f"{', '.join(fehlen)} (eintragen --ansage-warten ergänzt)", hinweis=True)
-        if (HOOKS["Stop"] in eingetragen.get("Stop", [])
-                and HOOKS["StopFailure"] not in eingetragen.get("StopFailure", [])):
-            # Eine Einrichtung von vor dem Hook: Ohne Hinweis sähe sie niemand
-            melden("Hooks", "Ohne StopFailure bleibt ein Abbruch durch Fehler still, etwa am "
-                   "Nutzungslimit (eintragen ergänzt)", hinweis=True)
-        for text, problem in _abweichungen(umgebung, praefixe, datei):
-            melden("Hooks", text, problem, hinweis=True)
-        alle = eintraege(daten)
-        for e in alle:
-            # Ein Hook auf ein gelöschtes Python oder Skript scheitert bei jeder Eingabe; mit
-            # dem Schutz von eintragen endet er still, spricht dann aber auch nicht
-            fehlt = [p for p in (e.python, e.skript)
-                     if p and ("/" in p or "\\" in p) and not pfad_im_hook(p).exists()]
-            if fehlt:
-                melden("Hooks", f"{e.ereignis} ruft {', '.join(fehlt)} auf, das es nicht gibt",
-                       True)
-        installationen = sorted({str(pfad_im_hook(e.skript)) for e in alle})
-        if len(installationen) > 1:
-            melden("Hooks", "mehrere Installationen eingetragen, jede Antwort spräche doppelt: "
-                   + ", ".join(installationen) + " (eintragen --umstellen räumt auf)", True)
-        else:
-            for ereignis in sorted({e.ereignis for e in alle}):
-                anzahl = sum(1 for e in alle if e.ereignis == ereignis)
-                if anzahl > 1:
-                    melden("Hooks", f"{ereignis} ist {anzahl}-mal eingetragen und liefe doppelt "
-                           "(eintragen räumt auf)", True)
-        port = sorted({h[0] for h in _alle_befehle(daten) if PORT_SKRIPT in h[1]})
-        if port and alle:
-            melden("Hooks", f"auch voicemill ist eingetragen ({', '.join(port)}); beide lesen "
-                   "beide Marken, jede Antwort spräche doppelt. Eines austragen", True)
-    else:
-        installationen = []
-    # Wie beim Stop-Hook: Claude Code gibt ihm seine Umgebung samt env aus settings.json, das
-    # Präfix vor dem Befehl gilt vor beidem. Die Umgebung hier steht für die von Claude Code;
-    # die Einstellungsdatei hat main schon als Vorgabe eingetragen
-    os.environ.update({**umgebung, **praefixe.get("Stop", {})})
-    aus = os.environ.get("SPRECHEN_AUS") == "1"
-    for name in sorted(k for k in os.environ if _eigene(k)):
-        if not (aus and name == "SPRECHEN_AUS"):  # dafür folgt der Hinweis
-            melden("Variable", f"{name}={os.environ[name]}")
-    if aus:
-        melden("Variable", "SPRECHEN_AUS=1: alle Hooks tun nichts, gedacht für Dienste ohne Nutzer",
-               hinweis=True)
-    # Eigener Bereich: Die Mac-App liest das Tempo aus den Zeilen unter Variable
-    tempo = os.environ.get("SPRECHEN_TEMPO")
-    if tempo is not None and not tempo_gueltig(tempo):
-        melden("Tempo", f"SPRECHEN_TEMPO={tempo!r} ist keine Zahl von {TEMPO_BEREICH[0]} bis "
-               f"{TEMPO_BEREICH[1]}, jede Antwort scheitert", True)
-    lauter = os.environ.get("SPRECHEN_LAUTER")
-    if lauter is not None and not lauter_gueltig(lauter):
-        melden("Lauter", f"SPRECHEN_LAUTER={lauter!r} ist keine Zahl von {LAUTER_BEREICH[0]} bis "
-               f"{LAUTER_BEREICH[1]}, jede Antwort scheitert", True)
-    leerlauf = os.environ.get("SPRECHEN_LEERLAUF")
-    if leerlauf is not None and not leerlauf_gueltig(leerlauf):
-        melden("Leerlauf", f"SPRECHEN_LEERLAUF={leerlauf!r} ist keine Zahl von Sekunden, es gilt "
-               f"{LEERLAUF_MAX}", True)
-    dauer = datei.get(STUMM_DAUER, "").strip()
-    if dauer and dauer_sekunden(dauer) is None:
-        melden("Stumm", f"{STUMM_DAUER}={dauer!r} ist keine Dauer von einer Minute bis 24 "
-               "Stunden, stumm gilt ohne Frist", True)
-    for name, bereich, fuer in ((STUMM_DAUER, "Stumm", "auch nicht für Menü und taste-stumm"),
-                                (MIKROFON_IGNORIEREN, "Mikrofon", "der Dienst liest nur sie")):
-        woanders = (["env in settings.json"] if name in umgebung else []) + \
-            [f"das Präfix vor dem {e}-Hook" for e, p in praefixe.items() if name in p]
-        if woanders:
-            melden(bereich, f"{name} in {', '.join(woanders)} gilt nicht, {fuer}; sie gehört "
-                   "in die Einstellungsdatei", hinweis=True)
-    paare, falsch = stimmen_paare(os.environ.get("SPRECHEN_STIMMEN", ""))
-    vorhanden = vorhandene_stimmen()
-    standard = os.environ.get("SPRECHEN_STIMME")
-    # Im Fernbetrieb kennt nur der rechnende Rechner die Stimmen, vorhanden ist dann leer
-    if standard and vorhanden and standard not in vorhanden:
-        melden("Stimme", f"SPRECHEN_STIMME: {standard} gibt es nicht "
-               f"({', '.join(sorted(vorhanden))}), jede Antwort mit ihr scheitert", True)
-    for teil in falsch:
-        melden("Stimme", f"SPRECHEN_STIMMEN: {teil} ist kein Paar Projekt=Stimme", True)
-    for name, stimmen in paare.items():
-        for stimme in stimmen:
-            if vorhanden and stimme not in vorhanden:
-                melden("Stimme", f"SPRECHEN_STIMMEN: {stimme} für {name} gibt es nicht "
-                       f"({', '.join(sorted(vorhanden))}), statt ihr spricht SPRECHEN_STIMME",
-                       True)
-
-    if WINDOWS and link_lage()[0] == "veraltet":
-        melden("Command", f"{command_link()} ist eine ältere Kopie; eintragen erneuert sie", True)
-    hier = _version_hier()
-    melden("Version", f"{hier} ({'diese App' if im_bundle(REPO) else 'dieser Klon'})")
-    ziel = os.environ.get("SPRECHEN_ENTFERNT", "")
-    status_hier = None  # Status des Dienstes auf diesem Gerät, für Mikrofon und Ausreden
-    if ziel:
-        rc, aus, fehler = _lauf(entfernter_befehl(ziel, ["--status"]), STOPP_TIMEOUT)
-        if rc == 255 or rc == 124:
-            melden("Rechnen", f"{ziel}: ssh antwortet nicht ({fehler})", True)
-        else:
-            text, problem = _dienst(rc, aus, fehler)
-            # Auf dem Mac erst VERSION, wie _version_hier: Zeigt SPRECHEN_ENTFERNT_REPO ins
-            # Bundle der App, gibt es dort kein git-Repo
-            rc_v, version, _ = _lauf(["ssh", *SSH_OPTIONEN, ziel,
-                                      f"cat {_fern_pfad('VERSION')} 2>/dev/null || "
-                                      f"git -C {_fern_pfad('')} describe --tags --always --dirty"],
-                                     STOPP_TIMEOUT)
-            version = version.strip() if rc_v == 0 and version.strip() else "unbekannt"
-            abweichung = "" if version == hier else f", anders als hier ({hier})"
-            melden("Rechnen", f"{ziel}: ssh ok, {version}{abweichung}, {text}", problem)
-            try:
-                core_audio = _core_audio_zeile(json.loads(aus))
-            except ValueError:
-                core_audio = None  # steht schon in der Zeile darüber
-            if core_audio is not None:
-                # Ein Hinweis: Für dieses Gerät rechnet es weiter
-                melden("Ausgabe", f"{ziel}: {core_audio}", hinweis=True)
-    elif WINDOWS and kern_python() is None:
-        melden("Rechnen", OHNE_RECHNER_WINDOWS, True)
-    else:
-        rc, aus, fehler = _lauf(kern_befehl(["--status"]), STOPP_TIMEOUT)
-        text, problem = _dienst(rc, aus, fehler)
-        melden("Rechnen", f"{HIER}: {text}", problem)
-        try:
-            status_hier = json.loads(aus)
-        except ValueError:
-            pass
-        ausgabe = _ausgabe_pruefen(status_hier)
-        if ausgabe is not None:
-            melden("Ausgabe", *ausgabe)
-        if WINDOWS:
-            text, hinweis_tempo = _probe_windows()
-            melden("Tempo", text, hinweis=hinweis_tempo)
-
-    # Einen Player hier braucht nur der Fernbetrieb; sonst spielt der Dienst selbst
-    if ziel and (not geraete() or HIER in geraete()):
-        player = player_befehl()
-        melden("Player", f"{HIER}: {player[0] if player else 'keiner gefunden'}", not player)
-
-    grenze = float(leerlauf) if leerlauf and leerlauf_gueltig(leerlauf) else LEERLAUF_MAX
-    # Ein schlafendes Gerät ist der Normalfall der Gerätewahl, es spielt dann ein anderes.
-    # Ein Fehler ist es erst, wenn keines antwortet
-    befunde: list[tuple[str, bool, bool]] = []  # Text, Problem, ssh antwortet nicht
-    # Ein Hinweis, kein Fehler: Wer im Meeting stumm schaltet und es vergisst, soll es hier sehen
-    # Nur lesen: Eine abgelaufene Datei räumen die Leser beim Spielen weg, nicht pruefen
-    stille: list[tuple[str, float, int | None]] = []
-    gelesen = stumm_lesen()
-    if gelesen is not None:
-        stille.append((HIER, *gelesen))
-    for geraet in geraete():
-        if geraet == HIER:
-            befehl = _leerlauf_befehl(HIER)
-        else:
-            befehl = ["ssh", *SSH_OPTIONEN, geraet,
-                      f'echo "leerlauf $({LEERLAUF})"; echo "player $({FERN_PLAYER_NAME})"; '
-                      f"{FERN_STUMM_LESEN}"]
-        rc, aus, fehler = _lauf(befehl, ERKENNUNG_TIMEOUT)
-        if geraet != HIER and rc in (124, 255):
-            befunde.append((f"{geraet}: ssh antwortet nicht ({fehler})", True, True))
-            continue
-        werte = dict(zeile.split(" ", 1) for zeile in aus.splitlines() if " " in zeile)
-        zeile = next((z for z in aus.splitlines() if z.startswith(STUMM)), None)
-        if geraet != HIER and zeile is not None:
-            # "stumm BEGINN FRIST" (FERN_STUMM_LESEN); jeder Teil kann fehlen
-            zeiten = zeile[len(STUMM):].split()[:2]
-            seit = float(zeiten[0]) if zeiten and zeiten[0].isdigit() else 0.0
-            stille.append((geraet, seit, _stumm_frist("\n".join(zeiten))))
-        sekunden = (werte.get("leerlauf", "") if geraet != HIER else aus).strip()
-        teile = []
-        problem = False
-        if sekunden.isdigit():
-            teile.append(f"Leerlauf {sekunden} s" +
-                         (f", über {grenze:g} s: dort spräche es nicht" if int(sekunden) > grenze
-                          else ""))
-        else:
-            teile.append("keine Leerlaufzeit (weder ioreg noch GNOME)")
-            problem = True
-        if geraet != HIER:
-            name = werte.get("player", "").strip()
-            teile.append(f"Player {name}" if name
-                         else "kein Player (paplay, ffmpeg, ffplay, Stimmwerk.app)")
-            problem = problem or not name
-        befunde.append((f"{geraet}: {', '.join(teile)}", problem, False))
-    keines = all(stumm for _, _, stumm in befunde)
-    for text, problem, stumm in befunde:
-        melden("Gerät", text, problem and (keines or not stumm), hinweis=stumm)
-    for geraet, seit, frist in stille:
-        if frist is None:
-            text = f"{geraet}{_seit(seit)}, /sprechen laut hebt es auf"
-        elif frist > time.time():
-            text = f"{geraet}{_seit(seit)} {_bis_text(frist)}, /sprechen laut hebt es früher auf"
-        else:
-            # Ein Gerät mit älterem Stand kennt die Frist nicht; ein neuer Leser räumt die Datei
-            # erst weg, wenn er dort spielen soll
-            text = (f"{geraet}: Frist um {time.strftime('%H:%M', time.localtime(frist))} vorbei, "
-                    "die Datei liegt noch; ein älterer Stand dort bleibt stumm, /sprechen laut "
-                    "räumt sie weg")
-        melden("Stumm", text, hinweis=True)
-    # Stumme Projekte liegen auf dem Gerät, das rechnet; im Fernbetrieb zeigt sie projekte
-    if not os.environ.get("SPRECHEN_ENTFERNT"):
-        try:
-            for frist, name in sorted(projekte_stumm_lesen(streng=True).values()):
-                melden("Stumm", f"Projekt {name} {_bis_text(frist)}, Rückfragen kommen durch; "
-                       f"projekt-laut hebt es früher auf", hinweis=True)
-        except OSError as e:
-            melden("Stumm", f"{STUMM_PROJEKTE} nicht lesbar ({e}); kein Projekt ist stumm",
-                   problem=True)
-        try:
-            solo_bis, solo = solo_lesen(streng=True)
-            if solo_bis is not None:
-                melden("Stumm", f"Solo {_bis_text(solo_bis)}: "
-                       f"{', '.join(sorted(solo.values(), key=str.casefold))}; andere Projekte "
-                       "schweigen ganz, projekt-solo-aus --alle beendet es", hinweis=True)
-        except OSError as e:
-            melden("Stumm", f"{SOLO_PROJEKTE} nicht lesbar ({e}); Solo gilt nicht",
-                   problem=True)
-    # Bei 0 % klingt nichts, und anders als stumm zeigt das kein Symbol in der Menüleiste
-    lautstaerke = lautstaerke_lesen()
-    if lautstaerke < 100:
-        melden("Lautstärke", f"die Stimme spielt hier mit {lautstaerke} %"
-               + (", also still" if lautstaerke == 0 else "")
-               + "; lautstaerke 100 oder der Regler der App hebt das auf", hinweis=True)
-    if mikrofon_an():
-        text, problem, hinweis = _mikrofon_pruefen(ziel, status_hier)
-        melden("Mikrofon", text, problem, hinweis)
-    if nur_kopfhoerer_an():
-        text, problem, hinweis = _kopfhoerer_pruefen(status_hier)
-        melden("Kopfhörer", text, problem, hinweis)
-    ausreden = _ausreden_pruefen(ziel, status_hier)
-    if ausreden is not None:
-        melden("Ausreden", ausreden, hinweis=True)
-    if daempfen_an():
-        melden("Dämpfen", _daempfen_pruefen(), hinweis=True)
-    if marke_zeigen_an():
-        if HOOKS["MessageDisplay"] in eingetragen.get("MessageDisplay", []):
-            melden("Marke", "Sprechmarke in Apps als Zitatzeile (marke aus schaltet ab)")
-        else:
-            melden("Marke", "Sprechmarke in Apps zeigen ist an, aber der Hook MessageDisplay "
-                   "fehlt (eintragen --anzeige)", hinweis=True)
-    soundsource = _soundsource_pruefen()
-    if soundsource:
-        melden("SoundSource", soundsource, hinweis=True)
-
-    if als_json:
-        # hooks_kern: die Hook-Skripte, die settings.json aufruft. Die App ruft für Probe,
-        # Stumm, Nochmal und Verlauf diese Installation auf, nicht unbedingt die eigene
-        print(json.dumps({"ok": not probleme, "probleme": probleme, "hinweise": hinweise,
-                          "kern": str(SKRIPT), "version": hier, "hooks_kern": installationen,
-                          "zeilen": zeilen}, ensure_ascii=False))
-        return 1 if probleme else 0
-    zusatz = f" ({hinweise} Hinweis{'e' if hinweise > 1 else ''})" if hinweise else ""
-    print(f"Ergebnis: {'alles da' if not probleme else f'{probleme} Problem(e)'}{zusatz}")
-    return 1 if probleme else 0
-
-
-# --- Einrichtung: eintragen, austragen, einstellen ---------------------------------------
-
-# Felder je Ereignis, wie in README.md daneben: Stop, StopFailure und die Hooks beim Warten
-# asynchron, damit Claude Code nicht wartet, sie entscheiden nichts; UserPromptSubmit mit kurzer
-# Frist, weil es die Eingabe aufhält
-HOOK_FELDER: dict[str, dict] = {
-    "Stop": {"async": True},
-    "UserPromptSubmit": {"timeout": 10},
-    "SessionStart": {},
-    "Notification": {"async": True},
-    "PreToolUse": {"async": True},
-    "PermissionRequest": {"async": True},
-    "StopFailure": {"async": True},
-    # Nicht asynchron: Claude Code zeigt, was der Hook ausgibt. Kurze Frist, weil die Anzeige
-    # wartet; danach gilt das Original
-    "MessageDisplay": {"timeout": 2},
-}
-NOTIFICATION_MATCHER = "permission_prompt|elicitation_dialog|elicitation_url_dialog"
-MATCHER = {"Notification": NOTIFICATION_MATCHER, "PreToolUse": FRAGE_MATCHER}
 ZUWEISUNG = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=.*", re.DOTALL)
 # Woran ein Aufruf dieses Skripts zu erkennen ist: der Pfad im Repo, nicht nur der Dateiname,
 # den auch ein anderes Projekt tragen kann, und ein Python davor
 SKRIPT_ENDUNG = "integrationen/claude-code/claude_sprechen.py"
 PYTHON_NAME = re.compile(r"python[0-9.]*(?:\.exe)?")  # .exe: Windows
 OPERATOREN = {"&&", "||", ";", "|", "&", "(", ")"}
-# Hook-Skript von voicemill, dem englischen Port. Es liest auch die Marke dieses Skripts (und
-# dieses die seine); sind beide eingetragen, spräche jede Antwort zweimal. Im Port steht hier
-# umgekehrt der Pfad dieses Skripts
-PORT_SKRIPT = "integrations/claude-code/claude_speak.py"
-EINRICHTEN_SPERRE = "einrichten.lock"  # _allein für settings.json samt Link
-EINSTELLEN_SPERRE = "einstellen.lock"  # _allein für die Einstellungsdatei
-SPERRE_WARTEN = 10.0  # Sekunden; beide sind nur für einen Schreibvorgang gesperrt
-PLAN_VERALTET = ("settings.json, der Link oder die Optionen sind anders als beim Plan; den Plan "
-                 "neu holen und dann anwenden")
-SICHERUNGEN = 5  # so viele Sicherungen von settings.json behält die Einrichtung
 
 
 @dataclass
@@ -6773,92 +6102,6 @@ def eintraege(daten: dict) -> list[Eintrag]:
     return gefunden
 
 
-def hook_python() -> Path:
-    """Python für die Hooks: das des Kerns (.venv im Klon, im Bundle das neben dem Kern), sonst
-    das, mit dem dieser Befehl läuft (etwa python3 auf einem Gerät ohne MLX)."""
-    return kern_python() or Path(sys.executable)
-
-
-def _im_hook(pfad: Path) -> str:
-    """Pfad für den Hook-Befehl, für die Shell gequotet. Unter Windows mit / statt \\: Git Bash
-    versteht beides, und nur so erkennt eintrag_zerlegen das Skript an SKRIPT_ENDUNG."""
-    return shlex.quote(pfad.as_posix() if WINDOWS else str(pfad))
-
-
-def _aufruf() -> str:
-    """Python, Optionen und Skript dieser Installation, für die Shell gequotet."""
-    optionen = " -s -B" if im_bundle(REPO) else ""
-    return f"{_im_hook(hook_python())}{optionen} {_im_hook(SKRIPT)}"
-
-
-def _schutz_text() -> str:
-    """Der Schutz vor jedem Hook-Befehl: Fehlt Python oder Skript, etwa nach dem Löschen der App
-    oder dem Verschieben des Klons, endet der Hook still. Sonst endete Python mit Exit 2, und
-    Claude Code verwürfe bei UserPromptSubmit jede Eingabe."""
-    return f"[ -x {_im_hook(hook_python())} ] && [ -f {_im_hook(SKRIPT)} ] || exit 0; "
-
-
-def hook_befehl(unterbefehl: str, praefix: str = "") -> str:
-    """Hook-Befehl dieser Installation, mit dem Schutz vorn."""
-    vor = f"{praefix} " if praefix else ""
-    return f"{_schutz_text()}{vor}{_aufruf()} {unterbefehl}"
-
-
-def mit_schutz(e: Eintrag) -> str | None:
-    """Befehl eines eigenen Eintrags mit dem Schutz vorn, für Python und Skript, die er schon
-    aufruft; der Rest bleibt Text, wie er war. None, wenn er ihn schon hat oder keiner möglich
-    ist (Exec-Form ohne Shell). Zwei Formen aus früheren Fassungen werden ersetzt: Nur mit
-    [ -x PYTHON ] endete der Hook mit Exit 2, wenn das Skript fehlt, und [ -x python3 ] ohne
-    Pfad prüft eine Datei im Ordner des Projekts, der Hook endete also immer still."""
-    woerter = _woerter(e.befehl)
-    n = _schutz(woerter)
-    schutz = [text for text, _, _ in woerter[:n]]
-    ohne_pfad = schutz[1:2] == ["-x"] and PYTHON_NAME.fullmatch(_wort(schutz[2]))
-    if e.exec_form or ("-f" in schutz and not ohne_pfad):
-        return None
-    # Python und Skript als Rohtext, wie der Aufruf sie schreibt: Neu gequotet bliebe ein ~ oder
-    # $HOME ungeöffnet, der Schutz schlüge immer an, und der Hook endete jedes Mal still
-    roh: dict[str, str] = {}
-    for text, _, _ in woerter[n:]:
-        for name, wert in (("python", e.python), ("skript", e.skript)):
-            if wert and name not in roh and _wort(text) == wert:
-                roh[name] = text
-    pruefen = []
-    if PYTHON_NAME.fullmatch(e.python):
-        # Ohne Pfad gilt der Suchpfad. Steht vor dem Aufruf mehr als Zuweisungen oder eine an
-        # PATH, kann er dort ein anderer sein als im Schutz; dann prüft der nur das Skript
-        davor = e.befehl[e.anfang:e.aufruf[0]].strip()
-        if davor == e.praefix and not re.search(r"(?<!\w)PATH=", davor):
-            pruefen.append(f'[ -x "$(command -v {e.python})" ]')
-    elif "python" in roh:
-        pruefen.append(f"[ -x {roh['python']} ]")
-    pruefen.append(f"[ -f {roh.get('skript', shlex.quote(e.skript))} ]")
-    return " && ".join(pruefen) + " || exit 0; " + e.befehl[e.anfang:]
-
-
-def mit_unterbefehl(e: Eintrag) -> Eintrag | None:
-    """Der Eintrag mit dem Unterbefehl, den sein Ereignis braucht (HOOKS); None, wenn er einen
-    anderen hat und mehr enthält als den Aufruf oder in der Exec-Form steht. „Stop“ statt „stop“
-    übergeht main() still: Der Hook liefe jedes Mal, ohne etwas zu tun."""
-    richtig = HOOKS[e.ereignis]
-    if e.unterbefehl == richtig:
-        return e
-    if not e.einfach or e.exec_form:
-        return None
-    return eintrag_zerlegen(e.ereignis, e.gruppe, e.hook, f"{e.befehl[:e.aufruf[1]]} {richtig}")
-
-
-def umgestellt(e: Eintrag) -> str:
-    """Befehl eines Eintrags auf diese Installation umgestellt: Schutz, Python und Skript werden
-    ersetzt, alles andere bleibt Text, wie es war (env, cd x &&, das Präfix, der Unterbefehl)."""
-    return _schutz_text() + e.befehl[e.anfang:e.aufruf[0]] + _aufruf() + e.befehl[e.aufruf[1]:]
-
-
-def command_link() -> Path:
-    """Ort des Commands /sprechen, neben settings.json."""
-    return settings_pfad().parent / "commands" / "sprechen.md"
-
-
 def settings_lesen() -> tuple[dict, bytes | None]:
     """settings.json und ihr Inhalt als Bytes (None ohne Datei). ValueError bei ungültigem
     Inhalt: Den fasst die Einrichtung nicht an."""
@@ -6870,21 +6113,6 @@ def settings_lesen() -> tuple[dict, bytes | None]:
     if not isinstance(daten, dict):
         raise ValueError("kein JSON-Objekt")
     return daten, roh
-
-
-def pruefwert(roh: bytes | None, *plan: str) -> str:
-    """Kurzer Prüfwert über den gelesenen Inhalt und alles, was den Plan bestimmt (Befehl,
-    Optionen, Zustand des Links). Zwischen Plan und Anwenden darf er sich nicht ändern: sonst
-    hat jemand (etwa Claude Code selbst) die Datei inzwischen geschrieben, oder angewendet
-    würde etwas anderes als gezeigt."""
-    wert = hashlib.sha256(b"leer" if roh is None else b"datei\0" + roh)
-    for teil in plan:
-        wert.update(b"\0" + teil.encode("utf-8"))
-    return wert.hexdigest()[:16]
-
-
-class SettingsGeaendert(Exception):
-    """settings.json ist nicht mehr die gelesene Fassung."""
 
 
 def _ersetzen(pfad: Path, inhalt: bytes, vorher: Callable[[], None] | None = None) -> None:
@@ -6909,452 +6137,6 @@ def _ersetzen(pfad: Path, inhalt: bytes, vorher: Callable[[], None] | None = Non
         os.replace(neu, ziel)
     finally:
         neu.unlink(missing_ok=True)
-
-
-def settings_schreiben(daten: dict, roh_alt: bytes | None) -> Path | None:
-    """settings.json atomar ersetzen, vorher eine Sicherung der alten Fassung; ihr Pfad. Von
-    den Sicherungen bleiben die letzten SICHERUNGEN. SettingsGeaendert, wenn in der Datei nicht
-    mehr roh_alt steht: Claude Code schreibt sie auch und kennt EINRICHTEN_SPERRE nicht."""
-    pfad = settings_pfad()
-    pfad.parent.mkdir(parents=True, exist_ok=True)
-    sicherung = None
-    if roh_alt is not None:
-        # Nie eine frühere Sicherung überschreiben: eintragen und austragen in derselben Sekunde
-        # nähmen sonst denselben Namen, und die Sicherung der ursprünglichen Datei wäre fort.
-        # Rechte 600, weil unter env oft Tokens stehen
-        stempel = f"{pfad.name}.stimmwerk-{time.strftime('%Y%m%d-%H%M%S')}"
-        sicherung, nummer = pfad.with_name(stempel), 1
-        while sicherung.exists():
-            nummer += 1
-            sicherung = pfad.with_name(f"{stempel}-{nummer}")
-        with os.fdopen(os.open(sicherung, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600),
-                       "wb") as f:
-            f.write(roh_alt)
-
-    def unveraendert() -> None:
-        try:
-            jetzt = pfad.read_bytes()
-        except FileNotFoundError:
-            jetzt = None
-        if jetzt != roh_alt:
-            raise SettingsGeaendert
-
-    try:
-        _ersetzen(pfad, (json.dumps(daten, indent=2, ensure_ascii=False) + "\n").encode("utf-8"),
-                  unveraendert)
-    except BaseException:
-        if sicherung is not None:
-            sicherung.unlink(missing_ok=True)  # nichts ersetzt, also auch nichts zu sichern
-        raise
-    alte = sorted(pfad.parent.glob(f"{pfad.name}.stimmwerk-*"),
-                  key=lambda p: (p.stat().st_mtime_ns, p.name))
-    for weg in alte[:-SICHERUNGEN]:
-        weg.unlink(missing_ok=True)
-    return sicherung
-
-
-def link_lage() -> tuple[str, str]:
-    """Zustand des Links commands/sprechen.md: (vorhanden | fehlt | fremd | datei | veraltet,
-    Ziel). Unter Windows ist der Command eine Kopie, kein Link: Einen Symlink anlegen darf dort
-    nur ein Administrator oder der Entwicklermodus. Eine Kopie gleich COMMAND ist vorhanden,
-    eine andere mit dem Abschnitt EINSCHALTEN eine ältere Kopie (veraltet)."""
-    link = command_link()
-    if link.is_symlink():
-        ziel = Path(os.readlink(link))
-        ziel = ziel if ziel.is_absolute() else link.parent / ziel
-        try:
-            eigen = ziel.resolve() == COMMAND.resolve()
-        except OSError:
-            eigen = False
-        return ("vorhanden" if eigen else "fremd"), str(ziel)
-    if link.exists():
-        if WINDOWS:
-            try:
-                inhalt = link.read_bytes()
-                if inhalt == COMMAND.read_bytes():
-                    return "vorhanden", str(COMMAND)
-                if EINSCHALTEN.encode("utf-8") in inhalt:
-                    return "veraltet", str(link)
-            except OSError:
-                pass
-        return "datei", str(link)
-    return "fehlt", ""
-
-
-def plan_eintragen(daten: dict, ereignisse: list[str],
-                   umstellen: bool) -> tuple[dict, list[dict], list[str]]:
-    """Neue settings.json, die Schritte je Ereignis und Konflikte, ohne etwas zu schreiben."""
-    neu = json.loads(json.dumps(daten))
-    hatte_hooks = "hooks" in neu
-    hooks = neu.setdefault("hooks", {})
-    if not isinstance(hooks, dict):
-        return neu, [], ["hooks in settings.json ist kein Objekt"]
-    schritte: list[dict] = []
-    konflikte: list[str] = []
-    beruehrt: set[tuple[str, int]] = set()
-    # Der richtige Unterbefehl zuerst: Von mehreren Einträgen bleibt der erste
-    vorhanden = sorted(eintraege(neu), key=lambda e: e.unterbefehl != HOOKS.get(e.ereignis))
-    # Ein neuer StopFailure-Eintrag spricht wie Stop und braucht dessen Variablen davor
-    # (Fernbetrieb, Gerätewahl); sonst spielte er lokal, und pruefen meldete die Abweichung
-    stop_praefix = next((e.praefix for e in vorhanden if e.ereignis == "Stop"), "")
-    for ereignis in ereignisse:
-        hier = [e for e in vorhanden if e.ereignis == ereignis]
-        eigene = [e for e in hier if e.eigen]
-        fremde = [e for e in hier if not e.eigen]
-        if fremde and not umstellen:
-            konflikte.append(f"{ereignis} ruft schon {fremde[0].skript} auf (andere "
-                             "Installation); --umstellen stellt auf diese um")
-            continue
-        # Zwei Einträge hießen: jede Antwort doppelt. Einer bleibt oder wird umgestellt, die
-        # übrigen fallen weg
-        erster = (eigene + fremde)[0] if hier else None
-        berichtigt = mit_unterbefehl(erster) if erster else None
-        if erster and not berichtigt:
-            konflikte.append(f"{ereignis}: {erster.befehl} ruft „{erster.unterbefehl}“ auf statt "
-                             f"„{HOOKS[ereignis]}“; von Hand ändern")
-            continue
-        if eigene:
-            # Ein eigener Eintrag ohne Schutz (von Hand oder vor v0.21.0 eingetragen) bekommt ihn
-            befehl = mit_schutz(berichtigt) or berichtigt.befehl
-            if befehl == erster.befehl:
-                aktion = "vorhanden"
-            else:
-                aktion = "geschützt" if berichtigt is erster else "berichtigt"
-                hooks[ereignis][erster.gruppe]["hooks"][erster.hook]["command"] = befehl
-            schritte.append({"ereignis": ereignis, "aktion": aktion, "befehl": befehl})
-            ueberzaehlig = eigene[1:] + fremde
-        elif fremde:
-            if erster.exec_form:
-                konflikte.append(f"{ereignis}: {erster.befehl} steht als command mit args da; "
-                                 "von Hand umstellen")
-            else:
-                hook = hooks[ereignis][erster.gruppe]["hooks"][erster.hook]
-                hook["command"] = umgestellt(berichtigt)
-                schritte.append({"ereignis": ereignis, "aktion": "umgestellt",
-                                 "befehl": hook["command"]})
-            ueberzaehlig = fremde[1:]
-        else:
-            ueberzaehlig = []
-        for e in ueberzaehlig:
-            _entfernen(neu, e, schritte, konflikte, beruehrt)
-        if not hier:
-            praefix = stop_praefix if ereignis == "StopFailure" else ""
-            hook = {"type": "command", **HOOK_FELDER[ereignis],
-                    "command": hook_befehl(HOOKS[ereignis], praefix)}
-            gruppe = {"hooks": [hook]}
-            if ereignis in MATCHER:
-                gruppe = {"matcher": MATCHER[ereignis], **gruppe}
-            liste = hooks.setdefault(ereignis, [])
-            if not isinstance(liste, list):
-                konflikte.append(f"hooks.{ereignis} in settings.json ist keine Liste")
-                continue
-            liste.append(gruppe)
-            schritte.append({"ereignis": ereignis, "aktion": "neu", "befehl": hook["command"]})
-    _leere_entfernen(neu, beruehrt)
-    if not hatte_hooks and neu.get("hooks") == {}:
-        del neu["hooks"]
-    return neu, schritte, konflikte
-
-
-def _entfernen(daten: dict, e: Eintrag, schritte: list[dict], konflikte: list[str],
-               beruehrt: set[tuple[str, int]]) -> None:
-    """Einen Eintrag zum Entfernen markieren (None); einen zusammengesetzten nicht, der enthält
-    fremde Befehle."""
-    if not e.einfach:
-        konflikte.append(f"{e.ereignis}: {e.befehl} enthält mehr als den Aufruf dieses "
-                         "Skripts; von Hand ändern")
-        return
-    daten["hooks"][e.ereignis][e.gruppe]["hooks"][e.hook] = None
-    beruehrt.add((e.ereignis, e.gruppe))
-    schritte.append({"ereignis": e.ereignis, "aktion": "entfernt", "befehl": e.befehl})
-
-
-def plan_austragen(daten: dict) -> tuple[dict, list[dict], list[str]]:
-    """settings.json ohne die Einträge dieser Installation, die Schritte und Konflikte; andere
-    Einträge bleiben."""
-    neu = json.loads(json.dumps(daten))
-    schritte: list[dict] = []
-    konflikte: list[str] = []
-    beruehrt: set[tuple[str, int]] = set()
-    for e in eintraege(neu):
-        if e.eigen:
-            _entfernen(neu, e, schritte, konflikte, beruehrt)
-    _leere_entfernen(neu, beruehrt)
-    return neu, schritte, konflikte
-
-
-def _leere_entfernen(daten: dict, beruehrt: set[tuple[str, int]]) -> None:
-    """Entfernte Hooks (None) herausnehmen; Gruppen, Ereignisse und hooks nur dann, wenn sie
-    dadurch leer wurden. Was der Nutzer schon leer hatte, bleibt."""
-    if not beruehrt:
-        return
-    hooks = daten["hooks"]
-    for ereignis in sorted({e for e, _ in beruehrt}):
-        gruppen = hooks[ereignis]
-        leer = set()
-        for g in {g for e, g in beruehrt if e == ereignis}:
-            gruppen[g]["hooks"] = [h for h in gruppen[g]["hooks"] if h is not None]
-            if not gruppen[g]["hooks"]:
-                leer.add(g)
-        hooks[ereignis] = [gruppe for g, gruppe in enumerate(gruppen) if g not in leer]
-        if not hooks[ereignis]:
-            del hooks[ereignis]
-    if not hooks:
-        del daten["hooks"]
-
-
-def _ausgeben(ergebnis: dict, als_json: bool, befehl: str) -> None:
-    if als_json:
-        print(json.dumps(ergebnis, ensure_ascii=False))
-        return
-    for schritt in ergebnis.get("schritte", []):
-        print(f"{schritt['ereignis']:<17} {schritt['aktion']}: {schritt['befehl']}")
-    link = ergebnis.get("link")
-    if link:
-        print(f"{'Command':<17} {link['aktion']}: {command_link()}"
-              + (f" -> {link['ziel']}" if link.get("ziel") else ""))
-    for konflikt in ergebnis.get("konflikte", []):
-        print(f"KONFLIKT: {konflikt}")
-    geschrieben = ergebnis.get("geschrieben", [])
-    if geschrieben:
-        sicherung = ergebnis.get("sicherung")
-        print(f"Geschrieben: {', '.join(geschrieben)}"
-              + (f" (Sicherung: {sicherung})" if sicherung else ""))
-    if ergebnis.get("fehler"):
-        print(f"FEHLER: {ergebnis['fehler']}")
-    elif ergebnis.get("konflikte"):
-        print("Nichts geschrieben: erst die Konflikte lösen.")
-    elif ergebnis.get("angewendet"):
-        if ergebnis["settings"] in geschrieben:
-            print("Laufende Sitzungen von Claude Code übernehmen geänderte Hooks meist sofort; "
-                  "sonst eine neue Sitzung starten.")
-    elif ergebnis.get("aenderung"):
-        print(f"Nur angezeigt. Anwenden: claude_sprechen.py {befehl} --anwenden "
-              f"{ergebnis['pruefwert']}")
-    elif not ergebnis.get("aenderung"):
-        print("Nichts zu tun.")
-
-
-def einrichten(befehl: str, argumente: list[str]) -> int:
-    """eintragen und austragen: zeigen, mit --anwenden schreiben. Exit 0 gezeigt oder
-    geschrieben, 1 Konflikt oder Fehler, 2 falscher Aufruf."""
-    parser = argparse.ArgumentParser(prog=f"claude_sprechen.py {befehl}")
-    if befehl == "eintragen":
-        parser.add_argument("--immer-an", action="store_true",
-                            help="SessionStart-Hook: jede Sitzung beginnt im Gesprächsmodus")
-        parser.add_argument("--ansage-warten", action="store_true",
-                            help="Hooks Notification, PreToolUse und PermissionRequest: Ansage, "
-                            "wenn Claude fragt oder auf eine Freigabe wartet")
-        parser.add_argument("--anzeige", action="store_true",
-                            help="Hook MessageDisplay: Zwischensätze vor längerer Arbeit sprechen "
-                            "und die Sprechmarke in Apps wie T3 Code zeigen können (Schalter: "
-                            "marke an)")
-        parser.add_argument("--umstellen", action="store_true",
-                            help="Einträge einer anderen Installation auf diese umstellen")
-    parser.add_argument("--anwenden", nargs="?", const="", default=None, metavar="PRUEFWERT",
-                        help="schreiben; mit Prüfwert nur, wenn settings.json noch dieselbe ist")
-    parser.add_argument("--json", action="store_true", help="Ergebnis als JSON")
-    args = parser.parse_args(argumente)
-    if args.anwenden is None:
-        return _einrichten(befehl, args)
-    try:
-        sperre = _allein(EINRICHTEN_SPERRE)
-    except OSError as e:
-        _ausgeben({"settings": str(settings_pfad()), "angewendet": False,
-                   "fehler": f"Nichts geändert: {e}"}, args.json, befehl)
-        return 1
-    with sperre:
-        return _einrichten(befehl, args)
-
-
-def _einrichten(befehl: str, args: argparse.Namespace) -> int:
-    """Plan aus dem Stand von jetzt, zeigen oder schreiben; Exit-Codes wie einrichten."""
-    ergebnis: dict = {"settings": str(settings_pfad()), "angewendet": False}
-    try:
-        daten, roh = settings_lesen()
-    except (OSError, UnicodeDecodeError, ValueError) as e:
-        ergebnis["fehler"] = f"{settings_pfad()} nicht lesbar, nichts geändert: {e}"
-        _ausgeben(ergebnis, args.json, befehl)
-        return 1
-    lage, ziel = link_lage()
-    optionen = sorted(k for k, v in vars(args).items() if v is True and k != "json")
-    ergebnis["pruefwert"] = pruefwert(roh, befehl, *optionen, lage, ziel)
-    konflikte: list[str] = []
-    if befehl == "eintragen":
-        ereignisse = list(HOOKS_GRUND)
-        if args.immer_an:
-            ereignisse.append("SessionStart")
-        if args.ansage_warten:
-            ereignisse += HOOKS_WARTEN
-        if args.anzeige:
-            ereignisse += HOOKS_ANZEIGE
-        neu, schritte, konflikte = plan_eintragen(daten, ereignisse, args.umstellen)
-        if im_bundle(REPO) and ("/AppTranslocation/" in str(SKRIPT)
-                                or str(SKRIPT).startswith("/Volumes/")):
-            # Aus dem DMG oder dem Übergangsordner von Gatekeeper: Der Pfad verschwindet nach
-            # dem Auswerfen oder Neustart, die Hooks endeten dann still
-            konflikte.append(f"Stimmwerk läuft aus {REPO.parents[2]}, das bleibt nicht; die "
-                             "App erst in den Ordner Programme ziehen")
-        if lage == "fehlt":
-            link = {"aktion": "neu", "ziel": str(COMMAND)}
-        elif lage == "veraltet":
-            link = {"aktion": "erneuert", "ziel": str(COMMAND)}
-        elif lage == "vorhanden":
-            link = {"aktion": "vorhanden", "ziel": ziel}
-        elif lage == "fremd" and args.umstellen and Path(ziel).name == "sprechen.md":
-            link = {"aktion": "umgestellt", "ziel": str(COMMAND)}
-        else:
-            link = {"aktion": "bleibt", "ziel": ziel}
-            konflikte.append(f"{command_link()} zeigt auf {ziel}" if lage == "fremd" else
-                             f"{command_link()} ist eine eigene Datei, kein Link auf diese "
-                             "Installation")
-    else:
-        neu, schritte, konflikte = plan_austragen(daten)
-        link = ({"aktion": "entfernt", "ziel": ziel} if lage in ("vorhanden", "veraltet")
-                else {"aktion": "bleibt", "ziel": ziel} if lage != "fehlt" else None)
-    ergebnis.update(schritte=schritte, konflikte=konflikte)
-    if link:
-        ergebnis["link"] = link
-    settings_neu = neu != daten
-    link_neu = bool(link) and link["aktion"] in ("neu", "umgestellt", "erneuert", "entfernt")
-    ergebnis["aenderung"] = settings_neu or link_neu
-
-    if args.anwenden is None or konflikte or not ergebnis["aenderung"]:
-        _ausgeben(ergebnis, args.json, befehl)
-        return 1 if konflikte else 0
-    if args.anwenden and args.anwenden != ergebnis["pruefwert"]:
-        ergebnis["fehler"] = PLAN_VERALTET
-        _ausgeben(ergebnis, args.json, befehl)
-        return 1
-    ergebnis["geschrieben"] = []
-    try:
-        # Erst der Link: Scheitert er, ist settings.json noch unberührt
-        if link_neu:
-            ziel_link = command_link()
-            if link["aktion"] in ("umgestellt", "entfernt"):
-                ziel_link.unlink()
-            if link["aktion"] in ("neu", "umgestellt", "erneuert") and WINDOWS:
-                _ersetzen(ziel_link, COMMAND.read_bytes())
-            elif link["aktion"] in ("neu", "umgestellt"):
-                ziel_link.parent.mkdir(parents=True, exist_ok=True)
-                ziel_link.symlink_to(COMMAND)
-            ergebnis["geschrieben"].append(str(ziel_link))
-        if settings_neu:
-            sicherung = settings_schreiben(neu, roh)
-            ergebnis["sicherung"] = str(sicherung) if sicherung else None
-            ergebnis["geschrieben"].append(ergebnis["settings"])
-    except (OSError, SettingsGeaendert) as e:
-        ergebnis["fehler"] = (PLAN_VERALTET if isinstance(e, SettingsGeaendert)
-                              else f"Schreiben gescheitert: {e}")
-        _ausgeben(ergebnis, args.json, befehl)
-        return 1
-    ergebnis["angewendet"] = True
-    _ausgeben(ergebnis, args.json, befehl)
-    return 0
-
-
-def einstellen(argumente: list[str]) -> int:
-    """Eine Zeile NAME=WERT in der Einstellungsdatei setzen, ohne WERT entfernen; andere Zeilen
-    und Kommentare bleiben. Meldet, wenn settings.json den Wert überstimmt, und unter gilt den
-    Wert, mit dem der Stop-Hook danach läuft (None: nicht gesetzt); danach setzt die Mac-App ihr
-    Häkchen. Eine Stimme, die es nicht gibt, ein ungültiges Tempo, SPRECHEN_LAUTER oder
-    SPRECHEN_LEERLAUF und eine Stumm-Dauer, die dauer_sekunden nicht versteht, lehnt es ab. Was in
-    NUR_DATEI steht, gilt nur aus der Datei, dafür meldet gilt den Wert dort. Exit 0 geschrieben, 1 Fehler, 2 falscher Aufruf."""
-    parser = argparse.ArgumentParser(prog="claude_sprechen.py einstellen")
-    parser.add_argument("zuweisung", metavar="NAME=WERT")
-    parser.add_argument("--json", action="store_true", help="Ergebnis als JSON")
-    args = parser.parse_args(argumente)
-    name, gleich, wert = args.zuweisung.partition("=")
-    pfad = konfig_pfad()
-    ergebnis: dict = {"datei": str(pfad), "name": name, "wert": wert}
-
-    def ende(rc: int, fehler: str = "") -> int:
-        if fehler:
-            ergebnis["fehler"] = fehler
-        if args.json:
-            print(json.dumps(ergebnis, ensure_ascii=False))
-        elif fehler:
-            print(f"FEHLER: {fehler}", file=sys.stderr)
-        else:
-            print(f"{pfad}: {name}={wert}" if wert else f"{pfad}: {name} entfernt")
-            for quelle in ergebnis.get("ueberstimmt", []):
-                print(f"Hinweis: {quelle} überstimmt die Datei")
-        return rc
-
-    if not gleich or name not in KONFIG_NAMEN:
-        return ende(2, f"{name or args.zuweisung} ist keine Einstellung "
-                       f"({', '.join(KONFIG_NAMEN)})")
-    # splitlines trennt auch an \r, \x85 und U+2028; beim Lesen zerfiele die Zeile sonst in zwei
-    if "\0" in wert or (wert and wert.splitlines() != [wert]):
-        return ende(1, f"{name}: Wert mit Zeilenumbruch oder Nullzeichen")
-    if name == "SPRECHEN_STIMME" and wert and vorhandene_stimmen() \
-            and wert not in vorhandene_stimmen():
-        return ende(1, f"Stimme {wert} gibt es nicht ({', '.join(sorted(vorhandene_stimmen()))})")
-    if name == "SPRECHEN_TEMPO" and wert and not tempo_gueltig(wert):
-        return ende(1, f"Tempo {wert} ist keine Zahl von {TEMPO_BEREICH[0]} bis "
-                       f"{TEMPO_BEREICH[1]}")
-    if name == "SPRECHEN_LAUTER" and wert and not lauter_gueltig(wert):
-        return ende(1, f"Lauter {wert} ist keine Zahl von {LAUTER_BEREICH[0]} bis "
-                       f"{LAUTER_BEREICH[1]}")
-    if name == "SPRECHEN_LEERLAUF" and wert and not leerlauf_gueltig(wert):
-        return ende(1, f"Leerlauf {wert} ist keine Zahl von Sekunden, etwa 7200 für zwei Stunden")
-    if name == STUMM_DAUER and wert and dauer_sekunden(wert) is None:
-        return ende(1, f"Dauer {wert} verstehe ich nicht (etwa 30m, 2h, 1h30), oder sie liegt "
-                       "nicht zwischen einer Minute und 24 Stunden")
-    try:
-        sperre = _allein(EINSTELLEN_SPERRE)
-    except OSError as e:
-        return ende(1, f"{pfad} nicht geändert: {e}")
-    with sperre:
-        try:
-            alt = pfad.read_text(encoding="utf-8-sig") if pfad.is_file() else ""
-        except (OSError, UnicodeDecodeError) as e:
-            return ende(1, f"{pfad} nicht lesbar: {e}")
-        zeilen, stelle = [], None
-        for zeile in alt.splitlines():
-            if zeile.strip().partition("=")[0].strip() == name:
-                stelle = len(zeilen) if stelle is None else stelle
-                continue
-            zeilen.append(zeile)
-        if wert:
-            neue = f"{name}={shlex.quote(wert)}"
-            zeilen.insert(len(zeilen) if stelle is None else stelle, neue)
-        try:
-            _ersetzen(pfad, ("\n".join(zeilen) + ("\n" if zeilen else "")).encode("utf-8"))
-        except OSError as e:
-            return ende(1, f"{pfad} nicht schreibbar: {e}")
-    try:
-        daten, _ = settings_lesen()
-    except (OSError, UnicodeDecodeError, ValueError):
-        daten = {}
-    umgebung, _, praefixe = hooks_lesen(daten)
-    if name in NUR_DATEI:
-        # Gilt nur aus der Datei (stumm_standard, der Dienst); env und Präfix überstimmen nichts
-        ergebnis["ueberstimmt"] = []
-        ergebnis["gilt"] = konfig_lesen(pfad)[0].get(name)
-        return ende(0)
-    ueberstimmt = (["env in settings.json"] if name in umgebung else []) + \
-        [f"das Präfix vor dem {e}-Hook" for e, p in praefixe.items() if name in p]
-    ergebnis["ueberstimmt"] = ueberstimmt
-    # Die Datei frisch gelesen, wie der nächste Hook sie liest
-    ergebnis["gilt"] = geltender_wert(name, konfig_lesen(pfad)[0], umgebung, praefixe)
-    return ende(0)
-
-
-def _probe_windows() -> tuple[str, bool]:
-    """Unter Windows: Faktor, den einrichten.sh auf dieser Karte gemessen hat (qwen_gguf.py
-    probe), und ob er für den Gesprächsmodus zu klein ist. Schwellen wie dort."""
-    datei = Path.home() / ".cache" / "stimmwerk" / "qwen-gguf-probe.json"
-    try:
-        probe = json.loads(datei.read_text(encoding="utf-8"))
-        faktor = float(probe["faktor"])
-    except (OSError, ValueError, KeyError, TypeError):
-        return "keine Messung der Karte; einrichten.sh misst sie", True
-    text = (f"{faktor:.2f} Sekunden Ton je Rechensekunde auf {probe.get('geraet', '?')} "
-            f"(gemessen {probe.get('zeit', '?')})")
-    if faktor < WINDOWS_FLUESSIG:
-        return f"{text}; im Gespräch Pausen zwischen den Sätzen", True
-    return text, False
 
 
 def vorstarten() -> None:
@@ -7394,7 +6176,445 @@ def utf8_unter_windows() -> None:
     os.environ.setdefault("PYTHONUTF8", "1")
 
 
+def _einrichtung(argv: list[str]):
+    """hook_einrichtung.py (eintragen, austragen, einstellen, pruefen), geladen erst im Befehl,
+    damit kein Hook es lädt; None nach einer Meldung, wenn es fehlt oder von einem anderen Stand
+    ist. Als Programm heißt dieses Modul __main__: Ohne den Eintrag in sys.modules lüde der Import
+    dort dieses Skript ein zweites Mal, mit eigenem Zustand."""
+    sys.modules.setdefault("claude_sprechen", sys.modules[__name__])
+    # Mit -I und über _hook_modul in sprechdienst.py steht der Ordner nicht im Suchpfad
+    if str(SKRIPT.parent) not in sys.path:
+        sys.path.insert(0, str(SKRIPT.parent))
+    try:
+        import hook_einrichtung
+    except (ImportError, AttributeError) as e:
+        satz = f"hook_einrichtung.py neben claude_sprechen.py fehlt oder passt nicht dazu: {e}"
+        if "--json" in argv:
+            print(json.dumps({"fehler": satz}, ensure_ascii=False))
+        else:
+            log.error("%s", satz)
+        return None
+    return hook_einrichtung
+
+
+def _befehl(argv: list[str]) -> int | None:
+    """Befehle für das Terminal und die Mac-App, dazu anzeige und zwischendurch, die ohne die
+    gemeinsame Vorbereitung der Hooks laufen. None heißt: keiner davon, main macht weiter."""
+    global _UHR
+    if argv[:1] == ["datei"]:
+        # Ein Befehl mit eigenen Optionen und Text, kein Hook
+        logging.basicConfig(stream=sys.stderr, level=logging.INFO, format="%(message)s")
+        konfig_anwenden()
+        return datei_befehl(argv[1:])
+    # Keine Hooks: Ein falscher Aufruf endet hier mit 2
+    if argv[:1] in (["eintragen"], ["austragen"]):
+        logging.basicConfig(stream=sys.stderr, level=logging.INFO, format="%(message)s")
+        modul = _einrichtung(argv)
+        return modul.einrichten(argv[0], argv[1:]) if modul else 1
+    if argv[:1] == ["einstellen"]:
+        logging.basicConfig(stream=sys.stderr, level=logging.INFO, format="%(message)s")
+        modul = _einrichtung(argv)
+        return modul.einstellen(argv[1:]) if modul else 1
+    if argv[:1] == ["lautstaerke"]:
+        logging.basicConfig(stream=sys.stderr, level=logging.INFO, format="%(message)s")
+        return lautstaerke_befehl(argv[1:])
+    if argv[:1] == ["mikrofon"]:
+        logging.basicConfig(stream=sys.stderr, level=logging.INFO, format="%(message)s")
+        return mikrofon_befehl(argv[1:])
+    if argv[:1] == ["kopfhoerer"]:
+        logging.basicConfig(stream=sys.stderr, level=logging.INFO, format="%(message)s")
+        return kopfhoerer_befehl(argv[1:])
+    if argv[:1] == ["ausreden"]:
+        logging.basicConfig(stream=sys.stderr, level=logging.INFO, format="%(message)s")
+        return ausreden_befehl(argv[1:])
+    if argv[:1] == ["vorrat"]:
+        logging.basicConfig(stream=sys.stderr, level=logging.INFO, format="%(message)s")
+        return vorrat_befehl(argv[1:])
+    if argv[:1] == ["marke"]:
+        logging.basicConfig(stream=sys.stderr, level=logging.INFO, format="%(message)s")
+        return marke_befehl(argv[1:])
+    # Der Hook auf dem Weg der Anzeige: früh und ohne Einstellungsdatei, weil Claude Code auf ihn
+    # wartet; nach utf8_unter_windows, sonst entstellte Windows die Umlaute der ganzen Antwort
+    if argv[:1] == ["anzeige"]:
+        logging.basicConfig(stream=sys.stderr, level=logging.INFO, format=LOG_FORMAT,
+                            datefmt=LOG_ZEIT)
+        return anzeige_befehl()
+    # Intern wie abspielen: der Prozess, den anzeige für einen Zwischensatz startet. Variablen vor
+    # dem Stop-Hook in settings.json (Fernbetrieb, Gerätewahl) fehlen dem Hook anzeige
+    if argv[:1] == ["zwischendurch"]:
+        logging.basicConfig(stream=sys.stderr, level=logging.INFO, format=LOG_FORMAT,
+                            datefmt=LOG_ZEIT)
+        konfig_anwenden()
+        _aus_settings()
+        _UHR = Stoppuhr()
+        try:
+            zwischendurch(json_lesen(sys.stdin.read()))
+        except (OSError, ValueError, AttributeError) as e:
+            log.error("Zwischensatz gescheitert: %s", e)
+        return 0
+    if argv[:1] in (["daempfen"], ["daempfung"]):
+        logging.basicConfig(stream=sys.stderr, level=logging.INFO, format="%(message)s")
+        if argv[0] == "daempfen":
+            return daempfen_befehl(argv[1:])
+        return daempfung_befehl(argv[1:])
+    # Verlauf und Nochmal: Die Einstellungsdatei gilt, weil Gerätewahl und Player daraus kommen
+    if argv[:1] in (["verlauf"], ["nochmal"]):
+        logging.basicConfig(stream=sys.stderr, level=logging.INFO, format="%(message)s")
+        konfig_anwenden(melden=argv[0] == "nochmal")
+        if argv[0] == "verlauf":
+            return verlauf_befehl(argv[1:])
+        return nochmal_befehl(argv[1:])
+    # Vor argparse wie die Projekte unten: Ein älterer Stand meldete sonst still Erfolg. Die
+    # Gerätewahl steht oft nur vor dem Stop-Hook in settings.json
+    if argv[:1] == ["nachhoeren"]:
+        lauf = argv[1:2] == [NACHHOEREN_LAUF]
+        logging.basicConfig(stream=sys.stderr, level=logging.INFO,
+                            format=LOG_FORMAT if lauf else "%(message)s", datefmt=LOG_ZEIT)
+        konfig_anwenden(melden=False)
+        _aus_settings()
+        return nachhoeren_befehl(argv[1:])
+    # Projekte auf Zeit stumm: vor argparse, weil ein älterer Stand unbekannte Ereignisse still
+    # mit Exit 0 übergeht und die App das von Erfolg nicht unterscheiden könnte
+    if argv[:1] in (["projekte"], ["projekt-stumm"], ["projekt-laut"], ["projekt-solo"],
+                    ["projekt-solo-aus"]):
+        logging.basicConfig(stream=sys.stderr, level=logging.INFO, format="%(message)s")
+        konfig_anwenden(melden=False)
+        if argv[0] == "projekte":
+            return projekte_befehl(argv[1:])
+        if argv[0] in ("projekt-solo", "projekt-solo-aus"):
+            return solo_befehl(argv[1:], argv[0] == "projekt-solo")
+        return projekt_schalten_befehl(argv[1:], argv[0] == "projekt-stumm")
+    if argv[:2] == ["pruefen", "--json"]:
+        logging.basicConfig(stream=sys.stderr, level=logging.INFO, format="%(message)s")
+        konfig_anwenden(melden=False)
+        modul = _einrichtung(argv)
+        return modul.pruefen(als_json=True) if modul else 1
+    # Mit Dauer nicht über argparse: Dort fiele das zweite Wort als Fehler mit Exit 0 heraus, und
+    # die Hooks sollen so tolerant bleiben
+    if argv[:1] == ["taste-stumm"] and len(argv) > 1:
+        logging.basicConfig(stream=sys.stderr, level=logging.INFO, format="%(message)s")
+        konfig_anwenden()
+        return taste_stumm(" ".join(argv[1:]))
+    if argv[:1] == ["taste-pause"]:
+        # Vor argparse wie nachhoeren: Ein älterer Stand meldete sonst still Erfolg
+        logging.basicConfig(stream=sys.stderr, level=logging.INFO, format="%(message)s")
+        return taste_pause()
+    return None
+
+
+@dataclass
+class HookAnsage:
+    """Was ein Hook sagen lässt. Ohne text bleibt er still. Die Antwort von Claude heißt hier
+    fuer_verlauf: Sie darf nur hinein, wenn sie auch in den Verlauf darf."""
+    text: str = ""
+    # Nur Text aus einer Sprechmarke kommt in den Verlauf, keine festen Sätze
+    marke: str = ""
+    # Stimme, die die Marke nennt (marke_stimme); ob sie gilt, entscheidet projekt_stimme
+    wunsch: str = ""
+    # Vorrang im Dienst (sprechdienst.py --vorrang): Wer wartet, dass du antwortest, kommt vor
+    # wartende Antworten anderer Sitzungen. Nur mit festem Satz, eine Marke allein ist eine
+    # gewöhnliche Antwort
+    vorrang: bool = False
+    # Ganze Antwort für den Verlauf (nochmal --ganz), nur aus dem Stop-Hook
+    fuer_verlauf: str = ""
+    # Ausgang von transkript_abwarten, für die Zeile der Kette
+    transkript: str = ""
+    # Woran der Dienst erkennt, dass eine Rückfrage oder Freigabe erledigt ist, und bei einer
+    # Freigabe der Ausgang der Suche nach ihrem Aufruf, für die Zeile der Kette
+    ergebnis: dict = field(default_factory=dict)
+    aufruf: str = ""
+
+
+def _hook_start(eingabe: dict, sitzung: str) -> int:
+    """SessionStart: den Modus der Sitzung festhalten und Claude die Regeln mitgeben."""
+    # Nach dem Kompaktieren gilt der Modus, den /sprechen in dieser Sitzung gesetzt hat;
+    # nach /clear beginnt eine neue Sitzung und mit ihr der Ton
+    gesetzt = modus_lesen(sitzung)
+    if gesetzt is None:
+        if eingabe.get("source") in ("resume", "fork", "compact"):
+            # Ein Fork hat eine neue Kennung und damit keine Datei, sein Transkript aber
+            # den Verlauf der Ausgangssitzung; ebenso eine Sitzung von vor v0.10.0 oder
+            # eine, deren Datei weggeräumt ist (MODUS_HALTEN, Neustart bei XDG_RUNTIME_DIR)
+            gesetzt = gespraechsmodus(eingabe)
+        if sitzung:
+            # Auch "an": Ohne Datei läsen Stop- und Notification-Hook jedes Mal das
+            # Transkript, um den Modus zu erfahren
+            try:
+                modus_schreiben(sitzung, gesetzt or "an")
+            except OSError as e:
+                log.error("Modus nicht festgehalten: %s", e)
+    if gesetzt == "aus":
+        return 0
+    vorstarten()
+    try:
+        if gesetzt == "datei":
+            datei, stil = regeln(DATEI_ABSCHNITT, DATEI_BESTAETIGEN), regeln(KNAPP, WAS_SONST)
+            teil = f"{datei}\n\n{KNAPP}\n\n{stil}" if datei and stil else ""
+        else:
+            teil = regeln()
+            if not zwischensatz_moeglich():
+                teil = teil.partition(ZWISCHEN_ABSCHNITT)[0].rstrip()
+    except OSError as e:
+        log.error("sprechen.md nicht lesbar: %s", e)
+        return 0
+    if not teil:
+        log.error("Regeln in %s nicht gefunden", COMMAND)
+        return 0
+    vorspann = VORSPANN_DATEI if gesetzt == "datei" else VORSPANN
+    print(json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart",
+                                             "additionalContext": vorspann + teil}},
+                     ensure_ascii=False))
+    return 0
+
+
+def _hook_prompt(eingabe: dict, sitzung: str) -> int:
+    """UserPromptSubmit: Schalter und Stoppwort in der Eingabe ausführen, sonst den Zug beginnen."""
+    prompt = str(eingabe.get("prompt", ""))
+    solo, frist, unverstanden = solo_aus_eingabe(prompt)
+    if solo:
+        # Wie /sprechen stumm erreicht die Eingabe Claude nicht. solo aus beendet Solo ganz,
+        # damit es auch aus einer stillen Sitzung geht
+        projekt_name = projekt(eingabe)
+        if solo == "aus":
+            satz = solo_schalten(None, False)[1]
+        elif not projekt_name:
+            satz = "Gesprächsmodus: Das Projekt dieser Sitzung ist nicht erkennbar."
+        else:
+            satz = solo_schalten(projekt_name, True, frist)[1]
+            if unverstanden:
+                satz += (f" Die Dauer „{unverstanden}“ habe ich nicht verstanden, es gilt "
+                         "die laufende Frist oder die Standardfrist.")
+        print(json.dumps({"decision": "block", "reason": satz}, ensure_ascii=False))
+        return 0
+    schalter, frist, unverstanden = projekt_schalter_aus_eingabe(prompt)
+    if schalter:
+        # Wie /sprechen stumm erreicht die Eingabe Claude nicht
+        projekt_name = projekt(eingabe)
+        if not projekt_name:
+            satz = "Gesprächsmodus: Das Projekt dieser Sitzung ist nicht erkennbar."
+        else:
+            satz = projekt_schalten(projekt_name, frist)[1]
+            if unverstanden:
+                satz += (f" Die Dauer „{unverstanden}“ habe ich nicht verstanden, es gilt "
+                         "die Standardfrist.")
+            if schalter == "laut":
+                satz += solo_hinweis(projekt_name)
+        print(json.dumps({"decision": "block", "reason": satz}, ensure_ascii=False))
+        return 0
+    schalter, frist, unverstanden = stumm_aus_eingabe(prompt)
+    if schalter:
+        # Wie beim Stoppwort erreicht die Eingabe Claude nicht: Der Modus der Sitzung bleibt,
+        # und eine Antwort mit Marke bliebe ohnehin still. Ohne verstandene Dauer gilt die
+        # Standardfrist, sonst stumm ohne Frist
+        if schalter == "stumm" and frist is None:
+            frist = stumm_standard()
+        satz = stumm_schalten(schalter == "stumm", frist, unverstanden)
+        if schalter == "laut":
+            satz += solo_hinweis(projekt(eingabe))
+        print(json.dumps({"decision": "block", "reason": satz}, ensure_ascii=False))
+        return 0
+    if nachhoeren_aus_eingabe(prompt):
+        # Vor gesprochen_vergessen: Die Eingabe ist keine Antwort, und sonst fiele gerade das
+        # Verpasste dieser Sitzung aus der Liste
+        _aus_settings()
+        satz = f"Gesprächsmodus: {nachhoeren_starten()[1]}"
+        print(json.dumps({"decision": "block", "reason": satz}, ensure_ascii=False))
+        return 0
+    # /sprechen ganz geht an Claude (sprechen.md, „Bei ganz“), außer niemand hörte die Antwort
+    ganz = ganz_aus_eingabe(prompt)
+    satz = ganz_sperre(prompt, sitzung, eingabe) if ganz else ""
+    if satz:
+        print(json.dumps({"decision": "block", "reason": satz}, ensure_ascii=False))
+        return 0
+    stoppwort = ist_stoppwort(prompt)
+    if not stoppwort:
+        # Ein Stoppwort beginnt keinen Zug; was hier verpasst ist, bleibt nachhörbar
+        gesprochen_vergessen(sitzung)
+    angesagt_vergessen(sitzung)
+    abgebrochen_vergessen(sitzung)
+    ganz_vergessen(sitzung)
+    if ganz:
+        ganz_merken(sitzung)
+    neu = modus_aus_eingabe(prompt)
+    if neu and sitzung:
+        try:
+            modus_schreiben(sitzung, neu)
+        except OSError as e:
+            log.error("Modus nicht festgehalten: %s", e)
+    # Eine neue Eingabe lässt die laufende Antwort zu Ende sprechen; die nächste reiht sich
+    # dahinter ein. Nur ein Stoppwort oder SPRECHEN_UNTERBRECHEN=1 bricht ab
+    if not stoppwort and (neu or modus_lesen(sitzung)) in ("an", "datei"):
+        # Ist der Dienst nach dem Leerlauf beendet, lädt er das Modell, während Claude
+        # schreibt, statt erst mit der Antwort
+        vorstarten()
+    if stoppwort or os.environ.get("SPRECHEN_UNTERBRECHEN") == "1":
+        ausgabe_stoppen(sitzung, ["--quelle", sitzung] if sitzung else [],
+                        os.environ.get("SPRECHEN_ENTFERNT", ""), fremd=stoppwort)
+    if stoppwort:
+        # Claude bekommt das Stoppwort nicht; der Grund steht nur für den Nutzer da
+        print(json.dumps({"decision": "block", "reason": "Gesprächsmodus: Ausgabe gestoppt."},
+                         ensure_ascii=False))
+    return 0
+
+
+def _hook_notification(eingabe: dict, sitzung: str) -> HookAnsage:
+    """Notification: Claude wartet, der Satz dazu und davor die Marke, falls sie noch offen ist."""
+    text = hinweis(eingabe)
+    # Erst die Antwort, dann der Satz, warum Claude wartet; hinweis prüft den Modus
+    marke, wunsch = offene_marke(eingabe) if text else ("", "")
+    if (text and eingabe.get("notification_type") == "permission_prompt"
+            and kuerzlich_angesagt(sitzung)):
+        # frage oder freigabe hat schon angesagt. Eine Marke, die dort noch nicht im
+        # Transkript stand (transkript_abwarten lief ab), klingt hier allein
+        log.info("Hinweis ohne festen Satz: Rückfrage oder Freigabe schon angesagt")
+        text = ""
+    return HookAnsage(" ".join(t for t in (marke, text) if t), marke, wunsch, vorrang=bool(text))
+
+
+def _hook_warten(eingabe: dict, sitzung: str, ereignis: str) -> HookAnsage:
+    """Rückfrage (frage) und Freigabe (freigabe): sofort ansagen, worauf Claude wartet."""
+    # Wie Notification, nur sofort und mit Frage oder Grund; Notification schweigt danach
+    text = ansage_beim_warten(eingabe, ereignis)
+    if not text:
+        return HookAnsage()
+    ergebnis: dict = {}
+    aufruf = ""
+    angesagt_merken(sitzung)
+    warten = FREIGABE_WARTEN if ereignis == "freigabe" else TRANSKRIPT_WARTEN
+    frist = time.monotonic() + warten
+    transkript = transkript_abwarten(eingabe, warten)
+    if _UHR is not None:
+        _UHR.marke("transkript")
+    marke, wunsch = offene_marke(eingabe)
+    if marke:
+        text = f"{marke} {text}"
+    if ereignis == "frage":
+        ergebnis = ergebnis_der_frage(eingabe)
+    elif marke:
+        # Vor einer Freigabe ist die Marke oft eine fertige Antwort des Hauptfadens, und
+        # Stop spricht sie nicht noch einmal: Sie soll nicht mit dem Befehl abbrechen.
+        # Die Suche hält hier nur fest, dass der Aufruf vergeben ist
+        ergebnis_der_freigabe(eingabe, _GESTARTET[0], time.monotonic())
+        aufruf = "marke"
+    elif transkript == "subagent" and not eingabe.get("agent_id"):
+        # Welcher Subagent fragt, ist offen; im Hauptfaden stünde der Aufruf nie, und das
+        # Warten dort hielte nur die Ansage auf
+        aufruf = "keiner"
+    else:
+        if transkript in ("haupt", "subagent"):
+            # Ein gleicher Aufruf steht schon da. Zählt er nicht (zu alt, schon fertig),
+            # kommt meist kein neuer mehr, und das Warten hielte nur die Ansage auf
+            frist = min(frist, time.monotonic() + AUFRUF_NACHWARTEN)
+        elif transkript == "fehler":
+            frist = time.monotonic()  # nicht lesbar, Warten hilft nicht
+        aufruf, ergebnis = ergebnis_der_freigabe(eingabe, _GESTARTET[0], frist)
+        if aufruf == "keiner" and transkript == "zeitablauf":
+            ergebnis = ergebnis_spaeter(eingabe, _GESTARTET[0])
+            aufruf = "spaeter" if ergebnis else aufruf
+    return HookAnsage(text, marke, wunsch, vorrang=True, transkript=transkript, ergebnis=ergebnis,
+                      aufruf=aufruf)
+
+
+def _hook_abbruch(eingabe: dict) -> HookAnsage:
+    """StopFailure: Die Antwort endete mit einem Fehler."""
+    # StopFailure statt Stop: Eine Marke, die vor dem Fehler im Zug stand und noch nicht
+    # klang, kommt zuerst. Kein Warten auf das Transkript, sie stammt aus einer früheren,
+    # abgeschlossenen Antwort. last_assistant_message ist hier der Fehlertext
+    text = abbruch_ansage(eingabe)
+    if not text:
+        return HookAnsage()
+    marke, wunsch = offene_marke(eingabe)
+    if marke:
+        text = f"{marke} {text}"
+    return HookAnsage(text, marke, wunsch)
+
+
+def _hook_stop(eingabe: dict, sitzung: str) -> HookAnsage:
+    """Stop (in den Kommentaren der Stop-Zweig): die Sprechmarke der fertigen Antwort, ohne Marke
+    der Ersatzsatz."""
+    if modus_lesen(sitzung) in ("aus", "datei"):
+        # Eine Marke trotz /sprechen aus, etwa zitiert; im Datei-Modus käme sie doppelt
+        return HookAnsage()
+    marke = fuer_verlauf = ""
+    antwort = str(eingabe.get("last_assistant_message", ""))
+    # Die Antwort auf /sprechen ganz ist nur der Satz „Ich lese … vor“; nochmal --ganz soll
+    # danach weiter die Antwort davor finden
+    if not ganz_einloesen(sitzung):
+        fuer_verlauf = antwort
+    gefunden = marke_finden(antwort)
+    text = gefunden or ""
+    wunsch = marke_stimme(antwort)
+    if text and gesprochen_von(sitzung, text) == GESPROCHEN_HINWEIS:
+        # Die Marke stand vor einer Rückfrage und klang schon; danach kam kein neuer Text.
+        # Kein Ersatzsatz: Er sagte „Fertig“, obwohl die Antwort schon gesprochen ist. Den
+        # Eintrag schrieb der Hook der Rückfrage, die ganze Antwort kommt erst jetzt
+        log.info("Marke schon vor der Rückfrage gesprochen")
+        gesprochen_merken(sitzung, text, GESPROCHEN_STOP)
+        verlauf_ergaenzen(sitzung, text, fuer_verlauf)
+        return HookAnsage()
+    if text:
+        gesprochen_merken(sitzung, text, GESPROCHEN_STOP)
+        marke = text
+    if text and geheimnis_verdacht(text):
+        # Weder gesprochen noch in den Verlauf, auch nicht als ganze Antwort (Solo schreibt den
+        # Ersatzsatz hinein); er sagt, dass es fertig ist
+        protokollieren(f"{VERDACHT_MARKE} ({_kennung(sitzung)})")
+        text, marke, fuer_verlauf = ERSATZ, "", ""
+    projekt_name = projekt(eingabe)
+    if (projekt_name and not os.environ.get("SPRECHEN_ENTFERNT")
+            and projekt_stumm_bis(projekt_name) is not None):
+        # Rechnet dieses Gerät, liegt die Datei hier; die Marke kommt in den Verlauf, damit
+        # sie sich nachhören lässt, ein Ersatzsatz klingt auch nicht. Im Fernbetrieb prüft
+        # der Rechner dort (PROJEKT_VARIABLE)
+        if marke:
+            verlauf_merken(eingabe, marke, projekt_stimme(eingabe, wunsch), still=STILL_PROJEKT,
+                           antwort=fuer_verlauf)
+        log.info("Projekt %s ist stumm, die Antwort bleibt still", projekt_name)
+        return HookAnsage()
+    if projekt_name:
+        os.environ[PROJEKT_VARIABLE] = projekt_name
+    if not text and not pausiert(eingabe) and gespraechsmodus(eingabe) == "an":
+        # Die Zeile zählt, wie oft Claude die Marke vergisst; eine Marke, die nur als
+        # Beispiel dasteht (marke_finden), zählt getrennt
+        if gefunden == "":
+            grund = "Leere Sprechmarke"
+        elif MARKE.search(antwort):
+            grund = "Sprechmarke nur als Beispiel (Codeblock oder Erwähnung)"
+        else:
+            grund = "Antwort ohne Sprechmarke"
+        protokollieren(f"{grund}, Ersatzsatz ({_kennung(sitzung)})")
+        text = ERSATZ
+        # Mit Eintrag, damit sich gerade diese Antwort ganz vorlesen lässt
+        marke = ERSATZ if fuer_verlauf else ""
+    return HookAnsage(text, marke, wunsch, fuer_verlauf=fuer_verlauf)
+
+
+def _aussprechen(zu_sagen: HookAnsage, ereignis: str, eingabe: dict, sitzung: str) -> None:
+    """Die Ansage eines Hooks an den Dienst geben, dazu die Zeile der Kette."""
+    # Stop, Rückfrage, Freigabe und Abbruch kommen erst, wenn die Sitzung weitergegangen ist:
+    # Ihre ältere Rückfrage oder Freigabe ist dann beantwortet, der Dienst beendet sie
+    # (--abloesen). Die Freigabe eines Subagenten kann dann noch offen sein, der Dienst
+    # verschont sie deshalb (--subagent). Notification nicht, sie trägt die Marke einer offenen
+    # Rückfrage
+    abloesen = _GESTARTET[0] if ereignis in ABLOESEN_EREIGNISSE else 0
+    subagent = ereignis == "freigabe" and (bool(eingabe.get("agent_id"))
+                                           or zu_sagen.transkript == "subagent")
+    sprechen_lassen(eingabe, zu_sagen.text, zu_sagen.marke, zu_sagen.vorrang,
+                    antwort=zu_sagen.fuer_verlauf, abloesen=abloesen,
+                    wunsch=zu_sagen.wunsch, ergebnis=zu_sagen.ergebnis, subagent=subagent)
+    if _UHR is not None and "uebergabe" in _UHR.marken:
+        kette_melden(_UHR, ereignis, sitzung, eingabe, zu_sagen.transkript, zu_sagen.aufruf,
+                     zu_sagen.ergebnis.get("id"))
+    if zu_sagen.ergebnis.get("spaeter"):
+        kennung = kennung_nachreichen(eingabe, _GESTARTET[0], Path(zu_sagen.ergebnis["spaeter"]))
+        if _UHR is not None:
+            _UHR.marke("kennung")
+            _UHR.zeile("nachgereicht", werkzeug_id=kennung,
+                       aufruf="gefunden" if kennung else "keiner")
+
+
 def main() -> int:
+    global _UHR
     bundle_abschirmen()
     utf8_unter_windows()
     # Was dieses Skript an sprechen.sh gibt, merkt es selbst oder will es nicht im Verlauf
@@ -7406,107 +6626,14 @@ def main() -> int:
     if sys.argv[1:2] != ["abspielen"]:
         os.environ.pop(PROJEKT_VARIABLE, None)
         os.environ.pop(HERKUNFT_VARIABLE, None)
-    if sys.argv[1:2] == ["datei"]:
-        # Ein Befehl mit eigenen Optionen und Text, kein Hook
-        logging.basicConfig(stream=sys.stderr, level=logging.INFO, format="%(message)s")
-        konfig_anwenden()
-        return datei_befehl(sys.argv[2:])
-    # Befehle für das Terminal und die Mac-App, keine Hooks: Ein falscher Aufruf endet hier mit 2
-    if sys.argv[1:2] in (["eintragen"], ["austragen"]):
-        logging.basicConfig(stream=sys.stderr, level=logging.INFO, format="%(message)s")
-        return einrichten(sys.argv[1], sys.argv[2:])
-    if sys.argv[1:2] == ["einstellen"]:
-        logging.basicConfig(stream=sys.stderr, level=logging.INFO, format="%(message)s")
-        return einstellen(sys.argv[2:])
-    if sys.argv[1:2] == ["lautstaerke"]:
-        logging.basicConfig(stream=sys.stderr, level=logging.INFO, format="%(message)s")
-        return lautstaerke_befehl(sys.argv[2:])
-    if sys.argv[1:2] == ["mikrofon"]:
-        logging.basicConfig(stream=sys.stderr, level=logging.INFO, format="%(message)s")
-        return mikrofon_befehl(sys.argv[2:])
-    if sys.argv[1:2] == ["kopfhoerer"]:
-        logging.basicConfig(stream=sys.stderr, level=logging.INFO, format="%(message)s")
-        return kopfhoerer_befehl(sys.argv[2:])
-    if sys.argv[1:2] == ["ausreden"]:
-        logging.basicConfig(stream=sys.stderr, level=logging.INFO, format="%(message)s")
-        return ausreden_befehl(sys.argv[2:])
-    if sys.argv[1:2] == ["vorrat"]:
-        logging.basicConfig(stream=sys.stderr, level=logging.INFO, format="%(message)s")
-        return vorrat_befehl(sys.argv[2:])
-    if sys.argv[1:2] == ["marke"]:
-        logging.basicConfig(stream=sys.stderr, level=logging.INFO, format="%(message)s")
-        return marke_befehl(sys.argv[2:])
-    # Der Hook auf dem Weg der Anzeige: früh und ohne Einstellungsdatei, weil Claude Code auf ihn
-    # wartet; nach utf8_unter_windows, sonst entstellte Windows die Umlaute der ganzen Antwort
-    if sys.argv[1:2] == ["anzeige"]:
-        logging.basicConfig(stream=sys.stderr, level=logging.INFO, format=LOG_FORMAT,
-                            datefmt=LOG_ZEIT)
-        return anzeige_befehl()
-    # Intern wie abspielen: der Prozess, den anzeige für einen Zwischensatz startet. Variablen vor
-    # dem Stop-Hook in settings.json (Fernbetrieb, Gerätewahl) fehlen dem Hook anzeige
-    if sys.argv[1:2] == ["zwischendurch"]:
-        global _UHR
-        logging.basicConfig(stream=sys.stderr, level=logging.INFO, format=LOG_FORMAT,
-                            datefmt=LOG_ZEIT)
-        konfig_anwenden()
-        _aus_settings()
-        _UHR = Stoppuhr()
-        try:
-            zwischendurch(json_lesen(sys.stdin.read()))
-        except (OSError, ValueError, AttributeError) as e:
-            log.error("Zwischensatz gescheitert: %s", e)
-        return 0
-    if sys.argv[1:2] in (["daempfen"], ["daempfung"]):
-        logging.basicConfig(stream=sys.stderr, level=logging.INFO, format="%(message)s")
-        if sys.argv[1] == "daempfen":
-            return daempfen_befehl(sys.argv[2:])
-        return daempfung_befehl(sys.argv[2:])
-    # Verlauf und Nochmal: Die Einstellungsdatei gilt, weil Gerätewahl und Player daraus kommen
-    if sys.argv[1:2] in (["verlauf"], ["nochmal"]):
-        logging.basicConfig(stream=sys.stderr, level=logging.INFO, format="%(message)s")
-        konfig_anwenden(melden=sys.argv[1] == "nochmal")
-        if sys.argv[1] == "verlauf":
-            return verlauf_befehl(sys.argv[2:])
-        return nochmal_befehl(sys.argv[2:])
-    # Vor argparse wie die Projekte unten: Ein älterer Stand meldete sonst still Erfolg. Die
-    # Gerätewahl steht oft nur vor dem Stop-Hook in settings.json
-    if sys.argv[1:2] == ["nachhoeren"]:
-        lauf = sys.argv[2:3] == [NACHHOEREN_LAUF]
-        logging.basicConfig(stream=sys.stderr, level=logging.INFO,
-                            format=LOG_FORMAT if lauf else "%(message)s", datefmt=LOG_ZEIT)
-        konfig_anwenden(melden=False)
-        _aus_settings()
-        return nachhoeren_befehl(sys.argv[2:])
-    # Projekte auf Zeit stumm: vor argparse, weil ein älterer Stand unbekannte Ereignisse still
-    # mit Exit 0 übergeht und die App das von Erfolg nicht unterscheiden könnte
-    if sys.argv[1:2] in (["projekte"], ["projekt-stumm"], ["projekt-laut"], ["projekt-solo"],
-                         ["projekt-solo-aus"]):
-        logging.basicConfig(stream=sys.stderr, level=logging.INFO, format="%(message)s")
-        konfig_anwenden(melden=False)
-        if sys.argv[1] == "projekte":
-            return projekte_befehl(sys.argv[2:])
-        if sys.argv[1] in ("projekt-solo", "projekt-solo-aus"):
-            return solo_befehl(sys.argv[2:], sys.argv[1] == "projekt-solo")
-        return projekt_schalten_befehl(sys.argv[2:], sys.argv[1] == "projekt-stumm")
-    if sys.argv[1:3] == ["pruefen", "--json"]:
-        logging.basicConfig(stream=sys.stderr, level=logging.INFO, format="%(message)s")
-        konfig_anwenden(melden=False)
-        return pruefen(als_json=True)
-    # Mit Dauer nicht über argparse: Dort fiele das zweite Wort als Fehler mit Exit 0 heraus, und
-    # die Hooks sollen so tolerant bleiben
-    if sys.argv[1:2] == ["taste-stumm"] and len(sys.argv) > 2:
-        logging.basicConfig(stream=sys.stderr, level=logging.INFO, format="%(message)s")
-        konfig_anwenden()
-        return taste_stumm(" ".join(sys.argv[2:]))
+    ergebnis = _befehl(sys.argv[1:])
+    if ergebnis is not None:
+        return ergebnis
     parser = argparse.ArgumentParser(description="Claude-Code-Hooks für den Sprechdienst")
     # abspielen ist intern: der Hintergrundprozess des Fernbetriebs
     parser.add_argument("ereignis", choices=["stop", "prompt", "start", "notification",
                                              "frage", "freigabe", "abbruch", "pruefen",
                                              "abspielen", "taste-stopp", "taste-stumm"])
-    if sys.argv[1:2] == ["taste-pause"]:
-        # Vor argparse wie nachhoeren: Ein älterer Stand meldete sonst still Erfolg
-        logging.basicConfig(stream=sys.stderr, level=logging.INFO, format="%(message)s")
-        return taste_pause()
     try:
         args = parser.parse_args()
     except SystemExit:
@@ -7518,7 +6645,8 @@ def main() -> int:
     konfig_anwenden(melden=args.ereignis != "pruefen")
 
     if args.ereignis == "pruefen":
-        return pruefen()
+        modul = _einrichtung(sys.argv[1:])
+        return modul.pruefen() if modul else 1
     # Tastenkürzel lesen kein stdin: Eine Kurzbefehle-App reicht womöglich nichts herein
     if args.ereignis == "taste-stopp":
         return taste_stopp()
@@ -7546,46 +6674,6 @@ def main() -> int:
     # Sitzung die Antwort der ersten ab
     sitzung = str(eingabe.get("session_id") or "")
 
-    if args.ereignis == "start":
-        # Nach dem Kompaktieren gilt der Modus, den /sprechen in dieser Sitzung gesetzt hat;
-        # nach /clear beginnt eine neue Sitzung und mit ihr der Ton
-        gesetzt = modus_lesen(sitzung)
-        if gesetzt is None:
-            if eingabe.get("source") in ("resume", "fork", "compact"):
-                # Ein Fork hat eine neue Kennung und damit keine Datei, sein Transkript aber
-                # den Verlauf der Ausgangssitzung; ebenso eine Sitzung von vor v0.10.0 oder
-                # eine, deren Datei weggeräumt ist (MODUS_HALTEN, Neustart bei XDG_RUNTIME_DIR)
-                gesetzt = gespraechsmodus(eingabe)
-            if sitzung:
-                # Auch "an": Ohne Datei läsen Stop- und Notification-Hook jedes Mal das
-                # Transkript, um den Modus zu erfahren
-                try:
-                    modus_schreiben(sitzung, gesetzt or "an")
-                except OSError as e:
-                    log.error("Modus nicht festgehalten: %s", e)
-        if gesetzt == "aus":
-            return 0
-        vorstarten()
-        try:
-            if gesetzt == "datei":
-                datei, stil = regeln(DATEI_ABSCHNITT, DATEI_BESTAETIGEN), regeln(KNAPP, WAS_SONST)
-                teil = f"{datei}\n\n{KNAPP}\n\n{stil}" if datei and stil else ""
-            else:
-                teil = regeln()
-                if not zwischensatz_moeglich():
-                    teil = teil.partition(ZWISCHEN_ABSCHNITT)[0].rstrip()
-        except OSError as e:
-            log.error("sprechen.md nicht lesbar: %s", e)
-            return 0
-        if not teil:
-            log.error("Regeln in %s nicht gefunden", COMMAND)
-            return 0
-        vorspann = VORSPANN_DATEI if gesetzt == "datei" else VORSPANN
-        print(json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart",
-                                                 "additionalContext": vorspann + teil}},
-                         ensure_ascii=False))
-        return 0
-
     if args.ereignis == "abspielen":
         try:
             return abspielen(eingabe)
@@ -7593,243 +6681,20 @@ def main() -> int:
             log.error("Wiedergabe gescheitert: %s", e)
             return 1
 
-    quelle = ["--quelle", sitzung] if sitzung else []
-    entfernt = os.environ.get("SPRECHEN_ENTFERNT", "")
-
+    if args.ereignis == "start":
+        return _hook_start(eingabe, sitzung)
     if args.ereignis == "prompt":
-        prompt = str(eingabe.get("prompt", ""))
-        solo, frist, unverstanden = solo_aus_eingabe(prompt)
-        if solo:
-            # Wie /sprechen stumm erreicht die Eingabe Claude nicht. solo aus beendet Solo ganz,
-            # damit es auch aus einer stillen Sitzung geht
-            projekt_name = projekt(eingabe)
-            if solo == "aus":
-                satz = solo_schalten(None, False)[1]
-            elif not projekt_name:
-                satz = "Gesprächsmodus: Das Projekt dieser Sitzung ist nicht erkennbar."
-            else:
-                satz = solo_schalten(projekt_name, True, frist)[1]
-                if unverstanden:
-                    satz += (f" Die Dauer „{unverstanden}“ habe ich nicht verstanden, es gilt "
-                             "die laufende Frist oder die Standardfrist.")
-            print(json.dumps({"decision": "block", "reason": satz}, ensure_ascii=False))
-            return 0
-        schalter, frist, unverstanden = projekt_schalter_aus_eingabe(prompt)
-        if schalter:
-            # Wie /sprechen stumm erreicht die Eingabe Claude nicht
-            projekt_name = projekt(eingabe)
-            if not projekt_name:
-                satz = "Gesprächsmodus: Das Projekt dieser Sitzung ist nicht erkennbar."
-            else:
-                satz = projekt_schalten(projekt_name, frist)[1]
-                if unverstanden:
-                    satz += (f" Die Dauer „{unverstanden}“ habe ich nicht verstanden, es gilt "
-                             "die Standardfrist.")
-                if schalter == "laut":
-                    satz += solo_hinweis(projekt_name)
-            print(json.dumps({"decision": "block", "reason": satz}, ensure_ascii=False))
-            return 0
-        schalter, frist, unverstanden = stumm_aus_eingabe(prompt)
-        if schalter:
-            # Wie beim Stoppwort erreicht die Eingabe Claude nicht: Der Modus der Sitzung bleibt,
-            # und eine Antwort mit Marke bliebe ohnehin still. Ohne verstandene Dauer gilt die
-            # Standardfrist, sonst stumm ohne Frist
-            if schalter == "stumm" and frist is None:
-                frist = stumm_standard()
-            satz = stumm_schalten(schalter == "stumm", frist, unverstanden)
-            if schalter == "laut":
-                satz += solo_hinweis(projekt(eingabe))
-            print(json.dumps({"decision": "block", "reason": satz}, ensure_ascii=False))
-            return 0
-        if nachhoeren_aus_eingabe(prompt):
-            # Vor gesprochen_vergessen: Die Eingabe ist keine Antwort, und sonst fiele gerade das
-            # Verpasste dieser Sitzung aus der Liste
-            _aus_settings()
-            satz = f"Gesprächsmodus: {nachhoeren_starten()[1]}"
-            print(json.dumps({"decision": "block", "reason": satz}, ensure_ascii=False))
-            return 0
-        # /sprechen ganz geht an Claude (sprechen.md, „Bei ganz“), außer niemand hörte die Antwort
-        ganz = ganz_aus_eingabe(prompt)
-        satz = ganz_sperre(prompt, sitzung, eingabe) if ganz else ""
-        if satz:
-            print(json.dumps({"decision": "block", "reason": satz}, ensure_ascii=False))
-            return 0
-        stoppwort = ist_stoppwort(prompt)
-        if not stoppwort:
-            # Ein Stoppwort beginnt keinen Zug; was hier verpasst ist, bleibt nachhörbar
-            gesprochen_vergessen(sitzung)
-        angesagt_vergessen(sitzung)
-        abgebrochen_vergessen(sitzung)
-        ganz_vergessen(sitzung)
-        if ganz:
-            ganz_merken(sitzung)
-        neu = modus_aus_eingabe(prompt)
-        if neu and sitzung:
-            try:
-                modus_schreiben(sitzung, neu)
-            except OSError as e:
-                log.error("Modus nicht festgehalten: %s", e)
-        # Eine neue Eingabe lässt die laufende Antwort zu Ende sprechen; die nächste reiht sich
-        # dahinter ein. Nur ein Stoppwort oder SPRECHEN_UNTERBRECHEN=1 bricht ab
-        if not stoppwort and (neu or modus_lesen(sitzung)) in ("an", "datei"):
-            # Ist der Dienst nach dem Leerlauf beendet, lädt er das Modell, während Claude
-            # schreibt, statt erst mit der Antwort
-            vorstarten()
-        if stoppwort or os.environ.get("SPRECHEN_UNTERBRECHEN") == "1":
-            ausgabe_stoppen(sitzung, quelle, entfernt, fremd=stoppwort)
-        if stoppwort:
-            # Claude bekommt das Stoppwort nicht; der Grund steht nur für den Nutzer da
-            print(json.dumps({"decision": "block", "reason": "Gesprächsmodus: Ausgabe gestoppt."},
-                             ensure_ascii=False))
-        return 0
-
-    # Nur Text aus einer Sprechmarke kommt in den Verlauf, keine festen Sätze
-    marke = ""
-    # Stimme, die die Marke nennt (marke_stimme); ob sie gilt, entscheidet projekt_stimme
-    wunsch = ""
-    # Vorrang im Dienst (sprechdienst.py --vorrang): Wer wartet, dass du antwortest, kommt vor
-    # wartende Antworten anderer Sitzungen. Nur mit festem Satz, eine Marke allein ist eine
-    # gewöhnliche Antwort
-    vorrang = False
-    # Ganze Antwort für den Verlauf (nochmal --ganz), nur aus dem Stop-Zweig
-    fuer_verlauf = ""
-    # Ausgang von transkript_abwarten, für die Zeile der Kette
-    transkript = ""
-    # Woran der Dienst erkennt, dass eine Rückfrage oder Freigabe erledigt ist, und bei einer
-    # Freigabe der Ausgang der Suche nach ihrem Aufruf, für die Zeile der Kette
-    ergebnis: dict = {}
-    aufruf = ""
+        return _hook_prompt(eingabe, sitzung)
     if args.ereignis == "notification":
-        text = hinweis(eingabe)
-        # Erst die Antwort, dann der Satz, warum Claude wartet; hinweis prüft den Modus
-        marke, wunsch = offene_marke(eingabe) if text else ("", "")
-        if (text and eingabe.get("notification_type") == "permission_prompt"
-                and kuerzlich_angesagt(sitzung)):
-            # frage oder freigabe hat schon angesagt. Eine Marke, die dort noch nicht im
-            # Transkript stand (transkript_abwarten lief ab), klingt hier allein
-            log.info("Hinweis ohne festen Satz: Rückfrage oder Freigabe schon angesagt")
-            text = ""
-        vorrang = bool(text)
-        text = " ".join(t for t in (marke, text) if t)
+        zu_sagen = _hook_notification(eingabe, sitzung)
     elif args.ereignis in ("frage", "freigabe"):
-        # Wie Notification, nur sofort und mit Frage oder Grund; Notification schweigt danach
-        text = ansage_beim_warten(eingabe, args.ereignis)
-        vorrang = bool(text)
-        if text:
-            angesagt_merken(sitzung)
-            warten = FREIGABE_WARTEN if args.ereignis == "freigabe" else TRANSKRIPT_WARTEN
-            frist = time.monotonic() + warten
-            transkript = transkript_abwarten(eingabe, warten)
-            if _UHR is not None:
-                _UHR.marke("transkript")
-            marke, wunsch = offene_marke(eingabe)
-            if marke:
-                text = f"{marke} {text}"
-            if args.ereignis == "frage":
-                ergebnis = ergebnis_der_frage(eingabe)
-            elif marke:
-                # Vor einer Freigabe ist die Marke oft eine fertige Antwort des Hauptfadens, und
-                # Stop spricht sie nicht noch einmal: Sie soll nicht mit dem Befehl abbrechen.
-                # Die Suche hält hier nur fest, dass der Aufruf vergeben ist
-                ergebnis_der_freigabe(eingabe, _GESTARTET[0], time.monotonic())
-                aufruf = "marke"
-            elif transkript == "subagent" and not eingabe.get("agent_id"):
-                # Welcher Subagent fragt, ist offen; im Hauptfaden stünde der Aufruf nie, und das
-                # Warten dort hielte nur die Ansage auf
-                aufruf = "keiner"
-            else:
-                if transkript in ("haupt", "subagent"):
-                    # Ein gleicher Aufruf steht schon da. Zählt er nicht (zu alt, schon fertig),
-                    # kommt meist kein neuer mehr, und das Warten hielte nur die Ansage auf
-                    frist = min(frist, time.monotonic() + AUFRUF_NACHWARTEN)
-                elif transkript == "fehler":
-                    frist = time.monotonic()  # nicht lesbar, Warten hilft nicht
-                aufruf, ergebnis = ergebnis_der_freigabe(eingabe, _GESTARTET[0], frist)
-                if aufruf == "keiner" and transkript == "zeitablauf":
-                    ergebnis = ergebnis_spaeter(eingabe, _GESTARTET[0])
-                    aufruf = "spaeter" if ergebnis else aufruf
+        zu_sagen = _hook_warten(eingabe, sitzung, args.ereignis)
     elif args.ereignis == "abbruch":
-        # StopFailure statt Stop: Eine Marke, die vor dem Fehler im Zug stand und noch nicht
-        # klang, kommt zuerst. Kein Warten auf das Transkript, sie stammt aus einer früheren,
-        # abgeschlossenen Antwort. last_assistant_message ist hier der Fehlertext
-        text = abbruch_ansage(eingabe)
-        if text:
-            marke, wunsch = offene_marke(eingabe)
-            if marke:
-                text = f"{marke} {text}"
-    elif modus_lesen(sitzung) in ("aus", "datei"):
-        # Eine Marke trotz /sprechen aus, etwa zitiert; im Datei-Modus käme sie doppelt
-        text = ""
+        zu_sagen = _hook_abbruch(eingabe)
     else:
-        antwort = str(eingabe.get("last_assistant_message", ""))
-        # Die Antwort auf /sprechen ganz ist nur der Satz „Ich lese … vor“; nochmal --ganz soll
-        # danach weiter die Antwort davor finden
-        if not ganz_einloesen(sitzung):
-            fuer_verlauf = antwort
-        gefunden = marke_finden(antwort)
-        text = gefunden or ""
-        wunsch = marke_stimme(antwort)
-        if text and gesprochen_von(sitzung, text) == GESPROCHEN_HINWEIS:
-            # Die Marke stand vor einer Rückfrage und klang schon; danach kam kein neuer Text.
-            # Kein Ersatzsatz: Er sagte „Fertig“, obwohl die Antwort schon gesprochen ist. Den
-            # Eintrag schrieb der Hook der Rückfrage, die ganze Antwort kommt erst jetzt
-            log.info("Marke schon vor der Rückfrage gesprochen")
-            gesprochen_merken(sitzung, text, GESPROCHEN_STOP)
-            verlauf_ergaenzen(sitzung, text, fuer_verlauf)
-            return 0
-        if text:
-            gesprochen_merken(sitzung, text, GESPROCHEN_STOP)
-            marke = text
-        if text and geheimnis_verdacht(text):
-            # Weder gesprochen noch in den Verlauf, auch nicht als ganze Antwort (Solo schreibt den
-            # Ersatzsatz hinein); er sagt, dass es fertig ist
-            protokollieren(f"{VERDACHT_MARKE} ({_kennung(sitzung)})")
-            text, marke, fuer_verlauf = ERSATZ, "", ""
-        projekt_name = projekt(eingabe)
-        if (projekt_name and not os.environ.get("SPRECHEN_ENTFERNT")
-                and projekt_stumm_bis(projekt_name) is not None):
-            # Rechnet dieses Gerät, liegt die Datei hier; die Marke kommt in den Verlauf, damit
-            # sie sich nachhören lässt, ein Ersatzsatz klingt auch nicht. Im Fernbetrieb prüft
-            # der Rechner dort (PROJEKT_VARIABLE)
-            if marke:
-                verlauf_merken(eingabe, marke, projekt_stimme(eingabe, wunsch), still=STILL_PROJEKT,
-                               antwort=fuer_verlauf)
-            log.info("Projekt %s ist stumm, die Antwort bleibt still", projekt_name)
-            return 0
-        if projekt_name:
-            os.environ[PROJEKT_VARIABLE] = projekt_name
-        if not text and not pausiert(eingabe) and gespraechsmodus(eingabe) == "an":
-            # Die Zeile zählt, wie oft Claude die Marke vergisst; eine Marke, die nur als
-            # Beispiel dasteht (marke_finden), zählt getrennt
-            if gefunden == "":
-                grund = "Leere Sprechmarke"
-            elif MARKE.search(antwort):
-                grund = "Sprechmarke nur als Beispiel (Codeblock oder Erwähnung)"
-            else:
-                grund = "Antwort ohne Sprechmarke"
-            protokollieren(f"{grund}, Ersatzsatz ({_kennung(sitzung)})")
-            text = ERSATZ
-            # Mit Eintrag, damit sich gerade diese Antwort ganz vorlesen lässt
-            marke = ERSATZ if fuer_verlauf else ""
-    if text:
-        # Stop, Rückfrage, Freigabe und Abbruch kommen erst, wenn die Sitzung weitergegangen ist:
-        # Ihre ältere Rückfrage oder Freigabe ist dann beantwortet, der Dienst beendet sie
-        # (--abloesen). Die Freigabe eines Subagenten kann dann noch offen sein, der Dienst
-        # verschont sie deshalb (--subagent). Notification nicht, sie trägt die Marke einer offenen Rückfrage
-        abloesen = _GESTARTET[0] if args.ereignis in ABLOESEN_EREIGNISSE else 0
-        subagent = args.ereignis == "freigabe" and (bool(eingabe.get("agent_id"))
-                                                    or transkript == "subagent")
-        sprechen_lassen(eingabe, text, marke, vorrang, antwort=fuer_verlauf, abloesen=abloesen,
-                        wunsch=wunsch, ergebnis=ergebnis, subagent=subagent)
-        if _UHR is not None and "uebergabe" in _UHR.marken:
-            kette_melden(_UHR, args.ereignis, sitzung, eingabe, transkript, aufruf,
-                         (ergebnis or {}).get("id"))
-        if ergebnis.get("spaeter"):
-            kennung = kennung_nachreichen(eingabe, _GESTARTET[0], Path(ergebnis["spaeter"]))
-            if _UHR is not None:
-                _UHR.marke("kennung")
-                _UHR.zeile("nachgereicht", werkzeug_id=kennung,
-                           aufruf="gefunden" if kennung else "keiner")
+        zu_sagen = _hook_stop(eingabe, sitzung)
+    if zu_sagen.text:
+        _aussprechen(zu_sagen, args.ereignis, eingabe, sitzung)
     return 0
 
 

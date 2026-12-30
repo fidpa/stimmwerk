@@ -333,7 +333,7 @@ werkzeuge/kette.py          Wartezeit vom Hook bis zum ersten Ton je Glied auswe
 werkzeuge/hoerfassung.py    PDF oder Text -> vorlesbarer Text
 werkzeuge/pdf_zu_text.py    Fließtext aus PDF (PyMuPDF, für Scans Tesseract)
 werkzeuge/pruefen.py        Problemstellen finden, Länge und Rechenzeit schätzen
-integrationen/claude-code/  Gesprächsmodus für Claude Code: Hook-Skript, /sprechen, Anleitung
+integrationen/claude-code/  Gesprächsmodus für Claude Code: Hook-Skript, Einrichtung, /sprechen, Anleitung
 app/                        Mac-App für die Menüleiste: Bau, Signatur, Hülle in Swift, App-Icon
 bilder/                     Bildschirmfotos für dieses README
 SECURITY.md                 Sicherheitslücke melden, Sicherheitsmodell und seine Grenzen

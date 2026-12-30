@@ -475,6 +475,24 @@ class HookSkript(unittest.TestCase):
             self.assertEqual(self.c.aufrufen(["--stopp"]), 1)
         self.assertIn("einrichten.sh", protokoll.output[0])
 
+    def test_eintragen_als_prozess(self):
+        # Der einzige Test, der hook_einrichtung.py unter Windows lädt: als Programm wie von Hand,
+        # mit eigenen Ordnern statt der echten settings.json
+        tmp = Path(tempfile.mkdtemp(prefix="eintragen"))
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        skript = REPO / "integrationen" / "claude-code" / "claude_sprechen.py"
+        umgebung = {k: v for k, v in os.environ.items() if not k.startswith("SPRECHEN_")}
+        umgebung.update(CLAUDE_CONFIG_DIR=str(tmp / "claude"), XDG_CONFIG_HOME=str(tmp / "xdg"),
+                        XDG_RUNTIME_DIR=str(tmp / "run"), HOME=str(tmp), USERPROFILE=str(tmp))
+        for zusatz, geschrieben in ((), False), (("--anwenden",), True):
+            r = subprocess.run([sys.executable, "-B", str(skript), "eintragen", "--json", *zusatz],
+                               capture_output=True, encoding="utf-8", timeout=60, env=umgebung)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            ergebnis = json.loads(r.stdout)
+            self.assertEqual([s["ereignis"] for s in ergebnis["schritte"]],
+                             ["Stop", "UserPromptSubmit", "StopFailure"])
+            self.assertEqual((tmp / "claude" / "settings.json").exists(), geschrieben)
+
 
 @unittest.skipUnless(ABHAENGIG, "numpy und soundfile fehlen (qwen.py braucht sie)")
 class ModelleMitRevision(unittest.TestCase):

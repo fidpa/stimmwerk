@@ -6,6 +6,27 @@ dokumentiert.
 Das Format orientiert sich an [Keep a Changelog](https://keepachangelog.com/de/1.1.0/),
 und dieses Projekt folgt [Semantic Versioning](https://semver.org/lang/de/).
 
+## [0.62.1] - 2026-12-30: Schnellere Hooks, Einrichtung in eigener Datei
+
+### Geändert
+
+- **Die Hooks von Claude Code starten schneller.** Der Hook für die Anzeige braucht auf einem Mac mini M4
+  Pro im Median 84 statt 108 ms (je 41 Aufrufe mit Python 3.12). Python übersetzt das Hook-Skript bei jedem
+  Aufruf neu, und die Datei ist um ein Siebtel kleiner.
+- **`eintragen`, `austragen`, `einstellen` und `pruefen` stehen in `hook_einrichtung.py`** neben
+  `claude_sprechen.py`. Aufgerufen werden sie wie bisher über `claude_sprechen.py`, vorhandene
+  Hook-Einträge bleiben gültig. Wer das Hook-Skript von Hand kopiert hat, braucht für diese vier Befehle
+  beide Dateien. Fehlt die zweite, melden sie es, und die Hooks sprechen weiter.
+- **Der Hauptteil des Hook-Skripts ist nach Hooks geteilt.** Am Verhalten ändert sich nichts: In 733
+  Vergleichsfällen mit Python 3.12 und 3.9 waren Ausgabe, Exit-Code, Aufrufe und geschriebene Dateien
+  dieselben wie in v0.62.0.
+
+### Behoben
+
+- **Der Bau der Mac-App bemerkt fehlende Dateien.** Fehlt eine Datei der Kopierliste oder lädt ein Modul
+  des Kerns im Bundle nicht, bricht `app/bauen.sh` ab. Bisher prüfte es nur neun Namen, die übrigen
+  hätten erst beim Nutzer gefehlt.
+
 ## [0.62.0] - 2026-12-29: Pause, Nachhören und nur mit Kopfhörer sprechen
 
 ### Hinzugefügt
@@ -2166,6 +2187,7 @@ es die Referenz bei jedem Satz neu kodiert.
 - **Test der Hörfassung** mit einem selbst erzeugten Test-PDF und erwarteter Ausgabe von
   `hoerfassung.py` und `pruefen.py`, als eigener Job in der CI
 
+[0.62.1]: https://github.com/fidpa/stimmwerk/releases/tag/v0.62.1
 [0.62.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.62.0
 [0.61.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.61.0
 [0.60.1]: https://github.com/fidpa/stimmwerk/releases/tag/v0.60.1

@@ -9,6 +9,7 @@ Usage:
     .venv/bin/python -m unittest tests.test_claude_code -v
 """
 
+import ast
 import datetime
 import hashlib
 import importlib.util
@@ -18,6 +19,7 @@ import os
 import re
 import shutil
 import subprocess
+import symtable
 import sys
 import tempfile
 import threading
@@ -153,6 +155,17 @@ ZITAT_EXTRA = (
     ("text-in-der-zeile", "<!-- sprechen: Erst. --> und weiter", "> 🔊 Erst.\n\nund weiter"),
     ("ueber-codeblock", f"<!-- sprechen: a\n{ZAUN3}\nx\n{ZAUN3}\n-->", None),
 )
+
+
+def einrichtung():
+    """hook_einrichtung.py, gebunden an das claude_sprechen dieses Testprozesses: Sonst wirkte eine
+    Ersetzung wie mock.patch.object(claude_sprechen, …) auf eine andere Kopie, und ein Test könnte
+    die echte settings.json lesen."""
+    import claude_sprechen
+    import hook_einrichtung
+    if hook_einrichtung.claude_sprechen is not claude_sprechen:
+        raise AssertionError("hook_einrichtung nutzt eine andere Kopie von claude_sprechen")
+    return hook_einrichtung
 
 
 def ohne_kennung(aufruf: str) -> str:
@@ -445,7 +458,7 @@ class Vorgaben(unittest.TestCase):
         from decimal import Decimal
         from itertools import pairwise
 
-        from claude_sprechen import TEMPO, TEMPO_BEREICH, tempo_gueltig
+        from claude_sprechen import TEMPO
         repo = SKRIPT.parent.parent.parent
         kennung = (repo / "app" / "Quellen" / "Stimmwerk" / "Kennung.swift").read_text(
             encoding="utf-8")
@@ -453,7 +466,7 @@ class Vorgaben(unittest.TestCase):
         self.assertIsNotNone(liste)
         werte = re.findall(r'"([^"]*)"', liste.group(1))
         self.assertEqual(len(werte), 9, werte)
-        self.assertTrue(all(tempo_gueltig(w) for w in werte), werte)
+        self.assertTrue(all(einrichtung().tempo_gueltig(w) for w in werte), werte)
         abstaende = {Decimal(b) - Decimal(a) for a, b in pairwise(werte)}
         self.assertEqual(abstaende, {Decimal("0.05")}, werte)
         self.assertIn(TEMPO, werte)
@@ -461,15 +474,16 @@ class Vorgaben(unittest.TestCase):
         grenzen = re.findall(r"if not (\S+) <= (?:args\.)?tempo <= (\S+):", dienst)
         self.assertEqual(len(grenzen), 2, grenzen)
         for unten, oben in grenzen:
-            self.assertEqual((float(unten), float(oben)), TEMPO_BEREICH)
+            self.assertEqual((float(unten), float(oben)),
+                             einrichtung().TEMPO_BEREICH)
 
     def test_werte_wie_im_dienst(self):
         # Hook-Skript und Dienst stehen getrennt; laufen diese Werte auseinander, meldet pruefen
         # „alles da“, oder datei hält einen halben Ton für den ganzen
-        from claude_sprechen import GANZ_VARIABLE, LAUTER_BEREICH
+        from claude_sprechen import GANZ_VARIABLE
         dienst = (SKRIPT.parent.parent.parent / "werkzeuge" / "sprechdienst.py").read_text(
             encoding="utf-8")
-        self.assertIn(f"\nMAX_LAUTER = {LAUTER_BEREICH[1]:.1f}", dienst)
+        self.assertIn(f"\nMAX_LAUTER = {einrichtung().LAUTER_BEREICH[1]:.1f}", dienst)
         self.assertIn(f'\nGANZ_VARIABLE = "{GANZ_VARIABLE}"', dienst)
 
     def test_stumm_dauern_der_app(self):
@@ -2391,7 +2405,7 @@ class Fernbetrieb(unittest.TestCase):
         self.assertNotIn("'", claude_sprechen.SD_PLAYER_PY)
         self.assertNotIn(";", claude_sprechen.SD_PLAYER_PY)
         compile(claude_sprechen.SD_PLAYER_PY, "<player>", "exec")
-        self.assertIn(claude_sprechen.APP_PYTHON, claude_sprechen.FERN_PLAYER_NAME)
+        self.assertIn(claude_sprechen.APP_PYTHON, einrichtung().FERN_PLAYER_NAME)
 
     def test_version_aus_dem_bundle_ohne_git(self):
         # Ohne Command Line Tools öffnete git einen Dialog; im Bundle steht VERSION
@@ -2399,7 +2413,7 @@ class Fernbetrieb(unittest.TestCase):
         kern = self._kern(self.tmp / "Stimmwerk.app" / "Contents" / "Resources")
         with mock.patch.object(claude_sprechen, "REPO", kern), \
                 mock.patch.object(claude_sprechen, "_lauf") as lauf:
-            self.assertEqual(claude_sprechen._version_hier(), "v1.2.3")
+            self.assertEqual(einrichtung()._version_hier(), "v1.2.3")
         lauf.assert_not_called()
 
     def test_ssh_gibt_eine_tote_verbindung_auf(self):
@@ -2687,11 +2701,13 @@ class SperreAmPlayer(unittest.TestCase):
                                  ("1700000000\n", "stumm 1700000000\n"), ("", "stumm\n")):
             with self.subTest(inhalt=inhalt):
                 stumm.write_text(inhalt, encoding="utf-8")
-                lauf = subprocess.run(["/bin/sh", "-c", self.c.FERN_STUMM_LESEN], env=umgebung,
+                lauf = subprocess.run(["/bin/sh", "-c", einrichtung().FERN_STUMM_LESEN],
+                                      env=umgebung,
                                       capture_output=True, text=True, timeout=10)
                 self.assertEqual(lauf.stdout, erwartet)
         stumm.unlink()
-        lauf = subprocess.run(["/bin/sh", "-c", self.c.FERN_STUMM_LESEN], env=umgebung,
+        lauf = subprocess.run(["/bin/sh", "-c", einrichtung().FERN_STUMM_LESEN],
+                                      env=umgebung,
                               capture_output=True, text=True, timeout=10)
         self.assertEqual((lauf.returncode, lauf.stdout), (0, ""))
 
@@ -3216,6 +3232,16 @@ class Verlauf(unittest.TestCase):
         [datei] = self.ordner.iterdir()
         self.assertEqual(datei.stat().st_mode & 0o777, 0o600)
         self.assertRegex(datei.name, r"^\d+-\d+\.json$")
+
+    def test_marke_mit_zugangsdaten_kommt_nicht_in_den_verlauf(self):
+        # Der Ersatzsatz klingt; weder die Marke noch die ganze Antwort darf gespeichert sein
+        geheim = "ghp_abcdefghijklmnopqrstuvwxyz0123"
+        self._lauf("start", eingabe={"session_id": "abc", "source": "startup"})
+        self._lauf("stop", eingabe={
+            "session_id": "abc", "cwd": "/x/projekte/notizen",
+            "last_assistant_message": f"Der Token ist {geheim}.\n<!-- sprechen: Nimm {geheim}. -->"})
+        self.assertTrue(self._aufruf().endswith("Fertig, die Antwort steht im Text."))
+        self.assertEqual(self._eintraege(), [])
 
     def test_feste_saetze_kommen_nicht_in_den_verlauf(self):
         # Gesprächsmodus an, Antwort ohne Marke: Der Ersatzsatz klingt und kommt mit der ganzen
@@ -4881,7 +4907,7 @@ class Pruefen(unittest.TestCase):
         werte, _ = claude_sprechen.konfig_lesen(datei)
         for name in ("SPRECHEN_TEMPO", "SPRECHEN_LAUTER", "SPRECHEN_STIMME", "SPRECHEN_ANSAGE"):
             with self.subTest(name=name):
-                self.assertEqual(claude_sprechen.geltender_wert(name, werte, umgebung, praefixe),
+                self.assertEqual(einrichtung().geltender_wert(name, werte, umgebung, praefixe),
                                  gezeigt.get(name))
         self.assertEqual(gezeigt["SPRECHEN_TEMPO"], "1.2")
         self.assertEqual(gezeigt["SPRECHEN_STIMME"], "andacht")  # Präfix nur vor Notification
@@ -4905,11 +4931,11 @@ class Pruefen(unittest.TestCase):
             "env": ["SPRECHEN_LAUTER=12"],
             "hooks": {"Stop": [{"hooks": [{"type": "command", "command": None}]}]}}),
             ({}, {}, {}))
-        self.assertTrue(claude_sprechen._dienst(0, "[1]", "")[1])
+        self.assertTrue(einrichtung()._dienst(0, "[1]", "")[1])
 
     def test_player_suche_spielt_nicht(self):
         import claude_sprechen
-        name = claude_sprechen.FERN_PLAYER_NAME
+        name = einrichtung().FERN_PLAYER_NAME
         self.assertNotIn("exec", name)
         for player in ("printf %s paplay;", "printf %s ffmpeg;", "printf %s ffplay;"):
             self.assertIn(player, name)
@@ -4978,22 +5004,21 @@ class KernImBundle(unittest.TestCase):
             self.assertEqual(os.environ["PYTHONPATH"], "/eigen")
 
     def test_pruefen_meldet_fehlende_atem_absenkung(self):
-        import claude_sprechen
         status = {"ok": True, "zustand": "bereit", "version": "v1.2.3",
                   "kern": "/Applications/Stimmwerk.app/x/sprechdienst.py", "atem": "fehlt"}
-        text, problem = claude_sprechen._dienst(0, json.dumps(status), "")
+        text, problem = einrichtung()._dienst(0, json.dumps(status), "")
         self.assertTrue(problem)
         self.assertIn("v1.2.3", text)
         self.assertIn("Stimmwerk.app", text)
         self.assertIn("Atem wird nicht abgesenkt", text)
         status["atem"] = "an"
-        self.assertFalse(claude_sprechen._dienst(0, json.dumps(status), "")[1])
+        self.assertFalse(einrichtung()._dienst(0, json.dumps(status), "")[1])
         # Ein Dienst vor v0.20.0 kennt die Felder nicht
-        text, problem = claude_sprechen._dienst(
+        text, problem = einrichtung()._dienst(
             0, '{"ok": true, "zustand": "bereit", "pause": {"warten": 1}}', "")
         self.assertIn("angehalten", text)
         self.assertFalse(problem)
-        self.assertEqual(claude_sprechen._dienst(0, '{"ok": true, "zustand": "bereit"}', ""),
+        self.assertEqual(einrichtung()._dienst(0, '{"ok": true, "zustand": "bereit"}', ""),
                          ("Dienst bereit", False))
 
 
@@ -5012,44 +5037,45 @@ class Ausgabe(unittest.TestCase):
         ok = {"gestoert": False, "fehler_in_folge": 0, "seit_ms": None, "meldung": "",
               "neustarts": 0, "haengt": False}
         status = {"ok": True, "zustand": "bereit", "ausgabe": ok}
-        self.assertIsNone(self.c._ausgabe_pruefen(status))
+        self.assertIsNone(einrichtung()._ausgabe_pruefen(status))
         # Ein Dienst vor dieser Fassung, aus oder kaputt: keine Zeile
         for anders in ({"ok": True, "zustand": "bereit"}, {"ok": True, "zustand": "aus"}, None):
-            self.assertIsNone(self.c._ausgabe_pruefen(anders))
-        text, problem, hinweis = self.c._ausgabe_pruefen(
+            self.assertIsNone(einrichtung()._ausgabe_pruefen(anders))
+        text, problem, hinweis = einrichtung()._ausgabe_pruefen(
             {**status, "ausgabe": {**ok, "fehler_in_folge": 1, "seit_ms": seit,
                                    "meldung": "PaErrorCode -9986"}})
         self.assertEqual((problem, hinweis), (False, True))
         self.assertEqual(text, "zuletzt ein Auftrag ohne Ton seit 09:38 (PaErrorCode -9986)")
-        text, problem, hinweis = self.c._ausgabe_pruefen(
+        text, problem, hinweis = einrichtung()._ausgabe_pruefen(
             {**status, "ausgabe": {**ok, "gestoert": True, "fehler_in_folge": 3,
                                    "seit_ms": seit, "meldung": "PaErrorCode -9986"}})
         self.assertEqual((problem, hinweis), (True, False))
         self.assertTrue(text.startswith("Tonausgabe gestört seit 09:38: 3 lokale Aufträge"))
         self.assertIn("sprechen.sh --beenden", text)
-        text, problem, _ = self.c._ausgabe_pruefen(
+        text, problem, _ = einrichtung()._ausgabe_pruefen(
             {**status, "ausgabe": {**ok, "haengt": True}})
         self.assertTrue(problem)
         self.assertIn("PortAudio hing", text)
         for aufruf, woran in (("abbrechen", "die Tonausgabe antwortet nicht"),
                               ("auftrag", "der laufende Auftrag kommt nicht weiter")):
-            text, problem, _ = self.c._ausgabe_pruefen(
+            text, problem, _ = einrichtung()._ausgabe_pruefen(
                 {**status, "ausgabe": {**ok, "haengt": True},
                  "stillstand": {"aufruf": aufruf, "seit_s": 7}})
             self.assertTrue(problem)
             self.assertTrue(text.startswith(f"Dienst steht seit 7 s, {woran}"))
         self.assertEqual(
-            self.c._ausgabe_pruefen({**status, "erholt": {
+            einrichtung()._ausgabe_pruefen({**status, "erholt": {
                 "zeit_ms": seit, "aufruf": "abbrechen", "mitschnitt": "/x/haenger-1.txt"}}),
             ("Dienst hing am 10.12. 09:38 und hat sich selbst neu gestartet, "
              "Mitschnitt /x/haenger-1.txt", False, True))
-        text, problem, _ = self.c._ausgabe_pruefen(
+        text, problem, _ = einrichtung()._ausgabe_pruefen(
             {**status, "ausgabe": {**ok, "gestoert": True, "seit_ms": seit,
                                    "meldung": "Tonausgabe nicht ladbar: PortAudio fehlt"}})
         self.assertTrue(problem)
         self.assertTrue(text.startswith("Tonausgabe gestört seit 09:38 (Tonausgabe nicht ladbar"))
         self.assertNotIn("0 lokale", text)
-        self.assertEqual(self.c._ausgabe_pruefen({**status, "ausgabe": {**ok, "neustarts": 2}}),
+        self.assertEqual(einrichtung()._ausgabe_pruefen(
+            {**status, "ausgabe": {**ok, "neustarts": 2}}),
                          ("Tonausgabe ok, PortAudio 2-mal neu gestartet (siehe Protokoll)",
                           False, False))
 
@@ -5058,7 +5084,7 @@ class Ausgabe(unittest.TestCase):
         status = {"ok": True, "zustand": "bereit",
                   "ausgabe": {"gestoert": True, "fehler_in_folge": 2, "haengt": False},
                   "core_audio": {"haengt": True, "seit_ms": seit}}
-        text, problem, _ = self.c._ausgabe_pruefen(status)
+        text, problem, _ = einrichtung()._ausgabe_pruefen(status)
         self.assertTrue(problem)
         self.assertRegex(text, r"^Core Audio antwortet seit mindestens (24\.12\. )?01:47 nicht")
         # Erst SIGTERM, dann -9; ein Neustart des Dienstes hilft nicht und steht nicht da
@@ -5067,9 +5093,10 @@ class Ausgabe(unittest.TestCase):
         self.assertNotIn("--beenden", text)
         for haengt in (False, None):
             status["core_audio"]["haengt"] = haengt
-            self.assertTrue(self.c._ausgabe_pruefen(status)[0].startswith("Tonausgabe gestört"))
-            self.assertIsNone(self.c._core_audio_zeile(status))
-        self.assertIsNone(self.c._core_audio_zeile([1]))
+            self.assertTrue(
+                einrichtung()._ausgabe_pruefen(status)[0].startswith("Tonausgabe gestört"))
+            self.assertIsNone(einrichtung()._core_audio_zeile(status))
+        self.assertIsNone(einrichtung()._core_audio_zeile([1]))
 
     def test_generationen_ruecken_auf(self):
         log = self.tmp / "wiedergabe.log"
@@ -5274,6 +5301,16 @@ class Zwischensatz(unittest.TestCase):
         self.assertLessEqual(vorher, int(kopf.split("--zwischen ")[1].split()[0]))
         [eintrag] = self._verlauf()
         self.assertEqual((eintrag["text"], eintrag["zwischen"]), ("Ich sehe nach.", True))
+
+    def test_zwischensatz_schreibt_seine_zeile_der_kette(self):
+        # Ohne die Stoppuhr in _befehl fehlte sie still, und kette.py sähe keine Zwischensätze
+        lauf = self._lauf("zwischendurch", self._eingabe())
+        self.assertEqual((lauf.returncode, self._aufruf().split("\n", 1)[1]),
+                         (0, "Ich sehe nach."))
+        [log] = (self.tmp / "run").rglob("wiedergabe.log")
+        ketten = [json.loads(z.split("Kette: ", 1)[1])
+                  for z in log.read_text(encoding="utf-8").splitlines() if "Kette: " in z]
+        self.assertEqual([k["ereignis"] for k in ketten], ["zwischendurch"])
 
     def test_anzeige_startet_nichts_ohne_anlass(self):
         with mock.patch.object(self.c.subprocess, "Popen") as popen, \
@@ -5617,7 +5654,7 @@ class Einrichtung(unittest.TestCase):
         import claude_sprechen
         python = Path("/Programme mit Leerzeichen/Stimmwerk.app/python/bin/python3")
         with mock.patch.object(claude_sprechen, "kern_python", return_value=python):
-            befehl = claude_sprechen.hook_befehl("stop", "SPRECHEN_LAUTER=12")
+            befehl = einrichtung().hook_befehl("stop", "SPRECHEN_LAUTER=12")
         eintrag = claude_sprechen.eintrag_zerlegen("Stop", 0, 0, befehl)
         self.assertEqual(eintrag.python, str(python))
         self.assertEqual(eintrag.praefix, "SPRECHEN_LAUTER=12")
@@ -5630,7 +5667,7 @@ class Einrichtung(unittest.TestCase):
         import claude_sprechen
         with mock.patch.object(claude_sprechen, "kern_python",
                                return_value=Path("/gibt/es/nicht/python3")):
-            befehl = claude_sprechen.hook_befehl("prompt")
+            befehl = einrichtung().hook_befehl("prompt")
         lauf = subprocess.run(["/bin/sh", "-c", befehl], capture_output=True, timeout=10)
         self.assertEqual(lauf.returncode, 0)
         self.assertEqual(lauf.stderr, b"")
@@ -5774,23 +5811,21 @@ class Einrichtung(unittest.TestCase):
         self.assertEqual(list(dotfiles.iterdir()), [echt])  # keine Zwischendatei, keine Sicherung
 
     def test_sicherungen_haben_eine_grenze(self):
-        import claude_sprechen
         self._schreiben({"env": {}})
-        for _ in range(claude_sprechen.SICHERUNGEN + 2):
+        for _ in range(einrichtung().SICHERUNGEN + 2):
             self.assertEqual(self._json("eintragen", "--anwenden")[0], 0)
             self.assertEqual(self._json("austragen", "--anwenden")[0], 0)
         self.assertEqual(len(list(self.config.glob("settings.json.stimmwerk-*"))),
-                         claude_sprechen.SICHERUNGEN)
+                         einrichtung().SICHERUNGEN)
 
     def _im_prozess(self, *argumente: str) -> tuple[int, dict]:
         """Wie _json, aber im Testprozess, damit ein Test zwischen die Schritte kommt."""
-        import claude_sprechen
         aus = io.StringIO()
         with mock.patch.dict(os.environ, self.env, clear=True), \
                 mock.patch.object(sys, "stdout", aus):
             befehl, *rest = [*argumente, "--json"]
-            rc = (claude_sprechen.einstellen(rest) if befehl == "einstellen"
-                  else claude_sprechen.einrichten(befehl, rest))
+            rc = (einrichtung().einstellen(rest) if befehl == "einstellen"
+                  else einrichtung().einrichten(befehl, rest))
         return rc, json.loads(aus.getvalue())
 
     def test_schreibt_claude_code_dazwischen_bleibt_dessen_fassung(self):
@@ -5860,15 +5895,14 @@ class Einrichtung(unittest.TestCase):
                              sorted(f"{n}={w}" for n, w in werte.items()))
 
     def test_haengende_sperre_haelt_nicht_ewig_auf(self):
-        import claude_sprechen
         self._schreiben({"env": {}})
         for sperre, argumente in (
-                (claude_sprechen.EINRICHTEN_SPERRE, ("eintragen", "--anwenden")),
-                (claude_sprechen.EINSTELLEN_SPERRE, ("einstellen", "SPRECHEN_TEMPO=1.1"))):
+                (einrichtung().EINRICHTEN_SPERRE, ("eintragen", "--anwenden")),
+                (einrichtung().EINSTELLEN_SPERRE, ("einstellen", "SPRECHEN_TEMPO=1.1"))):
             with self.subTest(sperre=sperre), \
-                    mock.patch.object(claude_sprechen, "SPERRE_WARTEN", 0.2):
+                    mock.patch.object(einrichtung(), "SPERRE_WARTEN", 0.2):
                 with mock.patch.dict(os.environ, self.env, clear=True):
-                    halter = claude_sprechen._allein(sperre)
+                    halter = einrichtung()._allein(sperre)
                 with halter:
                     rc, ergebnis = self._im_prozess(*argumente)
                 self.assertEqual(rc, 1)
@@ -5881,7 +5915,7 @@ class Einrichtung(unittest.TestCase):
         # jede Eingabe
         import claude_sprechen
         with mock.patch.object(claude_sprechen, "SKRIPT", Path("/weg/claude_sprechen.py")):
-            befehl = claude_sprechen.hook_befehl("prompt")
+            befehl = einrichtung().hook_befehl("prompt")
         lauf = subprocess.run(["/bin/sh", "-c", befehl], capture_output=True, timeout=10)
         self.assertEqual((lauf.returncode, lauf.stderr), (0, b""))
 
@@ -5899,7 +5933,7 @@ class Einrichtung(unittest.TestCase):
                 (f"[ -f /tmp/an ] || exit 0; /alt/.venv/bin/python {alt} stop",
                  "[ -f /tmp/an ] || exit 0; ")):
             e = claude_sprechen.eintrag_zerlegen("Stop", 0, 0, befehl)
-            neu = claude_sprechen.umgestellt(e)
+            neu = einrichtung().umgestellt(e)
             self.assertIn(bleibt, neu)
             self.assertNotIn("/alt/", neu)
             self.assertEqual(claude_sprechen.eintrag_zerlegen("Stop", 0, 0, neu).unterbefehl,
@@ -6007,15 +6041,15 @@ class Einrichtung(unittest.TestCase):
         skript = "~/r/integrationen/claude-code/claude_sprechen.py"
         e = claude_sprechen.eintrag_zerlegen("Stop", 0, 0,
                                              f'"$HOME/r/.venv/bin/python" {skript} stop')
-        neu = claude_sprechen.mit_schutz(e)
+        neu = einrichtung().mit_schutz(e)
         self.assertTrue(neu.startswith(f'[ -x "$HOME/r/.venv/bin/python" ] && [ -f {skript} ]'))
         # Ein alter Schutz nur mit -x wird ersetzt, ein neuer bleibt
         alt = claude_sprechen.eintrag_zerlegen(
             "Stop", 0, 0, f"[ -x /p/python ] || exit 0; /p/python {skript} stop")
-        self.assertEqual(claude_sprechen.mit_schutz(alt),
+        self.assertEqual(einrichtung().mit_schutz(alt),
                          f"[ -x /p/python ] && [ -f {skript} ] || exit 0; /p/python {skript} stop")
-        self.assertIsNone(claude_sprechen.mit_schutz(
-            claude_sprechen.eintrag_zerlegen("Stop", 0, 0, claude_sprechen.mit_schutz(alt))))
+        self.assertIsNone(einrichtung().mit_schutz(
+            claude_sprechen.eintrag_zerlegen("Stop", 0, 0, einrichtung().mit_schutz(alt))))
 
     def test_schutz_findet_python_ohne_pfad_im_suchpfad(self):
         # [ -x python3 ] prüfte eine Datei im Ordner des Projekts: Der Hook endete still, und
@@ -6045,7 +6079,7 @@ class Einrichtung(unittest.TestCase):
                     (f"export PATH={mit}; python3 {skript} stop", ohne, "lief\n"),
                     (f". {ordner}/umgebung; python3 {skript} stop", ohne, "lief\n")):
                 with self.subTest(befehl=befehl, suchpfad=suchpfad):
-                    neu = claude_sprechen.mit_schutz(
+                    neu = einrichtung().mit_schutz(
                         claude_sprechen.eintrag_zerlegen("Stop", 0, 0, befehl))
                     lauf = subprocess.run(["/bin/sh", "-c", neu], capture_output=True, text=True,
                                           cwd=ohne, env={"PATH": suchpfad}, timeout=10)
@@ -6054,7 +6088,7 @@ class Einrichtung(unittest.TestCase):
                     # Der nächste Lauf erkennt ihn und ändert nichts mehr
                     e = claude_sprechen.eintrag_zerlegen("Stop", 0, 0, neu)
                     self.assertEqual((e.skript, e.unterbefehl), (str(skript), "stop"))
-                    self.assertIsNone(claude_sprechen.mit_schutz(e))
+                    self.assertIsNone(einrichtung().mit_schutz(e))
 
     def test_eintragen_zweimal_ergibt_einen_eintrag(self):
         # Erkennt der zweite Lauf den Schutz des ersten nicht, spräche jede Antwort doppelt
@@ -6141,10 +6175,111 @@ class Einrichtung(unittest.TestCase):
                 mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": str(self.config),
                                              "HOME": str(self.tmp)}), \
                 mock.patch("sys.stdout", new_callable=io.StringIO) as aus:
-            rc = claude_sprechen.einrichten("eintragen", ["--anwenden", "--json"])
+            rc = einrichtung().einrichten("eintragen", ["--anwenden", "--json"])
         self.assertEqual(rc, 1)
         self.assertIn("Programme", aus.getvalue())
         self.assertFalse(self.settings.exists())
+
+
+class EinrichtungAlsModul(unittest.TestCase):
+    """hook_einrichtung.py: Grenze zum Hook-Skript und Laden erst im Befehl."""
+
+    HOOKS = ("main", "_befehl", "_einrichtung", "_hook_start", "_hook_prompt",
+             "_hook_notification", "_hook_warten", "_hook_abbruch", "_hook_stop", "_aussprechen")
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="modul"))
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        (self.tmp / "sprechen.sh").write_text("exit 0\n", encoding="utf-8")
+
+    def _lauf(self, *argumente: str, skript: Path = SKRIPT, python: tuple = (),
+              eingabe: str = "") -> subprocess.CompletedProcess:
+        return subprocess.run(
+            [sys.executable, "-B", *python, str(skript), *argumente], input=eingabe,
+            capture_output=True, encoding="utf-8", timeout=60, cwd=self.tmp,
+            env={"HOME": str(self.tmp), "PATH": "/usr/bin:/bin", "STIMMWERK_DIR": str(self.tmp),
+                 "XDG_RUNTIME_DIR": str(self.tmp / "run"),
+                 "XDG_CONFIG_HOME": str(self.tmp / "xdg"),
+                 "CLAUDE_CONFIG_DIR": str(self.tmp / "claude")})
+
+    @staticmethod
+    def _lokale(tabelle: symtable.SymbolTable) -> set[str]:
+        """Lokale Namen einer Funktion samt denen der Funktionen darin."""
+        namen = {s.get_name() for s in tabelle.get_symbols() if s.is_local()}
+        return namen.union(*map(EinrichtungAlsModul._lokale, tabelle.get_children()))
+
+    def test_kein_lokaler_name_verdeckt_einen_der_datei(self):
+        # Am 02.12.2026 verdeckte eine Variable hinweis in main() die Funktion hinweis; der
+        # Notification-Hook brach mit UnboundLocalError ab, und kein Linter meldete es
+        import claude_sprechen
+        datei = symtable.symtable(SKRIPT.read_text(encoding="utf-8"), str(SKRIPT), "exec")
+        funktionen = {k.get_name(): k for k in datei.get_children()}
+        for name in self.HOOKS:
+            with self.subTest(funktion=name):
+                self.assertEqual(self._lokale(funktionen[name]) & set(vars(claude_sprechen)),
+                                 set())
+        falsch = symtable.symtable("def main():\n    hinweis = 1\n    return hinweis\n", "x", "exec")
+        self.assertIn("hinweis",
+                      self._lokale(falsch.get_children()[0]) & set(vars(claude_sprechen)))
+
+    def test_zugriffe_auf_das_hook_skript(self):
+        # Nur lesend und nur auf Namen, die es gibt: Ein Tippfehler fiele sonst erst in dem Zweig
+        # auf, der ihn nutzt, und eine Zuweisung träfe die Hooks nicht
+        import claude_sprechen
+        baum = ast.parse(Path(einrichtung().__file__).read_text(encoding="utf-8"))
+        zugriffe = [n for n in ast.walk(baum) if isinstance(n, ast.Attribute)
+                    and isinstance(n.value, ast.Name) and n.value.id == "claude_sprechen"]
+        self.assertGreater(len(zugriffe), 100)
+        self.assertEqual([n.lineno for n in zugriffe if not isinstance(n.ctx, ast.Load)], [])
+        self.assertEqual({n.attr for n in zugriffe} - set(vars(claude_sprechen)), set())
+
+    def test_kein_hook_laedt_die_einrichtung(self):
+        # Mit Gegenprobe: eintragen lädt sie, aber das Hook-Skript kein zweites Mal (__main__)
+        def geladen(*argumente: str, eingabe: str = "") -> set[str]:
+            lauf = self._lauf(*argumente, python=("-X", "importtime"), eingabe=eingabe)
+            self.assertEqual(lauf.returncode, 0, lauf.stderr[-500:])
+            namen = {z.rsplit("|", 1)[-1].strip() for z in lauf.stderr.splitlines()
+                     if z.startswith("import time:")}
+            self.assertIn("argparse", namen)
+            return namen & {"hook_einrichtung", "claude_sprechen"}
+
+        eingabe = json.dumps({"session_id": "abc", "prompt": "Weiter", "index": 0, "final": True,
+                              "delta": "x", "last_assistant_message": "<!-- sprechen: Ja. -->"})
+        for ereignis in ("stop", "prompt", "start", "notification", "frage", "freigabe",
+                         "abbruch", "anzeige"):
+            with self.subTest(ereignis=ereignis):
+                self.assertEqual(geladen(ereignis, eingabe=eingabe), set())
+        self.assertEqual(geladen("eintragen", "--json"), {"hook_einrichtung"})
+
+    def test_aufruf_isoliert_und_ueber_einen_link(self):
+        # Mit -I steht der Ordner des Skripts nicht im Suchpfad
+        link = self.tmp / "link.py"
+        link.symlink_to(SKRIPT)
+        for name, skript, python in (("normal", SKRIPT, ()), ("isoliert", SKRIPT, ("-I",)),
+                                     ("Link", link, ()), ("Link isoliert", link, ("-I",))):
+            with self.subTest(fall=name):
+                lauf = self._lauf("eintragen", "--json", skript=skript, python=python)
+                self.assertEqual(lauf.returncode, 0, lauf.stderr)
+                self.assertEqual([s["aktion"] for s in json.loads(lauf.stdout)["schritte"]],
+                                 ["neu"] * 3)
+
+    def test_ohne_modul_ein_satz_und_die_hooks_laufen(self):
+        ordner = self.tmp / "klon" / "integrationen" / "claude-code"
+        ordner.mkdir(parents=True)
+        skript = Path(shutil.copy(SKRIPT, ordner))
+        for befehl in (["eintragen"], ["austragen"], ["pruefen"],
+                       ["einstellen", "SPRECHEN_TEMPO=1.1"]):
+            with self.subTest(befehl=befehl):
+                lauf = self._lauf(*befehl, "--json", skript=skript)
+                self.assertEqual((lauf.returncode, lauf.stderr), (1, ""))
+                self.assertIn("hook_einrichtung.py", json.loads(lauf.stdout)["fehler"])
+                lauf = self._lauf(*befehl, skript=skript)
+                self.assertEqual((lauf.returncode, lauf.stdout), (1, ""))
+                self.assertIn("hook_einrichtung.py", lauf.stderr)
+                self.assertNotIn("Traceback", lauf.stderr)
+        lauf = self._lauf("prompt", skript=skript,
+                          eingabe=json.dumps({"session_id": "abc", "prompt": "Psst"}))
+        self.assertEqual(json.loads(lauf.stdout)["decision"], "block")
 
 
 class Vorstart(unittest.TestCase):
@@ -6382,7 +6517,7 @@ class AusredenSchalter(unittest.TestCase):
         with mock.patch.object(self.c, "WINDOWS", windows), \
                 mock.patch.object(self.c, "kern_python", return_value=python), \
                 mock.patch.dict(os.environ, {"SPRECHEN_GERAETE": geraete}):
-            return self.c._ausreden_pruefen(ziel, status)
+            return einrichtung()._ausreden_pruefen(ziel, status)
 
     def test_pruefen_bei_an(self):
         alt = {"ok": True, "zustand": "bereit"}
@@ -6659,19 +6794,20 @@ class NurKopfhoerer(unittest.TestCase):
         modul = mock.Mock()
         modul.soundsource_laeuft.return_value = False
         with mock.patch.object(self.c, "daempfen_modul", return_value=modul):
-            text, problem, hinweis = self.c._kopfhoerer_pruefen(neu)
+            text, problem, hinweis = einrichtung()._kopfhoerer_pruefen(neu)
             self.assertIn("geraet-an", text)
             self.assertEqual((problem, hinweis), (False, True))
-            self.assertIn("älter", self.c._kopfhoerer_pruefen({"zustand": "bereit"})[0])
+            self.assertIn("älter", einrichtung()._kopfhoerer_pruefen({"zustand": "bereit"})[0])
             self.geraet["hoerer"] = True
-            self.assertEqual(self.c._kopfhoerer_pruefen(neu), ("an, Kiste", False, False))
-            self.assertEqual(self.c._kopfhoerer_pruefen({"zustand": "aus"})[1:], (False, False))
+            self.assertEqual(einrichtung()._kopfhoerer_pruefen(neu), ("an, Kiste", False, False))
+            self.assertEqual(einrichtung()._kopfhoerer_pruefen({"zustand": "aus"})[1:],
+                             (False, False))
             modul.soundsource_laeuft.return_value = True
-            self.assertIn("SoundSource", self.c._kopfhoerer_pruefen(neu)[0])
+            self.assertIn("SoundSource", einrichtung()._kopfhoerer_pruefen(neu)[0])
             self.geraet = None
-            self.assertEqual(self.c._kopfhoerer_pruefen(neu)[1:], (False, True))
+            self.assertEqual(einrichtung()._kopfhoerer_pruefen(neu)[1:], (False, True))
         with mock.patch.object(self.c, "KOPFHOERER_PY", ""):
-            self.assertTrue(self.c._kopfhoerer_pruefen(neu)[1])
+            self.assertTrue(einrichtung()._kopfhoerer_pruefen(neu)[1])
 
 
 class Mikrofon(unittest.TestCase):
@@ -6723,7 +6859,7 @@ class Mikrofon(unittest.TestCase):
         settings = {"env": {self.c.MIKROFON_IGNORIEREN: "zoom.us"}}
         with mock.patch.object(self.c, "settings_lesen", return_value=(settings, b"")), \
                 mock.patch("sys.stdout", io.StringIO()) as aus:
-            rc = self.c.einstellen([f"{self.c.MIKROFON_IGNORIEREN}=com.apple.VoiceMemos rec",
+            rc = einrichtung().einstellen([f"{self.c.MIKROFON_IGNORIEREN}=com.apple.VoiceMemos rec",
                                     "--json"])
         self.assertEqual(rc, 0)
         ergebnis = json.loads(aus.getvalue())
@@ -6734,7 +6870,7 @@ class Mikrofon(unittest.TestCase):
         with mock.patch.object(self.c.sys, "platform", "darwin"), \
                 mock.patch.object(self.c, "kern_python", return_value=Path("/kern/python3")), \
                 mock.patch.object(self.c, "_lauf", side_effect=lauf or AssertionError):
-            return self.c._mikrofon_pruefen(ziel, status)
+            return einrichtung()._mikrofon_pruefen(ziel, status)
 
     def test_pruefen_mit_laufendem_dienst(self):
         bereit = {"ok": True, "zustand": "bereit"}
@@ -6774,7 +6910,7 @@ class Mikrofon(unittest.TestCase):
     def test_pruefen_wo_es_nicht_wirkt(self):
         self.assertIn("wirkt hier aber nicht", self._zeile(ziel="macmini")[0])
         with mock.patch.object(self.c.sys, "platform", "linux"):
-            self.assertIn("nur unter macOS", self.c._mikrofon_pruefen("", None)[0])
+            self.assertIn("nur unter macOS", einrichtung()._mikrofon_pruefen("", None)[0])
 
 
 class Shortcuts:
@@ -6872,7 +7008,7 @@ class Daempfen(unittest.TestCase):
 
     def test_pruefen(self):
         with mock.patch.object(self.c.sys, "platform", "linux"):
-            self.assertIn("nur unter macOS", self.c._daempfen_pruefen())
+            self.assertIn("nur unter macOS", einrichtung()._daempfen_pruefen())
         modul = self.c.daempfen_modul()
         echt = modul.Kurzbefehle
         # live: Schalter für Live-Aktivitäten von Kurzbefehlen, False aus, True an, None fehlt
@@ -6897,7 +7033,7 @@ class Daempfen(unittest.TestCase):
                     mock.patch.object(modul, "SOUNDSOURCE_DAEMPFT", an), \
                     mock.patch.object(modul, "live_aktivitaeten", return_value=live), \
                     mock.patch.object(modul, "Kurzbefehle", lambda a=attrappe: echt(a)):
-                self.assertIn(erwartet, self.c._daempfen_pruefen())
+                self.assertIn(erwartet, einrichtung()._daempfen_pruefen())
 
     def mit_sicherung(self, modul):
         self.ordner.mkdir(parents=True, exist_ok=True)
@@ -6968,11 +7104,11 @@ class Daempfen(unittest.TestCase):
         modul = self.c.daempfen_modul()
         with mock.patch.object(self.c.sys, "platform", "darwin"), \
                 mock.patch.object(self.c, "daempfen_modul", return_value=modul):
-            self.assertIsNone(self.c._soundsource_pruefen())
+            self.assertIsNone(einrichtung()._soundsource_pruefen())
             self.mit_sicherung(modul)
-            self.assertIn("in SoundSource gedämpft", self.c._soundsource_pruefen())
+            self.assertIn("in SoundSource gedämpft", einrichtung()._soundsource_pruefen())
         with mock.patch.object(self.c.sys, "platform", "linux"):
-            self.assertIsNone(self.c._soundsource_pruefen())
+            self.assertIsNone(einrichtung()._soundsource_pruefen())
 
     def test_app_nennt_dieselben_dateien(self):
         import re

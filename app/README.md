@@ -34,7 +34,7 @@ mitlesen.
 
 | Datei | Aufgabe |
 |---|---|
-| `bauen.sh` | Python kopieren und ausdünnen, Pakete installieren, Kern kopieren, Bytecode, Hülle, Info.plist, Prüfung |
+| `bauen.sh` | Python kopieren und ausdünnen, Pakete installieren, Kern kopieren (jede Datei mit Namen in `KERN_CODE`), Bytecode, Module des Kerns probeweise laden, Hülle, Info.plist, Prüfung |
 | `signieren.sh` | jede Mach-O-Datei signieren, dann das Bundle; DMG; Notarisierung mit Frist |
 | `bundle_pruefen.py` | Mach-O-Dateien finden; prüfen, dass nichts mehr als das Mindest-macOS verlangt und jede `.py` Bytecode hat |
 | `pakete.txt` | Namen der Pakete; die Versionen stehen in `../requirements.txt` |
