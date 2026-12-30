@@ -5065,36 +5065,61 @@ def dienst_starten(warten: bool = True, gestartet: list | None = None) -> bool:
     return False
 
 
-def pause_befehl(aktion: str) -> int:
+def _fremder_player() -> bool:
+    """Ob gerade ein Player die Sperre dieses Geräts hält und nicht der Dienst: die Antwort eines
+    anderen Rechners oder „Nochmal“. Der Dienst selbst steht als SPERRE_HALTER darin, auch in der
+    Pause bei belegtem Mikrofon, in der nichts klingt; ein Player mit seiner PID."""
+    try:
+        with open(LETZTE_PCM.with_name(SPERRE), encoding="utf-8") as datei:
+            if sperre.versuchen(datei):
+                return False  # frei; das Schließen gibt sie zurück
+            return datei.read().split()[:1] not in ([], [SPERRE_HALTER])
+    except OSError:
+        return False  # ohne Sperrdatei hat hier noch nie ein Player gespielt
+
+
+def pause_befehl(aktion: str, als_json: bool = False) -> int:
     """--pause, --weiter, --pause-umschalten: schalten und das Ergebnis als Satz ausgeben. Exit 1,
-    wenn die Pause nicht begann, obwohl sie sollte, oder der Dienst nicht antwortet."""
+    wenn die Pause nicht begann, obwohl sie sollte, oder der Dienst nicht antwortet. als_json gibt
+    statt des Satzes pause, grund (wie im Protokoll) und fehler aus, bei gleichem Exit: Die
+    Mac-App trennt so „nichts zu pausieren“ von einem Fehler. pause ist null, wenn der Dienst es
+    nicht sagte."""
+    def ende(rc: int, satz: str, pause: bool | None = None, grund: str = "") -> int:
+        if rc:
+            log.error("%s", satz)
+        if als_json:
+            print(json.dumps({"pause": pause, "grund": grund, "fehler": satz if rc else ""},
+                             ensure_ascii=False))
+        elif not rc:
+            print(satz)
+        return rc
+
     antwort = {"ok": True, "pause": False, "grund": "schon" if aktion == "aus" else "leer"}
     if _erreichbar(socket_pfad()):
         try:
             antwort = senden({"cmd": "pause", "aktion": aktion})
         except (OSError, ValueError) as e:
-            log.error("Dienst antwortet nicht: %s", e or type(e).__name__)
-            return 1
+            return ende(1, f"Dienst antwortet nicht: {str(e) or type(e).__name__}")
     if not antwort.get("ok"):
         fehler = str(antwort.get("fehler") or "unbekannter Fehler")
         if fehler.startswith("Unbekannter Befehl"):
             fehler = ("Der laufende Dienst kennt die Pause noch nicht, sprechen.sh --beenden "
                       "startet ihn neu")
-        log.error("%s", fehler)
-        return 1
-    grund = antwort.get("grund")
+        return ende(1, fehler)
+    pause, grund = bool(antwort.get("pause")), str(antwort.get("grund") or "")
+    # Der Dienst kennt nur seine eigenen Aufträge
+    if grund == "leer" and not WINDOWS and _fremder_player():
+        grund = "fremd"
     if grund == "leer":
-        log.error("Gerade klingt und wartet nichts, das sich anhalten ließe")
-        return 1
+        return ende(1, "Gerade klingt und wartet nichts, das sich anhalten ließe", pause, grund)
     if grund == "fremd":
-        log.error("Hier spielt gerade ein anderer Rechner, den hält die Pause nicht an")
-        return 1
-    if antwort.get("pause"):
-        print(f"Angehalten. Nach {HAND_HOECHSTENS / 60:g} Minuten endet die Pause von selbst, "
-              "wartende Antworten gelten dann als verpasst.")
-    else:
-        print("Es ist nichts angehalten." if grund == "schon" else "Es geht weiter.")
-    return 0
+        return ende(1, "Hier spielt gerade ein anderer Rechner oder „Nochmal“, das hält die Pause "
+                       "nicht an", pause, grund)
+    if pause:
+        return ende(0, f"Angehalten. Nach {HAND_HOECHSTENS / 60:g} Minuten endet die Pause von "
+                       "selbst, wartende Antworten gelten dann als verpasst.", pause, grund)
+    return ende(0, "Es ist nichts angehalten." if grund == "schon" else "Es geht weiter.",
+                pause, grund)
 
 
 def main() -> int:
@@ -5193,8 +5218,13 @@ def main() -> int:
     parser.add_argument("--fest", default="", metavar="TEIL",
                         help="fester Teil des Textes, etwa der Anfang einer Freigabe: Der Dienst "
                              "spielt ihn aus dem Vorrat, sobald er einmal gerechnet ist")
+    parser.add_argument("--json", action="store_true",
+                        help="mit --pause, --weiter und --pause-umschalten: das Ergebnis als "
+                             "JSON (pause, grund, fehler), für die Mac-App")
     parser.add_argument("--leerlauf", type=float, default=None, help=argparse.SUPPRESS)
     args = parser.parse_args()
+    if args.json and not (args.pause or args.weiter or args.pause_umschalten):
+        parser.error("--json geht nur mit --pause, --weiter und --pause-umschalten")
 
     logging.basicConfig(stream=sys.stderr, level=logging.WARNING,
                         format="%(asctime)s %(message)s", datefmt="%H:%M:%S")
@@ -5230,7 +5260,7 @@ def main() -> int:
         return beenden(socket_pfad())
 
     if args.pause or args.weiter or args.pause_umschalten:
-        return pause_befehl("an" if args.pause else "aus" if args.weiter else "um")
+        return pause_befehl("an" if args.pause else "aus" if args.weiter else "um", args.json)
 
     if args.stopp or args.status:
         sonst = args.stopp and args.sonst_aktuell

@@ -13,7 +13,9 @@ Usage:
           oder LC_VERSION_MIN_MACOSX) oder kein arm64 enthält,
         - eine .py-Datei kein Bytecode mit unchecked-hash neben sich hat (sonst schreibt Python
           beim ersten Lauf in das signierte Bundle und bricht dessen Versiegelung),
-        - ein installiertes Wheel einen Plattform-Tag über MACOS_MIN trägt.
+        - ein installiertes Wheel einen Plattform-Tag über MACOS_MIN trägt,
+        - die Metadaten der Aktionen für die Kurzbefehle-App fehlen oder von AKTIONEN und
+          AUSWAHLEN abweichen.
 
 Warum der Bytecode-Ordner hier geprüft wird und nicht per find im Terminal: Der Bash-Hook des
 Betreibers sperrt Befehle, die dieses Wort enthalten.
@@ -23,6 +25,7 @@ Betreibers sperrt Befehle, die dieses Wort enthalten.
 # macOS), weil sie dort schon beim Definieren der Funktion ausgewertet werden
 from __future__ import annotations
 
+import json
 import re
 import struct
 import sys
@@ -36,6 +39,22 @@ LC_VERSION_MIN_MACOSX = 0x24
 LC_BUILD_VERSION = 0x32
 PYC_ORDNER = "__" + "pycache__"  # zusammengesetzt, siehe Docstring
 UNCHECKED_HASH = 0b01  # Flags im Kopf der .pyc: hash-basiert, Quelle nicht prüfen (PEP 552)
+
+# Aktionen aus app/Quellen/Stimmwerk/Aktionen.swift: Kennung und Angaben, dazu die Auswahlen mit
+# ihren Werten. Angelegte Kurzbefehle hängen daran. Nach der ersten Release mit einer Aktion kommt
+# hier nur noch etwas dazu, umbenannt oder gestrichen wird nichts
+METADATEN = Path("Contents/Resources/Metadata.appintents/extract.actionsdata")
+AKTIONEN = {
+    "TextSprechen": {"text", "warten"},
+    "SprechenStoppen": set(),
+    "PauseSchalten": {"wahl"},
+    "StummSchalten": {"wahl", "dauer"},
+    "LautstaerkeSetzen": {"prozent"},
+}
+AUSWAHLEN = {
+    "PauseWahl": {"pause", "weiter", "umschalten"},
+    "StummWahl": {"stumm", "laut"},
+}
 
 
 def _version(wert: int) -> tuple[int, int, int]:
@@ -107,6 +126,33 @@ def _ziel(text: str) -> tuple[int, int]:
     return teile[0], teile[1] if len(teile) > 1 else 0
 
 
+def _abweichungen(art: str, soll: dict[str, set[str]], ist: dict[str, set[str]]) -> list[str]:
+    befunde = [f"{art} fehlt: {name}" for name in sorted(soll.keys() - ist.keys())]
+    befunde += [f"{art} nicht in der Liste: {name}" for name in sorted(ist.keys() - soll.keys())]
+    for name in sorted(soll.keys() & ist.keys()):
+        if soll[name] != ist[name]:
+            befunde.append(f"{art} {name} hat {sorted(ist[name])}, erwartet {sorted(soll[name])}")
+    return befunde
+
+
+def aktionen_pruefen(bundle: Path) -> list[str]:
+    """Metadaten der Aktionen gegen AKTIONEN und AUSWAHLEN. Der Prozessor von Apple endet auch dann
+    mit 0, wenn er nichts schreibt oder eine Aktion auslässt; ihr Fehlen fiele sonst erst in der
+    Kurzbefehle-App auf."""
+    try:
+        daten = json.loads((bundle / METADATEN).read_text(encoding="utf-8"))
+        aktionen = {name: {p["name"] for p in a["parameters"]}
+                    for name, a in daten["actions"].items()}
+        auswahlen = {e["identifier"]: {c["identifier"] for c in e["cases"]}
+                     for e in daten["enums"]}
+    except OSError as e:
+        return [f"Metadaten der Aktionen nicht lesbar: {e.strerror}: {METADATEN}"]
+    except (ValueError, KeyError, TypeError, AttributeError) as e:
+        return [f"Metadaten der Aktionen in unbekannter Form ({type(e).__name__}: {e})"]
+    return (_abweichungen("Aktion", AKTIONEN, aktionen)
+            + _abweichungen("Auswahl", AUSWAHLEN, auswahlen))
+
+
 def pruefen(bundle: Path, macos_min: str) -> list[str]:
     grenze = _ziel(macos_min)
     befunde: list[str] = []
@@ -134,7 +180,7 @@ def pruefen(bundle: Path, macos_min: str) -> list[str]:
             if treffer and (int(treffer[1]), int(treffer[2])) > grenze:
                 befunde.append(f"Wheel für macOS {treffer[1]}.{treffer[2]}: "
                                f"{wheel.parent.relative_to(bundle)}")
-    return befunde
+    return befunde + aktionen_pruefen(bundle)
 
 
 def main() -> int:

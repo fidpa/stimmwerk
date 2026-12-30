@@ -28,15 +28,17 @@ app/signieren.sh --ohne-notar
 app/bauen.sh --lock          # pakete.lock neu, nach einem geänderten Pin in requirements.txt
 ```
 
-Braucht einen Mac mit Apple Silicon, uv und swiftc (Xcode oder Command Line Tools). Gebaut wird
-außerhalb des Repos (`STIMMWERK_BAU`), damit die Prüfungen vor einer Release das Bundle nicht
+Braucht einen Mac mit Apple Silicon, uv und Xcode. Den Command Line Tools fehlt
+`appintentsmetadataprocessor`, der die [Aktionen für Kurzbefehle](#aktionen-für-kurzbefehle)
+beschreibt. Gebaut wird außerhalb des Repos (`STIMMWERK_BAU`), damit die Prüfungen vor einer Release das Bundle nicht
 mitlesen.
 
 | Datei | Aufgabe |
 |---|---|
-| `bauen.sh` | Python kopieren und ausdünnen, Pakete installieren, Kern kopieren (jede Datei mit Namen in `KERN_CODE`), Bytecode, Module des Kerns probeweise laden, Hülle, Info.plist, Prüfung |
+| `bauen.sh` | Python kopieren und ausdünnen, Pakete installieren, Kern kopieren (jede Datei mit Namen in `KERN_CODE`), Bytecode, Module des Kerns probeweise laden, Hülle, Metadaten der Aktionen, Info.plist, Prüfung |
+| `aktionen_protokolle.json` | Protokolle von App Intents, deren Typen `swiftc` für die Metadaten mitschreibt |
 | `signieren.sh` | jede Mach-O-Datei signieren, dann das Bundle; DMG; Notarisierung mit Frist |
-| `bundle_pruefen.py` | Mach-O-Dateien finden; prüfen, dass nichts mehr als das Mindest-macOS verlangt und jede `.py` Bytecode hat |
+| `bundle_pruefen.py` | Mach-O-Dateien finden; prüfen, dass nichts mehr als das Mindest-macOS verlangt, jede `.py` Bytecode hat und die Metadaten genau die Aktionen, Angaben und Auswahlwerte aus der Liste enthalten |
 | `pakete.txt` | Namen der Pakete; die Versionen stehen in `../requirements.txt` |
 | `icon.svg`, `icon.sh`, `icon.icns` | App-Icon: Orgelpfeifen wie in der Menüleiste; `icon.sh` erzeugt die eingecheckte `icon.icns` aus dem SVG (braucht `rsvg-convert`) |
 | `pakete.lock` | alle Pakete samt Abhängigkeiten und Prüfsummen, erzeugt von `bauen.sh --lock` |
@@ -75,11 +77,15 @@ Schritt der Einrichtung ruft einen Befehl des Kerns auf und liest dessen JSON:
 | „Core Audio neu starten …“, nur solange der Dienst es als hängend meldet | kein Befehl des Kerns: `osascript` mit dem Passwortdialog von macOS (`CoreAudio.swift`) |
 | Menü „Mitteilung, wenn Core Audio hängt“ | kein Befehl des Kerns: Mitteilungen von macOS (`CoreAudio.swift`) |
 | Menü „Prüfen“; beim Start Wahl des Kerns, Stimme und Tempo | `claude_sprechen.py pruefen --json` |
+| Aktion „Mit Stimmwerk sprechen“ | `modelle.py pruefen --json`, dann `sprechen.sh -v STIMME -t TEMPO --lauter 8 --quelle kurzbefehl-UUID`, mit „Warten bis zum Ende“ dazu `--warten`; der Text über stdin |
+| Aktionen „Stimmwerk stoppen“, „Stimmwerk stumm schalten“, „Stimmwerk-Lautstärke festlegen“ | `claude_sprechen.py taste-stopp`; `taste-stumm 120m` oder `taste-laut`; `lautstaerke N --json` |
+| Aktion „Stimmwerk pausieren“ | `sprechen.sh --pause`, `--weiter` oder `--pause-umschalten`, je mit `--json` |
 
 **Welcher Kern spricht:** Zeigen die Hooks auf einen Klon (`hooks_kern` aus `pruefen --json`),
 ruft die App für Probe, Stumm, Pause, Stopp, Nochmal, Nachhören, Verlauf, Stimme, Tempo, Lautstärke, „Antworten
 ausreden lassen“, die Pause bei Mikrofon, „Nur mit Kopfhörer sprechen“, die Sprechmarke in Apps und die festen Ansagen diesen
-auf, sonst den Kern im Bundle. Einrichten und Entfernen betreffen immer die Einträge der App. Den Kern startet sie mit
+auf, sonst den Kern im Bundle. Von den Aktionen für Kurzbefehle gilt das nur für „Mit Stimmwerk
+sprechen“; die übrigen starten keinen Dienst und nehmen immer den Kern im Bundle. Einrichten und Entfernen betreffen immer die Einträge der App. Den Kern startet sie mit
 einem `PATH` ohne Homebrew (`/usr/bin:/bin:/usr/sbin:/sbin`) und nur den Variablen, die er braucht.
 
 **Stimme und Tempo:** Die App liest beide beim Start aus den Zeilen von `pruefen --json`
@@ -293,8 +299,36 @@ solche Pfade ebenfalls ab.
 | `Kern.swift` | Aufrufe des Kerns, Umgebung |
 | `Zustand.swift` | Zustandsdatei, Stummschalter, Status über den Socket |
 | `Tastenkuerzel.swift`, `TastenkuerzelFenster.swift` | systemweite Tastenkürzel: Anmeldung, Belegung und Prüfung; das Fenster dazu (SwiftUI). Geprüft von `tests/test_tastenkuerzel_app.py` |
+| `Aktionen.swift`, `AktionenAblauf.swift` | Aktionen für Kurzbefehle: Titel, Angaben und Kennungen; Aufruf des Kerns, Fehler und Abbruch. Geprüft von `tests/test_aktionen_app.py` |
 | `Symbol.swift` | Orgelpfeifen als Template-Bild |
 | `Texte.swift`, `Kennung.swift` | sichtbare Texte; Namen und Pfade, für den Port nach voicemill an einer Stelle |
+
+## Aktionen für Kurzbefehle
+
+Die App bietet der Kurzbefehle-App fünf Aktionen an (App Intents): „Mit Stimmwerk sprechen“,
+„Stimmwerk stoppen“, „Stimmwerk pausieren“, „Stimmwerk stumm schalten“ und „Stimmwerk-Lautstärke
+festlegen“. Welchen Befehl des Kerns jede aufruft, steht in der Tabelle oben.
+
+| Lage | Ergebnis der Aktion |
+|---|---|
+| Der Kern meldet einen Fehler | Fehler mit dem Satz des Kerns |
+| Stumm oder Laut, und dieser Mac folgte nicht | Fehler |
+| Stumm oder Laut, und ein anderes Gerät war nicht erreichbar | gelungen; das Gerät steht in `wiedergabe.log` |
+| Pause, obwohl nichts klingt; Weiter ohne Pause | gelungen |
+| Pause, während hier ein anderer Rechner oder „Nochmal“ spielt | Fehler |
+| Sprechen, während Stimmwerk stumm ist | gelungen, bleibt still |
+| Sprechen ohne „Warten bis zum Ende“, Fehler erst nach der Annahme | gelungen, der Fehler steht nur im Protokoll des Dienstes |
+| Stoppen, obwohl der Dienst nicht antwortet | gelungen, weil `taste-stopp` immer mit 0 endet |
+
+Startet die Aktion „Mit Stimmwerk sprechen“ die App erst, wartet sie bis zu 60 Sekunden, bis Kern,
+Stimme und Tempo bestimmt sind (`Kennung.aktionKernFrist`). Das Einrichtungsfenster bleibt bei einem
+solchen Start zu und erscheint beim nächsten.
+
+`swiftc` schreibt die festen Werte der Aktionen heraus, `appintentsmetadataprocessor` macht daraus
+`Contents/Resources/Metadata.appintents`. Deshalb stehen Titel und Vorgaben in `Aktionen.swift` und
+nicht in `Texte.swift`. Angelegte Kurzbefehle hängen an den Kennungen, den Namen der Angaben und den
+Auswahlwerten; `bundle_pruefen.py` lässt den Bau scheitern, wenn eines davon abweicht. Kurzbefehle
+führt die Aktionen nur aus, wenn die App mit einer Team-ID signiert ist.
 
 ## CI und Release
 

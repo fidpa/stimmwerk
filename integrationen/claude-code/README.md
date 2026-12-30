@@ -932,7 +932,8 @@ brauchen nur `python3` (ab 3.9) und einen Klon dieses Repos auf dem Gerät:
 | `python3 <REPO>/integrationen/claude-code/claude_sprechen.py nochmal --ganz` | liest die ganze neueste Antwort im Verlauf vor, aufbereitet zum Hören (Verlauf, unten); auf dem Rechner, auf dem Claude Code läuft |
 | `python3 <REPO>/integrationen/claude-code/claude_sprechen.py taste-pause` | hält an, was der Dienst dieses Geräts spielt und was bei ihm wartet, und spricht beim nächsten Mal weiter (Pause von Hand, unten) |
 | `python3 <REPO>/integrationen/claude-code/claude_sprechen.py nachhoeren` | spielt nacheinander, was still blieb (Verlauf, unten); auf dem Rechner, auf dem Claude Code läuft. Kehrt sofort zurück |
-| `python3 <REPO>/integrationen/claude-code/claude_sprechen.py taste-stumm` | legt den Stummschalter um wie `/sprechen stumm` und `/sprechen laut`, je nachdem, ob dieses Gerät gerade stumm ist (eine abgelaufene Frist gilt als laut), und gibt die Meldung aus. Stumm schaltet es mit `SPRECHEN_STUMM_DAUER` aus der Einstellungsdatei, sonst ohne Frist. Mit Dauer (`taste-stumm 30m`, `taste-stumm bis 17:30`, wie bei `/sprechen stumm`) schaltet es immer stumm, mit dieser Frist ab jetzt; was keine Dauer ist, schaltet nichts und endet mit Exit 2. Die Geräte liest es aus der Einstellungsdatei und aus `settings.json`; ssh muss ohne Rückfrage durchgehen |
+| `python3 <REPO>/integrationen/claude-code/claude_sprechen.py taste-stumm` | legt den Stummschalter um wie `/sprechen stumm` und `/sprechen laut`, je nachdem, ob dieses Gerät gerade stumm ist (eine abgelaufene Frist gilt als laut), und gibt die Meldung aus. Stumm schaltet es mit `SPRECHEN_STUMM_DAUER` aus der Einstellungsdatei, sonst ohne Frist. Mit Dauer (`taste-stumm 30m`, `taste-stumm bis 17:30`, wie bei `/sprechen stumm`) schaltet es immer stumm, mit dieser Frist ab jetzt; was keine Dauer ist, schaltet nichts und endet mit Exit 2. Die Geräte liest es aus der Einstellungsdatei und aus `settings.json`; ssh muss ohne Rückfrage durchgehen. Ließ sich dieses Gerät nicht schalten, endet es mit Exit 1; ein anderes, das ssh nicht erreicht, nennt nur die Meldung |
+| `python3 <REPO>/integrationen/claude-code/claude_sprechen.py taste-laut` | hebt den Stummschalter auf allen Geräten auf wie `/sprechen laut`, auch wenn dieses Gerät schon laut ist; Exit 1 wie bei `taste-stumm` |
 
 Die Lautstärke dieses Geräts stellt
 `python3 <REPO>/integrationen/claude-code/claude_sprechen.py lautstaerke 60` ein (0 bis 100, ohne
@@ -1159,10 +1160,11 @@ Einstellungsdatei, und der Dienst liest ihn bei jeder Abfrage neu. `com.rogueamo
 `python3 <REPO>/integrationen/claude-code/claude_sprechen.py taste-pause` oder „Pause“ im Menü der
 Mac-App hält an, was der Sprechdienst dieses Geräts spielt und was bei ihm wartet. Derselbe Befehl
 oder „Weiter“ spricht mit dem angefangenen Satz von vorn weiter. Wartet eine Rückfrage, kommt sie
-zuerst. Aus einem Terminal geht es auch mit `./sprechen.sh --pause` und `--weiter`.
+zuerst. Aus einem Terminal geht es auch mit `./sprechen.sh --pause` und `--weiter`; `--json` dazu
+gibt `pause`, `grund` und `fehler` für ein Skript aus.
 
 - Klingt und wartet nichts, sagt der Befehl das und schaltet nichts. Ebenso, wenn hier gerade ein
-  anderer Rechner spielt: Dessen Ton liegt schon im Player.
+  anderer Rechner oder „Nochmal“ spielt: Dessen Ton liegt schon im Player.
 - Stopp und „Psst“ verwerfen in der Pause die angehaltene Antwort. Die Pause bleibt, sonst spräche
   sofort die nächste Sitzung los. Stumm verwirft alles, was wartet, und beendet die Pause. Was dabei
   verworfen wird, gilt als verpasst.

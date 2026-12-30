@@ -7,7 +7,7 @@
 // nur ein Dienst mit einem Stand spricht (pruefen --json, Feld hooks_kern).
 import Foundation
 
-struct Kern: Equatable {
+struct Kern: Equatable, Sendable {
     let ordner: URL
     let python: URL
     let imBundle: Bool
@@ -76,6 +76,9 @@ struct Kern: Equatable {
 
 /// Ergebnis eines Aufrufs: Exit-Code, stdout, stderr und die letzte JSON-Zeile von stdout
 struct Lauf {
+    /// rc eines Prozesses, der nicht startete; fehler ist dann der Text von macOS
+    static let nichtGestartet: Int32 = -1
+
     let rc: Int32
     let aus: String
     let fehler: String
@@ -99,18 +102,34 @@ struct Lauf {
 }
 
 enum Aufruf {
-    /// Prozess im Hintergrund laufen lassen; fertig kommt auf dem Hauptthread
-    static func starten(_ p: Process, fertig: @escaping (Lauf) -> Void) {
+    /// Prozess im Hintergrund laufen lassen; fertig kommt auf der Schlange auf, sonst auf dem
+    /// Hauptthread. eingabe geht an stdin, gestartet kommt direkt nach dem Start
+    static func starten(_ p: Process, eingabe: Data? = nil, auf schlange: DispatchQueue = .main,
+                        gestartet: @escaping () -> Void = {}, fertig: @escaping (Lauf) -> Void) {
         let aus = Pipe(), fehler = Pipe()
+        let ein = eingabe == nil ? nil : Pipe()
         p.standardOutput = aus
         p.standardError = fehler
-        p.standardInput = FileHandle.nullDevice
+        p.standardInput = ein ?? FileHandle.nullDevice
         DispatchQueue.global(qos: .userInitiated).async {
             do {
                 try p.run()
             } catch {
-                DispatchQueue.main.async { fertig(Lauf(rc: -1, aus: "", fehler: "\(error)")) }
+                let lauf = Lauf(rc: Lauf.nichtGestartet, aus: "", fehler: "\(error)")
+                schlange.async { fertig(lauf) }
                 return
+            }
+            gestartet()
+            if let ein, let eingabe {
+                // Neben dem Lesen, sonst hielten sich ein langer Text und eine volle Ausgabe
+                // gegenseitig auf. Endet der Kern vorher, soll das Schreiben scheitern und nicht
+                // mit SIGPIPE die App beenden; warum er endete, sagt sein Exit-Code
+                let griff = ein.fileHandleForWriting
+                _ = fcntl(griff.fileDescriptor, F_SETNOSIGPIPE, 1)
+                DispatchQueue.global().async {
+                    try? griff.write(contentsOf: eingabe)
+                    try? griff.close()
+                }
             }
             // Beide Pipes lesen, bevor gewartet wird: Eine volle Pipe hielte den Prozess an
             var fehlerDaten = Data()
@@ -126,7 +145,7 @@ enum Aufruf {
             let lauf = Lauf(rc: p.terminationStatus,
                             aus: String(decoding: ausDaten, as: UTF8.self),
                             fehler: String(decoding: fehlerDaten, as: UTF8.self))
-            DispatchQueue.main.async { fertig(lauf) }
+            schlange.async { fertig(lauf) }
         }
     }
 
@@ -160,7 +179,7 @@ enum Aufruf {
         do {
             try p.run()
         } catch {
-            fertig(Lauf(rc: -1, aus: "", fehler: "\(error)"))
+            fertig(Lauf(rc: Lauf.nichtGestartet, aus: "", fehler: "\(error)"))
         }
     }
 }

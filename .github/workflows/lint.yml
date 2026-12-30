@@ -63,9 +63,9 @@ jobs:
 
       # Sechs Tests überspringen sich hier immer (vier brauchen mlx-audio: der Player unter der
       # Sperre, die Rücknahme aus seinem Puffer für den Vorrang und zwei Proben des Streamings
-      # mit dem echten Player; die Tastenkürzel der Mac-App prüft app.yml auf einem Mac). Mehr
-      # heißt: Ein Test hat still eine Abhängigkeit verloren, und die CI prüft weniger, als sie
-      # zeigt.
+      # mit dem echten Player; Tastenkürzel und Aktionen der Mac-App prüft app.yml auf einem
+      # Mac). Mehr heißt: Ein Test hat still eine Abhängigkeit verloren, und die CI prüft weniger,
+      # als sie zeigt.
       # shell: bash setzt pipefail. Ohne die Angabe zählte nur der Exit-Code von tee, und der Job
       # bliebe mit gescheiterten Tests grün
       - name: Run tests

@@ -116,6 +116,12 @@ Diese Liste gilt für den Klon. Was die Mac-App braucht, steht unter [Schnellsta
 
 Die App für die Menüleiste bringt ein eigenes Python mit und braucht zum Laufen weder Homebrew noch ffmpeg. Im Menü stehen ein Regler für die Lautstärke der Stimme (nicht des Macs), Stumm (auch für eine gewählte Dauer), einzelne Projekte auf Zeit stumm, Pause und Weiter, Stopp, Nochmal, Verpasstes nachhören, Verlauf, Stimme, Tempo und Probe, systemweite Tastenkürzel für Stopp, Pause, Nochmal und Stumm (ab Werk aus), eine Pause, solange ein anderes Programm das Mikrofon benutzt, ein Schalter, mit dem Stimmwerk nur über Kopfhörer spricht, ein Schalter samt Regler, der Musik und Videos anderer Programme leiser macht, solange Stimmwerk spricht (ruht, solange SoundSource läuft), dazu ein Schalter, der in Apps wie T3 Code unter der Antwort zeigt, was vorgelesen wird, und der Vorrat fester Ansagen, aus dem Freigaben und Rückfragen ohne Rechnen klingen (einzelne Aufnahmen lassen sich neu vertonen); der Verlauf vertont frühere Antworten neu, auch solche, die still blieben, und liest mit ⌥ die ganze Antwort vor statt der Kurzfassung.
 
+**Kurzbefehle:** Die App bietet der Kurzbefehle-App fünf Aktionen an: „Mit Stimmwerk sprechen“, „Stimmwerk stoppen“, „Stimmwerk pausieren“, „Stimmwerk stumm schalten“ (stumm für eine Dauer, ab Werk 2 Stunden, oder laut) und „Stimmwerk-Lautstärke festlegen“. Ab macOS 26 lassen sie sich dort auch in eine Automation setzen, etwa „Nicht stören“ ein: stumm, „Nicht stören“ aus: laut. Stumm und Laut wirken auf allen eingerichteten Geräten, und Laut hebt auch ein Stumm auf, das du von Hand gesetzt hast. Die übrigen Aktionen gelten nur für diesen Mac.
+
+- Öffne die App nach der Installation einmal, sonst kennt die Kurzbefehle-App ihre Aktionen nicht. Starte einen neuen Kurzbefehl einmal von Hand und wähle „Immer erlauben“, bevor er in einer Automation läuft.
+- Für Meetings gibt es schon „Pause bei Mikrofon“ im Menü der App. Sie hält Stimmwerk an, solange ein anderes Programm das Mikrofon benutzt, und braucht keinen Kurzbefehl.
+- Unter macOS 27 belegt jeder Kurzbefehl, den das Terminal startet, dauerhaft 1 bis 2 MB Speicher, solange Live-Aktivitäten für Kurzbefehle eingeschaltet sind. Für Automationen ist das nicht gemessen. Laufen deine sehr oft, schalte sie in den Systemeinstellungen unter Menüleiste > Live-Aktivitäten für Kurzbefehle aus.
+
 Liegen Klon und App auf einem Mac, nutzt die App den Kern, auf den die Hooks zeigen. Einzelheiten stehen in [app/README.md](app/README.md).
 
 ### Texte und PDFs vertonen

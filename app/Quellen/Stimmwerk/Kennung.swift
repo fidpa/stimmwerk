@@ -35,6 +35,16 @@ enum Kennung {
     /// („30m“), wie /sprechen stumm 30m sie versteht (STUMM_MINUTEN, STUMM_DAUER_GRENZEN)
     static let stummMinuten = [5, 15, 30, 60, 120, 360]
     static let stummEinheit = "m"
+    /// Kürzeste und längste Dauer für taste-stumm in Minuten (STUMM_DAUER_GRENZEN im Hook-Skript,
+    /// dort in Sekunden); die Aktion „Stimmwerk stumm schalten“ nennt sie in ihrer Meldung
+    static let stummMinutenGrenzen = 1...1440
+    /// Aktionen für die Kurzbefehle-App: Anfang der Quelle eines Auftrags, an der ein Abbruch
+    /// genau ihn stoppt, und so viele Sekunden wartet das Sprechen beim Kaltstart auf das Menü
+    /// (pruefen fragt schlafende Geräte nacheinander ab, je bis 6 s)
+    static let aktionQuelle = "kurzbefehl-"
+    static let aktionKernFrist: TimeInterval = 60
+    /// Feld grund aus sprechen.sh --pause --json, wenn nichts klingt oder wartet
+    static let pauseLeer = "leer"
     /// Vermerk im Verlauf, wenn eine Antwort still blieb, weil ihr Projekt stumm ist
     /// (STILL_PROJEKT im Hook-Skript)
     static let stillProjekt = "projekt"

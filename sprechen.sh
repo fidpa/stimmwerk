@@ -21,6 +21,7 @@
 #   ./sprechen.sh --fest "Teil." "Text Teil."       # fester Teil aus dem Vorrat
 #   ./sprechen.sh --stopp [--quelle ID [--sonst-aktuell]] | --status | --beenden
 #   ./sprechen.sh --pause | --weiter | --pause-umschalten   # anhalten, was hier klingt und wartet
+#                                                   # mit --json das Ergebnis als JSON
 #   ./sprechen.sh --vorstart                        # Dienst starten, sofort zurück
 #
 # Der erste Aufruf startet einen Dienst, der das Modell geladen hält; nach 20 Minuten

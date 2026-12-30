@@ -369,6 +369,21 @@ enum Texte {
         + "enthalten keinen Eintrag dieser App."
     static let entfernt = "Entfernt. Claude spricht nicht mehr."
     static let fehlerTitel = "Das hat nicht geklappt"
+
+    // Fehler der Aktionen in der Kurzbefehle-App; ihre Titel stehen in Aktionen.swift
+    static let aktionKernUnbekannt = "Stimmwerk ist noch nicht bereit. Versuche es in einer Minute "
+        + "noch einmal."
+    static let aktionKernStartetNicht = "Stimmwerk konnte seinen Kern nicht starten. Installiere "
+        + "die App neu."
+    static func aktionKlonStartetNicht(_ ordner: String) -> String {
+        "Stimmwerk konnte die eingetragene Installation nicht starten. Führe einrichten.sh in "
+            + "\(ordner) aus."
+    }
+    static let aktionModelleFehlen = "Die Sprachmodelle fehlen noch. Lade sie in Stimmwerk unter "
+        + "Gesprächsmodus, Einrichten."
+    static let aktionDauerGrenzen = "Die Dauer muss zwischen 1 Minute und 24 Stunden liegen."
+    static let aktionLautstaerkeGrenzen = "Die Lautstärke muss zwischen 0 und 100 Prozent liegen."
+
     static let ueberText = "Lokale deutsche Sprachausgabe für Claude Code, unter der AGPL-3.0. "
         + "Hörbücher aus Texten und PDFs macht der Klon des Repos (vorlesen.sh)."
     static let quelltext = "Quelltext"

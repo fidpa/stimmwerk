@@ -139,8 +139,11 @@ final class Menue: NSObject, NSMenuDelegate {
         daempfer.geaendert = { [weak self] in self?.daempfenAnzeigen() }
         daempfer.abgleichen()
         kernBestimmen { hooks in
-            // Beim ersten Start ohne eingetragene Hooks: gleich einrichten
-            if hooks.isEmpty && !UserDefaults.standard.bool(forKey: Kennung.einrichtungGezeigt) {
+            // Beim ersten Start ohne eingetragene Hooks: gleich einrichten. Nicht, wenn eine
+            // Aktion aus der Kurzbefehle-App die App gestartet hat: Dann sieht der Nutzer gerade
+            // nicht hin, und das Fenster kommt beim nächsten Start
+            if hooks.isEmpty && !UserDefaults.standard.bool(forKey: Kennung.einrichtungGezeigt)
+                && !AuswahlStand.geteilt.aktionGerufen {
                 self.einrichten()
             }
         }
@@ -974,8 +977,14 @@ final class Menue: NSObject, NSMenuDelegate {
             if self.lesung == start {
                 self.einstellungenLesen(json)
             }
+            self.auswahlTeilen()
             fertig(hooks)
         }
+    }
+
+    /// Kern, Stimme und Tempo für die Aktionen der Kurzbefehle-App
+    private func auswahlTeilen() {
+        AuswahlStand.geteilt.setzen(Auswahl(kern: kern, stimme: stimme, tempo: probeTempo))
     }
 
     /// Stimme und Tempo aus den Zeilen unter Variable; nur Zeilen der Stufe ok, Fehler zum Tempo
@@ -1291,6 +1300,7 @@ final class Menue: NSObject, NSMenuDelegate {
             let json = lauf.json
             let (gilt, wirkt) = Menue.eingestellt(json, gewaehlt: name, bisher: self.stimme)
             self.stimme = gilt ?? Kennung.standardStimme
+            self.auswahlTeilen()
             let quellen = json["ueberstimmt"] as? [String] ?? []
             if !wirkt && !quellen.isEmpty {
                 self.melden(Texte.ueberstimmt, Texte.ueberstimmtText(Texte.dieStimme, quellen))
@@ -1314,9 +1324,11 @@ final class Menue: NSObject, NSMenuDelegate {
             if wirkt {
                 self.tempoBekannt = true
                 self.tempoUngueltig = false
+                self.auswahlTeilen()
                 self.probe()
                 return
             }
+            self.auswahlTeilen()
             let quellen = json["ueberstimmt"] as? [String] ?? []
             if !quellen.isEmpty {
                 self.melden(Texte.ueberstimmt, gewaehlt == nil

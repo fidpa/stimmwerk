@@ -491,7 +491,7 @@ class Vorgaben(unittest.TestCase):
         # verstehen, sonst endete der Eintrag mit Exit 2
         import re
 
-        from claude_sprechen import dauer_sekunden
+        from claude_sprechen import STUMM_DAUER_GRENZEN, dauer_sekunden
         repo = SKRIPT.parent.parent.parent
         kennung = (repo / "app" / "Quellen" / "Stimmwerk" / "Kennung.swift").read_text(
             encoding="utf-8")
@@ -503,6 +503,10 @@ class Vorgaben(unittest.TestCase):
         self.assertEqual(minuten, [5, 15, 30, 60, 120, 360])
         for m in minuten:
             self.assertEqual(dauer_sekunden(f"{m}{einheit.group(1)}"), m * 60, m)
+        # Die Aktion für die Kurzbefehle-App weist andere Dauern selbst ab
+        grenzen = re.search(r"static let stummMinutenGrenzen = (\d+)\.\.\.(\d+)", kennung)
+        self.assertIsNotNone(grenzen)
+        self.assertEqual(tuple(int(g) * 60 for g in grenzen.groups()), STUMM_DAUER_GRENZEN)
 
     def test_jede_stimme_vollstaendig_und_dokumentiert(self):
         # Jede Stimme braucht Aufnahme und Text, mono 24 kHz, 10 bis 20 Sekunden (README,
@@ -4230,6 +4234,82 @@ class Stummschalter(unittest.TestCase):
                 self.assertIn(satz, lauf.stderr)
         self.assertFalse(self._stumm().exists())
         self.assertFalse(self.protokoll.exists())
+
+    def _befehl(self, *argumente: str) -> subprocess.CompletedProcess:
+        return subprocess.run([sys.executable, str(SKRIPT), *argumente], text=True,
+                              capture_output=True, env=self.env, timeout=30)
+
+    def _nur_in_der_datei(self) -> None:
+        """Geräte nur in der Einstellungsdatei, wie die App den Befehl aufruft."""
+        conf = self.tmp / ".config" / "stimmwerk" / "sprechen.conf"
+        conf.parent.mkdir(parents=True)
+        conf.write_text("".join(f"{name}={self.env.pop(name)}\n" for name in (
+            "SPRECHEN_GERAETE", "SPRECHEN_ENTFERNT", "SPRECHEN_ENTFERNT_REPO")), encoding="utf-8")
+
+    def test_taste_laut_kennt_die_geraete_der_einstellungsdatei(self):
+        self.env["SPRECHEN_GERAETE"] = "buero"
+        self._nur_in_der_datei()
+        for vorher in ("stumm", "laut"):
+            with self.subTest(vorher=vorher):
+                for ort in ("", "buero", "mac") if vorher == "stumm" else ():
+                    self._stumm(ort).parent.mkdir(parents=True, exist_ok=True)
+                    self._stumm(ort).write_text("1700000000\n", encoding="utf-8")
+                lauf = self._befehl("taste-laut")
+                self.assertEqual((lauf.returncode, lauf.stdout), (
+                    0, "Gesprächsmodus: wieder laut hier und auf buero, mac.\n"), lauf.stderr)
+                for ort in ("", "buero", "mac"):
+                    self.assertFalse(self._stumm(ort).exists(), ort)
+
+    def test_taste_laut_nimmt_keine_angabe(self):
+        self._taste("30m")
+        lauf = self._befehl("taste-laut", "30m")
+        self.assertEqual((lauf.returncode, lauf.stdout), (2, ""))
+        self.assertTrue(self._stumm().exists())
+
+    def test_taste_scheitert_wenn_dieses_geraet_nicht_folgt(self):
+        # Ein Ordner an der Stelle der Datei: weder zu ersetzen noch zu löschen, auch nicht für
+        # root wie in Docker. Die anderen Geräte schaltet der Befehl trotzdem
+        self.env["SPRECHEN_GERAETE"] = "buero"
+        self._stumm().mkdir(parents=True)
+        for befehl, dort in ((("taste-stumm", "30m"), True), (("taste-laut",), False),
+                             (("taste-stumm",), False)):
+            with self.subTest(befehl=befehl):
+                lauf = self._befehl(*befehl)
+                self.assertEqual((lauf.returncode, lauf.stdout), (1, ""), lauf.stderr)
+                # Die App zeigt die letzte Zeile
+                self.assertIn("Nicht erreicht: hier", lauf.stderr.splitlines()[-1])
+                self.assertEqual(self._stumm("buero").exists(), dort)
+
+    def test_taste_haelt_den_naechsten_druck_nicht_fuer_ein_scheitern(self):
+        # Der Aufruf wartet bis zu acht Sekunden auf andere Geräte; schaltet in der Zeit ein
+        # zweiter um, hat der erste trotzdem getan, was er sollte
+        ssh = self.bin / "ssh"
+        ssh.write_text('#!/bin/sh\nrm -f "$WURZEL/.cache/stimmwerk/stumm"\nexit 0\n',
+                       encoding="utf-8")
+        for befehl in (("taste-stumm", "30m"), ("taste-stumm",)):
+            with self.subTest(befehl=befehl):
+                lauf = self._befehl(*befehl)
+                self.assertEqual(lauf.returncode, 0, lauf.stderr)
+                self.assertFalse(self._stumm().exists())
+
+    def test_taste_kennt_den_rechner_aus_settings_json(self):
+        # /sprechen stumm in einer Sitzung erreicht ihn; ohne die Datei zu lesen bliebe er stumm
+        self.env["SPRECHEN_GERAETE"] = "buero"
+        settings = self.tmp / ".claude" / "settings.json"
+        settings.parent.mkdir()
+        settings.write_text(json.dumps({"env": {
+            "SPRECHEN_ENTFERNT": self.env.pop("SPRECHEN_ENTFERNT")}}), encoding="utf-8")
+        for befehl, stumm in ((("taste-stumm", "30m"), True), (("taste-laut",), False)):
+            with self.subTest(befehl=befehl):
+                self.assertIn("auf buero, mac", self._befehl(*befehl).stdout)
+                self.assertEqual(self._stumm("mac").exists(), stumm)
+
+    def test_taste_gelingt_auch_wenn_ein_anderes_geraet_schlaeft(self):
+        for befehl in (("taste-stumm", "30m"), ("taste-laut",)):
+            with self.subTest(befehl=befehl):
+                lauf = self._befehl(*befehl)
+                self.assertEqual(lauf.returncode, 0, lauf.stderr)
+                self.assertIn("Nicht erreicht: schlaeft", lauf.stdout)
 
     def test_frist_auf_allen_geraeten(self):
         vorher = int(time.time())

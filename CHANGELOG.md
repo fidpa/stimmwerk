@@ -6,6 +6,37 @@ dokumentiert.
 Das Format orientiert sich an [Keep a Changelog](https://keepachangelog.com/de/1.1.0/),
 und dieses Projekt folgt [Semantic Versioning](https://semver.org/lang/de/).
 
+## [0.65.0] - 2026-12-30: Aktionen für die Kurzbefehle-App
+
+### Hinzugefügt
+
+- **Fünf Aktionen für die Kurzbefehle-App.** Die Mac-App bietet „Mit Stimmwerk sprechen“, „Stimmwerk
+  stoppen“, „Stimmwerk pausieren“, „Stimmwerk stumm schalten“ und „Stimmwerk-Lautstärke festlegen“ an.
+  Bisher brauchte ein Kurzbefehl dafür einen Shell-Befehl. Stumm gilt für eine Dauer von 1 Minute bis
+  24 Stunden (Vorgabe 2 Stunden) und wie Laut für alle eingerichteten Geräte. Ab macOS 26 lassen sich
+  die Aktionen auch in Automationen setzen; ausprobiert sind sie bisher nur in Kurzbefehlen, die von
+  Hand oder aus dem Terminal starten.
+- „Mit Stimmwerk sprechen“ kann warten, bis der Text gesprochen ist. Ein Abbruch des Kurzbefehls stoppt
+  dann genau diesen Text.
+- **`taste-laut`** hebt den Stummschalter auf allen Geräten auf, ohne umzuschalten.
+- `sprechen.sh --pause`, `--weiter` und `--pause-umschalten` geben mit `--json` das Ergebnis für ein
+  Skript aus.
+
+### Geändert
+
+- **`taste-stumm` endet mit Exit 1, wenn sich dieses Gerät nicht schalten ließ.** Bisher meldete es auch
+  dann Erfolg. Ein anderes Gerät, das nicht erreichbar ist, nennt wie bisher nur die Meldung.
+- Der Bau der Mac-App braucht jetzt Xcode. Den Command Line Tools fehlt das Werkzeug, das die Aktionen
+  beschreibt.
+
+### Behoben
+
+- **`taste-stumm` erreicht auch den Rechner, der rechnet, wenn er nur in `settings.json` steht.** Bisher
+  wirkte es dort nur, wenn `SPRECHEN_ENTFERNT` in der Einstellungsdatei stand.
+- **Die Pause sagt nicht mehr „es klingt nichts“, während hier ein anderer Rechner oder „Nochmal“
+  spielt.** Das geschah auf Geräten, die nur abspielen. Anhalten kann sie diesen Ton weiterhin nicht,
+  sie meldet das jetzt.
+
 ## [0.64.0] - 2026-12-30: Tastenkürzel in der Mac-App, Rechtsklick stoppt
 
 ### Hinzugefügt
@@ -2240,6 +2271,7 @@ es die Referenz bei jedem Satz neu kodiert.
 - **Test der Hörfassung** mit einem selbst erzeugten Test-PDF und erwarteter Ausgabe von
   `hoerfassung.py` und `pruefen.py`, als eigener Job in der CI
 
+[0.65.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.65.0
 [0.64.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.64.0
 [0.63.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.63.0
 [0.62.1]: https://github.com/fidpa/stimmwerk/releases/tag/v0.62.1

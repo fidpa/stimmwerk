@@ -11,7 +11,8 @@
 #
 # Exit-Codes: 0 fertig und geprüft, 1 Fehler (Meldung auf stderr), 2 falscher Aufruf.
 #
-# Braucht: Mac mit Apple Silicon, uv, Xcode oder Command Line Tools (swiftc).
+# Braucht: Mac mit Apple Silicon, uv, Xcode. Die Command Line Tools allein genügen nicht: Ihnen
+# fehlt appintentsmetadataprocessor, der die Aktionen für die Kurzbefehle-App beschreibt.
 
 set -uo pipefail
 
@@ -28,6 +29,14 @@ schritt() { echo "== $*" >&2; }
 command -v uv >/dev/null 2>&1 || fehler "uv fehlt: brew install uv"
 
 export MACOSX_DEPLOYMENT_TARGET="${MACOS_MIN}"
+
+# Arbeitsordner für die Metadaten der Aktionen, räumt der Trap auch nach einem Abbruch weg
+METADATEN=""
+aufraeumen() {
+    [[ -n "${METADATEN}" ]] && rm -rf -- "${METADATEN}"
+    return 0
+}
+trap aufraeumen EXIT
 
 lock_schreiben() {
     # Direkte Pins aus requirements.txt für die Namen aus pakete.txt; den Rest löst uv auf. Über
@@ -60,6 +69,13 @@ if [[ -z "${VERSION}" ]]; then
     VERSION="$(git -C "${REPO}" describe --tags --always --dirty 2>/dev/null)" || VERSION="v0.0.0"
 fi
 [[ -f "${APP_ORDNER}/pakete.lock" ]] || fehler "app/pakete.lock fehlt: app/bauen.sh --lock"
+# Gleich am Anfang, nicht erst nach Minuten hinter Python und Paketen
+PROZESSOR="$(xcrun --find appintentsmetadataprocessor 2>/dev/null)" \
+    || fehler "appintentsmetadataprocessor fehlt: Xcode installieren und mit xcode-select wählen"
+SDK="$(xcrun --sdk macosx --show-sdk-path)" || fehler "SDK für macOS nicht gefunden"
+XCODE_BUILD="$(xcodebuild -version | awk '/^Build version/ {print $3}')" || XCODE_BUILD=""
+[[ -n "${XCODE_BUILD}" ]] || fehler "Build-Nummer von Xcode nicht lesbar"
+readonly PROZESSOR SDK XCODE_BUILD
 
 # CFBundleShortVersionString braucht X.Y.Z, CFBundleVersion eine wachsende Zahl
 KURZ="$(echo "${VERSION#v}" | grep -oE '^[0-9]+\.[0-9]+\.[0-9]+')" || KURZ="0.0.0"
@@ -164,9 +180,28 @@ print(len(dateien), "Module geladen", file=sys.stderr)
 ' "${KERN_CODE[@]/#/${ZIEL}/}" || fehler "Ein Modul des Kerns lädt im Bundle nicht"
 
 schritt "Hülle in Swift"
-xcrun swiftc -O -target "arm64-apple-macos${MACOS_MIN}" \
+readonly ZIEL_SYSTEM="arm64-apple-macos${MACOS_MIN}"
+METADATEN="$(mktemp -d "${BAU}/aktionen.XXXXXX")" || fehler "mktemp scheiterte"
+# -wmo schreibt die festen Werte aller Dateien in eine; daraus und aus dem Quelltext entstehen
+# unten die Metadaten der Aktionen (App Intents). aktionen_protokolle.json nennt die Protokolle,
+# deren Typen der Compiler dafür mitschreibt
+xcrun swiftc -O -wmo -module-name "${NAME}" -target "${ZIEL_SYSTEM}" -sdk "${SDK}" \
+    -emit-const-values-path "${METADATEN}/${NAME}.swiftconstvalues" \
+    -Xfrontend -const-gather-protocols-file -Xfrontend "${APP_ORDNER}/aktionen_protokolle.json" \
     "${APP_ORDNER}/Quellen/${NAME}/"*.swift -o "${BUNDLE}/Contents/MacOS/${NAME}" \
     || fehler "swiftc scheiterte"
+
+schritt "Aktionen für die Kurzbefehle-App"
+printf '%s\n' "${APP_ORDNER}/Quellen/${NAME}/"*.swift > "${METADATEN}/quellen" \
+    && printf '%s\n' "${METADATEN}/${NAME}.swiftconstvalues" > "${METADATEN}/werte" \
+    || fehler "Listen für die Metadaten nicht schreibbar"
+# Endet auch dann mit 0, wenn er nichts schreibt; was im Bundle steht, prüft bundle_pruefen.py
+"${PROZESSOR}" --force --output "${RES}" --toolchain-dir "${PROZESSOR%/usr/bin/*}" \
+    --module-name "${NAME}" --sdk-root "${SDK}" --xcode-version "${XCODE_BUILD}" \
+    --platform-family macOS --deployment-target "${MACOS_MIN}" --target-triple "${ZIEL_SYSTEM}" \
+    --source-file-list "${METADATEN}/quellen" --swift-const-vals-list "${METADATEN}/werte" \
+    > "${METADATEN}/protokoll" 2>&1 \
+    || { cat "${METADATEN}/protokoll" >&2; fehler "Metadaten der Aktionen nicht erzeugbar"; }
 sed -e "s/@NAME@/${NAME}/g" -e "s/@KENNUNG@/${KENNUNG}/g" -e "s/@VERSION@/${KURZ}/g" \
     -e "s/@BUILD@/${BUILD}/g" -e "s/@MACOS_MIN@/${MACOS_MIN}/g" \
     "${APP_ORDNER}/Info.plist" > "${BUNDLE}/Contents/Info.plist" || fehler "Info.plist scheiterte"

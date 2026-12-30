@@ -46,6 +46,8 @@ Usage (als Hook, Eingabe ist das Hook-JSON auf stdin; Einrichtung: README.md dan
     python3 integrationen/claude-code/claude_sprechen.py taste-stumm DAUER   alle Geräte stumm
         mit dieser Frist (30m, 2h, bis 17:30), auch wenn sie schon stumm sind; Exit 2, wenn
         DAUER keine Dauer ist
+    python3 integrationen/claude-code/claude_sprechen.py taste-laut   alle Geräte laut, auch wenn
+        sie es schon sind. Beide enden mit 1, wenn dieses Gerät nicht folgte
     python3 integrationen/claude-code/claude_sprechen.py projekte [--json]   Projekte der letzten
         24 Stunden und stumme Projekte, im Fernbetrieb vom Rechner, der rechnet
     python3 integrationen/claude-code/claude_sprechen.py projekt-stumm NAME DAUER   Projekt mit
@@ -158,9 +160,9 @@ steht in README.md daneben; hier nur das Nötigste zum Lesen des Codes:
   stumme Projekte und, was wegen Solo still ist.
 - /sprechen ganz geht an Claude (sprechen.md, „Bei ganz“) und ändert den Modus nicht; der
   Prompt-Hook fängt es ab, wo niemand die Antwort hörte (ganz_sperre).
-- /sprechen stumm und /sprechen laut (oder taste-stumm) legen die Datei STUMM neben player.lock
-  auf diesem Gerät, auf den Geräten der Gerätewahl und dem Mac, der rechnet, an oder löschen
-  sie. Wo sie liegt, spielt nichts (SPERRE_PY, FERN_PLAYER, abspielen, sprechen_lassen, dazu
+- /sprechen stumm und /sprechen laut (oder taste-stumm und taste-laut) legen die Datei STUMM neben
+  player.lock auf diesem Gerät, auf den Geräten der Gerätewahl und dem Mac, der rechnet, an oder
+  löschen sie. Wo sie liegt, spielt nichts (SPERRE_PY, FERN_PLAYER, abspielen, sprechen_lassen, dazu
   der Dienst selbst, sprechdienst.py); der Modus der Sitzungen bleibt, wie er war.
   /sprechen stumm DAUER (30m, 2h, bis 17:30; stumm_dauer) schreibt eine Frist in die zweite
   Zeile, ohne Dauer gilt SPRECHEN_STUMM_DAUER. taste-stumm DAUER schreibt die Frist ebenso,
@@ -2952,12 +2954,13 @@ def fern_stumm_an(frist: int | None) -> str:
             f"|| {{ rm -f {neu}; exit 1; }}; {FERN_STOPP}")
 
 
-def stumm_schalten(stumm: bool, frist: int | None = None, unverstanden: str = "") -> str:
+def stumm_schalten(stumm: bool, frist: int | None = None,
+                   unverstanden: str = "") -> tuple[str, bool]:
     """Alle Sitzungen stumm oder wieder laut: die Datei STUMM hier und auf jedem Gerät aus
     stumm_ziele anlegen oder löschen, mit einer Frist (Sekunden seit 1970) in der zweiten Zeile.
     Stumm beendet auch, was gerade klingt, und leert die Warteschlange des Dienstes. Liefert den
     Satz für den Nutzer, samt der Geräte, die ssh nicht erreichte: Dort gilt der alte Zustand
-    weiter. unverstanden ist eine Dauer, die stumm_dauer nicht verstand."""
+    weiter. Dazu, ob dieses Gerät folgte. unverstanden ist eine Dauer, die stumm_dauer nicht verstand."""
     datei = player_sperre().with_name(STUMM)
     hier_ok = True
     if stumm:
@@ -3025,7 +3028,24 @@ def stumm_schalten(stumm: bool, frist: int | None = None, unverstanden: str = ""
         satz += (f" Die Dauer „{unverstanden}“ habe ich nicht verstanden, "
                  f"{'es gilt die Standardfrist' if frist is not None else 'stumm ohne Frist'}.")
     protokollieren(f"Stummschalter {'an' if stumm else 'aus'}: {satz}")
-    return satz
+    return satz, hier_ok
+
+
+def _taste_schalten(stumm: bool, frist: int | None = None) -> int:
+    """Schalten und den Satz ausgeben. Folgte dieses Gerät nicht, geht der Satz nach stderr, mit
+    Exit 1. Ein anderes Gerät, das nicht erreichbar war, nennt nur der Satz: Es schläft oft, und
+    der Aufrufer hat trotzdem bekommen, was hier zu haben war. SPRECHEN_ENTFERNT steht oft nur in
+    settings.json; ohne sie bliebe der Rechner, der rechnet, nach laut stumm."""
+    _aus_settings()
+    satz, gefolgt = stumm_schalten(stumm, frist)
+    print(satz, file=sys.stdout if gefolgt else sys.stderr)
+    return 0 if gefolgt else 1
+
+
+def taste_laut() -> int:
+    """Stummschalter auf allen Geräten aufheben, auch wenn dieses schon laut ist: Die Aktion der
+    Kurzbefehle-App soll laut ergeben und nicht umschalten."""
+    return _taste_schalten(False)
 
 
 def taste_stumm(dauer: str | None = None) -> int:
@@ -3045,13 +3065,10 @@ def taste_stumm(dauer: str | None = None) -> int:
                   if unverstanden else "taste-stumm: Dauer fehlt (30m, 2h, bis 17:30)",
                   file=sys.stderr)
             return 2
-        print(stumm_schalten(True, frist))
-        return 0
+        return _taste_schalten(True, frist)
     if stumm_seit() is None:
-        print(stumm_schalten(True, stumm_standard()))
-    else:
-        print(stumm_schalten(False))
-    return 0
+        return _taste_schalten(True, stumm_standard())
+    return _taste_schalten(False)
 
 
 # --- Projekte auf Zeit stumm ----------------------------------------------------------------
@@ -6418,6 +6435,14 @@ def _befehl(argv: list[str]) -> int | None:
         logging.basicConfig(stream=sys.stderr, level=logging.INFO, format="%(message)s")
         konfig_anwenden()
         return taste_stumm(" ".join(argv[1:]))
+    # Vor argparse wie taste-pause; die Geräte stehen oft nur in der Einstellungsdatei
+    if argv[:1] == ["taste-laut"]:
+        logging.basicConfig(stream=sys.stderr, level=logging.INFO, format="%(message)s")
+        if len(argv) > 1:
+            print("Aufruf: taste-laut, ohne weitere Angabe", file=sys.stderr)
+            return 2
+        konfig_anwenden()
+        return taste_laut()
     if argv[:1] == ["taste-pause"]:
         # Vor argparse wie nachhoeren: Ein älterer Stand meldete sonst still Erfolg
         logging.basicConfig(stream=sys.stderr, level=logging.INFO, format="%(message)s")
@@ -6531,7 +6556,7 @@ def _hook_prompt(eingabe: dict, sitzung: str) -> int:
         # Standardfrist, sonst stumm ohne Frist
         if schalter == "stumm" and frist is None:
             frist = stumm_standard()
-        satz = stumm_schalten(schalter == "stumm", frist, unverstanden)
+        satz, _ = stumm_schalten(schalter == "stumm", frist, unverstanden)
         if schalter == "laut":
             satz += solo_hinweis(projekt(eingabe))
         print(json.dumps({"decision": "block", "reason": satz}, ensure_ascii=False))

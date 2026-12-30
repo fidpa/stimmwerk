@@ -19,11 +19,11 @@ name: app
 on:
   pull_request:
     paths: [app/**, werkzeuge/**, integrationen/**, stimmen/**, sprechen.sh, requirements.txt,
-            tests/*tastenkuerzel*, .github/workflows/app.yml]
+            tests/*tastenkuerzel*, tests/*aktionen*, .github/workflows/app.yml]
   push:
     branches: [main]
     paths: [app/**, werkzeuge/**, integrationen/**, stimmen/**, sprechen.sh, requirements.txt,
-            tests/*tastenkuerzel*, .github/workflows/app.yml]
+            tests/*tastenkuerzel*, tests/*aktionen*, .github/workflows/app.yml]
   workflow_dispatch:
   workflow_call:
     inputs:
@@ -61,6 +61,10 @@ jobs:
       # Swift-Test, den lint.yml unter Linux überspringt; meldet keine echten Kürzel an
       - name: Tastenkürzel prüfen
         run: python3 -m unittest -v tests.test_tastenkuerzel_app
+
+      # Ebenso; der Kern ist ein Ersatz, nichts spricht oder schaltet
+      - name: Aktionen für Kurzbefehle prüfen
+        run: python3 -m unittest -v tests.test_aktionen_app
 
       - name: Bauen und prüfen
         env:
