@@ -615,6 +615,117 @@ class ErgebnisDesAufrufs(unittest.TestCase):
         self.assertEqual(self._suche(_aufruf("toolu_neu", "Bash", self.WERTE), kopie),
                          ("gefunden", "toolu_neu"))
 
+    def _ergebnis_vor(self, kennung: str, ms: int, **weitere) -> dict:
+        """Ergebnis, das ms Millisekunden vor dem Start des Hooks entstand."""
+        antwort = _antwort(kennung)
+        zeit = datetime.datetime.fromtimestamp((self.start - ms) / 1000, datetime.timezone.utc)
+        antwort["timestamp"] = zeit.isoformat().replace("+00:00", "Z")
+        antwort["message"]["content"][0].update(weitere)
+        return antwort
+
+    def test_vor_dem_hook_abgelehnt(self):
+        # Claude Code lehnt manche Befehle selbst ab und ruft den Hook erst danach auf
+        # (gemessen 31.12.2026: 0,05 bis 0,07 s)
+        eins = _aufruf("toolu_1", "Bash", self.WERTE, -0.5)
+        zwei = _aufruf("toolu_2", "Bash", self.WERTE, -0.5)
+        for name, eintraege, erwartet in (
+                ("Fehler kurz davor", (eins, self._ergebnis_vor("toolu_1", 60, is_error=True)),
+                 ("abgelehnt", "toolu_1")),
+                ("genau an der Grenze", (eins, self._ergebnis_vor("toolu_1", 300, is_error=True)),
+                 ("abgelehnt", "toolu_1")),
+                ("knapp davor", (eins, self._ergebnis_vor("toolu_1", 301, is_error=True)),
+                 ("keiner", None)),
+                ("Erfolg", (eins, self._ergebnis_vor("toolu_1", 60, is_error=False)),
+                 ("keiner", None)),
+                ("ohne is_error", (eins, self._ergebnis_vor("toolu_1", 60)), ("keiner", None)),
+                # Danach: Der Befehl war beim Start des Hooks offen, der Dienst beendet die Ansage
+                ("Fehler danach", (eins, self._ergebnis_vor("toolu_1", -60, is_error=True)),
+                 ("gefunden", "toolu_1")),
+                ("ein gleicher ist offen",
+                 (eins, zwei, self._ergebnis_vor("toolu_1", 60, is_error=True)),
+                 ("gefunden", "toolu_2")),
+                ("beide abgelehnt",
+                 (eins, zwei, self._ergebnis_vor("toolu_1", 70, is_error=True),
+                  self._ergebnis_vor("toolu_2", 60, is_error=True)), ("abgelehnt", "toolu_1"))):
+            with self.subTest(fall=name), mock.patch.object(self.c, "AUFRUF_NACHWARTEN", 0):
+                self.assertEqual(self._suche(*eintraege), erwartet)
+
+    def test_neben_einem_abgelehnten_sucht_der_hook_nach_dem_offenen(self):
+        # Der erste gleiche endete eben mit einem Fehler, ohne dass seine Freigabe ihn vermerkte.
+        # Der eigene Aufruf kommt erst danach ins Transkript und ist offen
+        eins = (_aufruf("toolu_1", "Bash", self.WERTE, -2),
+                self._ergebnis_vor("toolu_1", 60, is_error=True))
+        neu = json.dumps(_aufruf("toolu_2", "Bash", self.WERTE)) + "\n"
+
+        def nachtragen(_sekunden):
+            with open(self.datei, "a", encoding="utf-8") as datei:
+                datei.write(neu)
+
+        with mock.patch.object(self.c.time, "sleep", side_effect=nachtragen):
+            self.assertEqual(self._suche(*eins), ("gefunden", "toolu_2"))
+        # Auch noch beim letzten Blick, wenn die Frist schon um ist
+        warten = threading.Event().wait
+        with mock.patch.object(self.c, "AUFRUF_NACHWARTEN", 0.05), \
+                mock.patch.object(self.c.time, "sleep",
+                                  side_effect=lambda s: (nachtragen(s), warten(0.1))):
+            self.assertEqual(self._suche(*eins), ("gefunden", "toolu_2"))
+        # Bleibt er aus, endet die Suche nach AUFRUF_NACHWARTEN, auch die lange der Nachreiche
+        beginn = time.monotonic()
+        self.assertEqual(self._suche(*eins, warten=30), ("abgelehnt", "toolu_1"))
+        self.assertLess(time.monotonic() - beginn, 5)
+
+    def test_abgelehnter_einer_anderen_freigabe_zaehlt_nicht(self):
+        # Den ersten hat der Betreiber eben abgelehnt; der zweite, gleiche fehlt noch im
+        # Transkript und ist offen
+        self.zustand = self.tmp / "zustand"
+        eins = _aufruf("toolu_1", "Bash", self.WERTE, -3)
+        self.assertEqual(self._suche(eins), ("gefunden", "toolu_1"))
+        self.assertEqual(self._suche(eins, self._ergebnis_vor("toolu_1", 60, is_error=True)),
+                         ("keiner", None))
+
+    def test_abgelehnte_freigabe_bleibt_still(self):
+        c = self.c
+        werte = {"command": "ls", "description": "Dateien auflisten"}
+        aufruf = _aufruf("toolu_1", "Bash", werte, -0.5)
+        marke = {"type": "assistant", "message": {"role": "assistant", "content": [
+            {"type": "text", "text": "<!-- sprechen: Zwei Wege. -->"}]}}
+        abgelehnt = self._ergebnis_vor("toolu_1", 60, is_error=True)
+        satz = "Claude wartet auf deine Freigabe für einen Befehl: Dateien auflisten."
+        for name, eintraege, text, vorrang, ausgang in (
+                ("abgelehnt", (aufruf, abgelehnt), "", False, "abgelehnt"),
+                ("mit Marke davor", (marke, aufruf, abgelehnt), "Zwei Wege.", False, "abgelehnt"),
+                ("offen", (aufruf,), satz, True, "gefunden"),
+                ("offen mit Marke", (marke, aufruf), f"Zwei Wege. {satz}", True, "marke")):
+            with self.subTest(fall=name):
+                ordner = Path(tempfile.mkdtemp(dir=self.tmp))
+                self.datei.write_text("".join(json.dumps(e) + "\n" for e in (START, *eintraege)),
+                                      encoding="utf-8")
+                with mock.patch.object(c, "zustand_ordner", return_value=ordner), \
+                        mock.patch.object(c, "_GESTARTET", (self.start, 0)), \
+                        mock.patch.object(c, "protokollieren") as protokoll:
+                    c.modus_schreiben("abc", "an")
+                    ansage = c._hook_warten(
+                        {"session_id": "abc", "tool_name": "Bash", "tool_input": werte,
+                         "transcript_path": str(self.datei)}, "abc", "freigabe")
+                self.assertEqual((ansage.text, ansage.vorrang, ansage.aufruf),
+                                 (text, vorrang, ausgang))
+                self.assertEqual(bool(ansage.ergebnis), ausgang == "gefunden")
+                self.assertEqual(protokoll.called, ausgang == "abgelehnt")
+                # Blieb er still, darf Notification eine offene Freigabe noch ansagen
+                with mock.patch.object(c, "zustand_ordner", return_value=ordner):
+                    self.assertEqual(c._angesagt_pfad("abc").exists(), ausgang != "abgelehnt")
+                # Die Marke allein beendet keine andere offene Freigabe
+                with mock.patch.object(c, "sprechen_lassen") as sprechen, \
+                        mock.patch.object(c, "_GESTARTET", (self.start, 0)):
+                    c._aussprechen(ansage, "freigabe", {"agent_id": "a1"}, "abc")
+                werte_dienst = sprechen.call_args.kwargs
+                self.assertEqual((werte_dienst["abloesen"], werte_dienst["subagent"]),
+                                 (0, False) if ausgang == "abgelehnt" else (self.start, True))
+
+    def test_vorlauf_wie_im_dienst(self):
+        dienst = (SKRIPT.parents[2] / "werkzeuge" / "sprechdienst.py").read_text(encoding="utf-8")
+        self.assertIn(f"\nABLEHNUNG_VORLAUF = {self.c.ABLEHNUNG_VORLAUF}\n", dienst)
+
     def test_wartet_auf_den_neuen_trotz_eines_frueheren(self):
         alt = (_aufruf("toolu_alt", "Bash", self.WERTE, -5), _antwort("toolu_alt", -4))
         neu = json.dumps(_aufruf("toolu_neu", "Bash", self.WERTE)) + "\n"
@@ -638,20 +749,69 @@ class ErgebnisDesAufrufs(unittest.TestCase):
         for agent in ("a2", "../../sitzung", 7):
             self.assertEqual(self._suche(haupt, agent_id=agent), ("keiner", None), agent)
 
+    def test_transkript_eines_subagenten_im_workflow(self):
+        # Das Werkzeug Workflow legt sie eine Ebene tiefer ab (gemessen 31.12.2026)
+        haupt = _aufruf("toolu_haupt", "Bash", self.WERTE)
+        laeufe = self.tmp / "sitzung" / "subagents" / "workflows"
+        zeile = json.dumps(_aufruf("toolu_sub", "Bash", self.WERTE)) + "\n"
+        eingabe = {"transcript_path": str(self.datei), "agent_id": "a1"}
+
+        def ablegen(lauf: str) -> Path:
+            (laeufe / lauf).mkdir(parents=True)
+            pfad = laeufe / lauf / "agent-a1.jsonl"
+            pfad.write_text(zeile, encoding="utf-8")
+            return pfad
+
+        # Die Datei entsteht erst, während der Hook sucht
+        with mock.patch.object(self.c.time, "sleep", side_effect=lambda _s: ablegen("wf_1")):
+            self.assertEqual(self._suche(haupt, warten=5, agent_id="a1"),
+                             ("gefunden", "toolu_sub"))
+        self.assertEqual(self.c.freigabe_transkript(eingabe),
+                         str(laeufe / "wf_1" / "agent-a1.jsonl"))
+        self.assertEqual(self._suche(haupt, agent_id="a2"), ("keiner", None))
+        # Derselbe Name in zwei Läufen: Welcher es ist, bleibt offen
+        ablegen("wf_2")
+        self.assertEqual(self._suche(haupt, agent_id="a1"), ("keiner", None))
+
+    def test_gleicher_aufruf_eines_anderen_subagenten(self):
+        # Er beendete das Warten, und die Kennung des eigenen käme nie nach
+        ordner = self.tmp / "sitzung" / "subagents"
+        ordner.mkdir(parents=True)
+        (ordner / "agent-a2.jsonl").write_text(
+            json.dumps(_aufruf("toolu_sub", "Bash", self.WERTE)) + "\n", encoding="utf-8")
+        eingabe = {"tool_name": "Bash", "tool_input": self.WERTE}
+        for agent, gefunden in (("a1", False), ("a2", True), (None, True)):
+            self.assertEqual(self.c.aufruf_eines_subagenten(
+                str(self.datei), {**eingabe, "transcript_path": str(self.datei),
+                                  "agent_id": agent}), gefunden, agent)
+        # Ebenso ein gleicher im Hauptfaden
+        self.datei.write_text(json.dumps(_aufruf("toolu_haupt", "Bash", self.WERTE)) + "\n",
+                              encoding="utf-8")
+        for agent, ausgang in (("a1", "zeitablauf"), ("a2", "subagent"), (None, "haupt")):
+            self.assertEqual(self.c.transkript_abwarten(
+                {**eingabe, "transcript_path": str(self.datei), "agent_id": agent}, 0),
+                ausgang, agent)
+
     def test_nachreichen_nur_mit_kennung(self):
         ziel = self.tmp / "zustand" / "freigaben" / "spaeter-1"
         eingabe = {"tool_name": "Bash", "tool_input": self.WERTE,
                    "transcript_path": str(self.datei)}
         zwei = [_aufruf("toolu_a", "Bash", self.WERTE, -1), _aufruf("toolu_b", "Bash", self.WERTE)]
         with mock.patch.object(self.c, "zustand_ordner", return_value=self.tmp / "zustand"), \
+                mock.patch.object(self.c, "AUFRUF_NACHWARTEN", 0), \
                 mock.patch.object(self.c, "AUFRUF_SPAETER", 0):
             # Zwei gleiche offene: Welcher es ist, bleibt offen, die Ansage klingt zu Ende
-            for eintraege, kennung in (([], ""), (zwei, ""), (zwei[:1], "toolu_a")):
+            # Schon abgelehnt: Der Dienst braucht die Kennung, um die Ansage zu beenden
+            abgelehnt = [_aufruf("toolu_c", "Bash", self.WERTE, -1),
+                         self._ergebnis_vor("toolu_c", 60, is_error=True)]
+            for eintraege, kennung in (([], ""), (zwei, ""), (abgelehnt, "toolu_c"),
+                                       (zwei[:1], "toolu_a")):
                 self.datei.write_text("".join(json.dumps(e) + "\n" for e in eintraege),
                                       encoding="utf-8")
                 self.assertEqual(self.c.kennung_nachreichen(eingabe, self.start, ziel), kennung)
                 self.assertEqual(ziel.exists(), bool(kennung))
-        self.assertEqual(ziel.read_text(encoding="utf-8"), "toolu_a\n")
+                if kennung:
+                    self.assertEqual(ziel.read_text(encoding="utf-8"), f"{kennung}\n")
         self.assertEqual(sorted(p.name for p in ziel.parent.iterdir() if "spaeter" in p.name),
                          ["spaeter-1"])
 
@@ -660,7 +820,7 @@ class ErgebnisDesAufrufs(unittest.TestCase):
         uhr = iter(range(100))
         with mock.patch.object(self.c.time, "sleep"), \
                 mock.patch.object(self.c.time, "monotonic", side_effect=lambda: next(uhr)), \
-                mock.patch.object(self.c, "aufrufe_der_freigabe", return_value=[]) as lesen:
+                mock.patch.object(self.c, "aufrufe_der_freigabe", return_value={}) as lesen:
             self.assertEqual(self._suche(START, warten=20), ("keiner", None))
         lesen.assert_called_once()
 
@@ -6086,6 +6246,20 @@ class Einrichtung(unittest.TestCase):
         self.assertIn("das es nicht gibt", texte)
         self.assertIn("doppelt", texte)
         self.assertEqual(len(ergebnis["hooks_kern"]), 2)
+
+    def test_pruefen_trennt_unlesbar_von_nichts_eingetragen(self):
+        # Die Mac-App behält bei null Kern und Stimme; bei [] nimmt sie ihre eigenen
+        self.assertFalse(self.settings.exists())
+        self.assertEqual(self._json("pruefen")[1]["hooks_kern"], [])
+        self._schreiben({})
+        self.assertEqual(self._json("pruefen")[1]["hooks_kern"], [])
+        for inhalt in (b"", b'{"hooks": ', b"[]", b"\xff"):
+            with self.subTest(inhalt=inhalt):
+                self.settings.write_bytes(inhalt)
+                rc, ergebnis = self._json("pruefen")
+                self.assertEqual((rc, ergebnis["hooks_kern"]), (1, None))
+                erste = ergebnis["zeilen"][0]
+                self.assertEqual((erste["bereich"], erste["stufe"]), ("Hooks", "fehler"))
 
     def test_pruefen_meldet_voicemill_daneben(self):
         # Beide Hook-Skripte lesen beide Marken: eingetragen nebeneinander spräche jede Antwort

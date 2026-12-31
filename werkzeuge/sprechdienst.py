@@ -75,7 +75,8 @@ Aufbau:
       und trifft nur ihn (_erledigen). Ohne gefundenes Ergebnis spielt er wie sonst zu Ende.
       --nur-erfolg übergeht ein Ergebnis mit Fehler: Einen Plan beendet T3 Code sofort so, lange
       vor der Entscheidung. --ergebnis-ab MS übergeht ein Ergebnis von vor MS: Bei einer Freigabe
-      gehört es zu einem früheren gleichen Befehl und kam nur verspätet ins Transkript.
+      gehört es zu einem früheren gleichen Befehl und kam nur verspätet ins Transkript. Ein Fehler
+      zählt schon ABLEHNUNG_VORLAUF davor: Claude Code hat den Befehl dann selbst abgelehnt.
       --kennung-aus DATEI statt --bis-ergebnis: Der Aufrufer kennt ID noch nicht und schreibt sie
       nach DATEI, sobald er sie hat. Claude Code legt einen Aufruf erst mit dem Ende der ganzen
       Antwort im Transkript ab (gemessen 24.12.2026 mit 2.1.356), die Freigabe klingt da schon.
@@ -267,8 +268,9 @@ Protokoll: eine JSON-Zeile je Verbindung, eine JSON-Zeile als Antwort.
     "ergebnis_datei" und "ergebnis_id" wirken nur zusammen und nicht mit "liefern": Steht in der
     Datei das Ergebnis dieses Werkzeugaufrufs (--bis-ergebnis), endet der Auftrag mit grund
     abgeloest und "erledigt": true; "nur_erfolg" lässt ein Ergebnis mit is_error nicht zählen,
-    "ergebnis_ab" (Epoch-ms, 0 aus) keines von davor. Statt "ergebnis_id" geht "kennung_datei":
-    Der Dienst liest die Kennung dort, sobald sie dasteht (--kennung-aus).
+    "ergebnis_ab" (Epoch-ms, 0 aus) keines von davor, einen Fehler ab ABLEHNUNG_VORLAUF davor.
+    Statt "ergebnis_id" geht "kennung_datei": Der Dienst liest die Kennung dort, sobald sie
+    dasteht (--kennung-aus).
     "verlauf_kennung" nennt den Eintrag im Verlauf, in dem der Dienst vermerkt, dass der Auftrag
     ungehört verfiel; eine Kennung, die keine ist, übergeht er.
     Unter Windows trägt jede Anfrage zusätzlich "token" aus der Adressdatei.
@@ -956,6 +958,10 @@ ZWISCHEN_HOECHSTENS = 20
 # 0,12 s nach der Antwort (gemessen 23.12.2026)
 ERGEBNIS_TAKT = 0.1
 ERGEBNIS_FENSTER = 2 * 1024 * 1024
+# So viele Sekunden vor --ergebnis-ab zählt ein Ergebnis mit Fehler schon: Claude Code lehnt manche
+# Befehle selbst ab und ruft den Hook freigabe erst 0,05 bis 0,07 s danach auf (gemessen
+# 31.12.2026). Wie im Hook-Skript, ein Test hält beide gleich
+ABLEHNUNG_VORLAUF = 0.3
 KENNUNG_MUSTER = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,199}")  # --kennung-aus, wie im Hook-Skript
 # Pegel eines Zwischensatzes (_angleichen): Ziel in dB gegen die Lautheit der Aufnahme der Stimme,
 # und die größte Korrektur nach oben und unten. Gemessen am 22.12.2026 an neun Stimmen mit je 16
@@ -1554,7 +1560,8 @@ class ErgebnisLeser:
     """Sucht im Transkript einer Sitzung (eine JSON-Zeile je Eintrag) das Ergebnis des
     Werkzeugaufrufs kennung (--bis-ergebnis). Der erste Aufruf von lesen sieht die letzten
     ERGEBNIS_FENSTER Bytes, jeder weitere nur, was dazukam. Die Kennung im Aufruf selbst oder in
-    einem Text zählt nicht, mit ab_ms (--ergebnis-ab) auch kein Ergebnis von davor."""
+    einem Text zählt nicht, mit ab_ms (--ergebnis-ab) auch kein Ergebnis von davor, außer einem
+    Fehler ab ABLEHNUNG_VORLAUF davor."""
 
     def __init__(self, pfad: str, kennung: str, ab_ms: int = 0):
         self.pfad = pfad
@@ -1596,11 +1603,11 @@ class ErgebnisLeser:
         for block in inhalt:
             if (isinstance(block, dict) and block.get("type") == "tool_result"
                     and block.get("tool_use_id") == self.kennung
-                    and self._neu_genug(eintrag)):
+                    and self._neu_genug(eintrag, bool(block.get("is_error")))):
                 return "fehler" if block.get("is_error") else "erfolg"
         return ""
 
-    def _neu_genug(self, eintrag: dict) -> bool:
+    def _neu_genug(self, eintrag: dict, fehler: bool) -> bool:
         """Mit ab_ms zählt ein Eintrag ohne lesbaren Zeitstempel nicht: Im Zweifel klingt die
         Ansage zu Ende."""
         if not self.ab_ms:
@@ -1610,7 +1617,8 @@ class ErgebnisLeser:
                 str(eintrag.get("timestamp")).replace("Z", "+00:00"))
         except ValueError:
             return False
-        return zeit.timestamp() * 1000 >= self.ab_ms
+        vorlauf = ABLEHNUNG_VORLAUF * 1000 if fehler else 0
+        return zeit.timestamp() * 1000 >= self.ab_ms - vorlauf
 
 
 @dataclass
@@ -5484,7 +5492,8 @@ def main() -> int:
                              "nicht")
     parser.add_argument("--ergebnis-ab", type=int, default=0, metavar="MS",
                         help="mit --bis-ergebnis: nur ein Ergebnis ab MS (Epoch-Millisekunden) "
-                             "beendet den Auftrag, etwa ab dem Start des Hooks")
+                             "beendet den Auftrag, etwa ab dem Start des Hooks; eines mit Fehler "
+                             f"schon ab {ABLEHNUNG_VORLAUF} s davor")
     parser.add_argument("--verlauf-kennung", default="", metavar="ID",
                         help="Eintrag im Verlauf des Hook-Skripts, den der Dienst als verpasst "
                              "vermerkt, wenn der Auftrag in einer Pause verfällt")

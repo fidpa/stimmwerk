@@ -216,9 +216,12 @@ Eine Freigabe aus einem Subagenten steht nie dort, sondern in dessen eigenem Tra
 wartet nicht weiter, sobald der Aufruf dort steht. Steht dort nur ein früherer gleicher, wartet
 sie noch höchstens eine halbe Sekunde auf ihren eigenen. Am 07.12.2026 kamen 156 von 163
 gesprochenen Freigaben aus Subagenten, und jede wartete bis dahin die vollen drei Sekunden.
-PermissionRequest kommt nur, wenn wirklich ein Dialog erscheint: Im Modus `auto` blieben sechs
-Befehle, die ohne Dialog liefen, ohne Aufruf. Eine unbeantwortete Rückfrage lief nach über zwei
-Minuten nicht von selbst weiter. Notification löst Claude Code aus, wenn eine
+Nennt Claude Code den Subagenten (`agent_id`), zählt nur dessen eigenes Transkript, auch das eines
+Workflows (`<sitzung>/subagents/workflows/<lauf>/agent-*.jsonl`).
+PermissionRequest kommt nicht für Befehle, die ohne Dialog laufen: Im Modus `auto` blieben sechs
+davon ohne Aufruf. Es kommt aber auch für Befehle, die Claude Code selbst ablehnt. Eine
+unbeantwortete Rückfrage lief nach über zwei Minuten nicht von selbst weiter.
+Notification löst Claude Code aus, wenn eine
 Freigabe rund sechs Sekunden wartet; im Terminal schiebt jede Taste die Frist auf, in Oberflächen
 auf Basis des Agent SDK nicht
 ([Hook-Doku](https://code.claude.com/docs/en/hooks.md#notification)). Ist nur Notification
@@ -423,6 +426,13 @@ Dienst es nicht, klingt die Ansage zu Ende.
   wenn sie eine Marke
   voranstellt. Jeder Aufruf gehört zu höchstens einer Freigabe (Ordner `freigaben` neben
   `modus`), damit eine offene nicht mit dem Ende eines gleichen, früheren Befehls verstummt.
+- **Schon abgelehnte Befehle** sagt `freigabe` nicht an, dort wartet niemand auf dich. Claude Code
+  lehnt manche selbst ab, etwa mit seiner Prüfung von Löschbefehlen, und ruft den Hook danach
+  trotzdem auf (vom 25. bis 31.12.2026 bei 59 von 235 Freigaben, 0,05 bis 0,07 Sekunden später).
+  Ein Fehler, der höchstens 0,3 Sekunden vor dem Start des Hooks entstand, zählt deshalb als
+  Ergebnis dieses Befehls. Kommt er erst nach dem Blick des Hooks ins Transkript, beendet der
+  Dienst die Ansage. Eine Marke davor klingt trotzdem. In `wiedergabe.log` steht dann „Freigabe
+  nicht angesagt“.
 - **Grenzen** wie bei `--abloesen`: nur, wo der Dienst selbst spielt, nie über `--liefern`.
 
 **Stummschalter für alle Sitzungen:** `/sprechen stumm` in irgendeiner Sitzung legt die Datei
@@ -1398,7 +1408,8 @@ ebenfalls ein Hinweis; `eintragen` ergänzt ihn.
 
 Fehlt etwas, steht `FEHLER:` in der Zeile, und der Befehl endet mit Exit 1; `Hinweis:` ändert den
 Exit-Code nicht. `pruefen --json` gibt dasselbe als eine JSON-Zeile aus, mit `zeilen` (Bereich,
-Stufe, Text), `kern` (dieses Skript) und `hooks_kern` (die Skripte, die `settings.json` aufruft).
+Stufe, Text), `kern` (dieses Skript) und `hooks_kern` (die Skripte, die `settings.json` aufruft; leer ohne
+Einträge oder ohne Datei, `null`, wenn die Datei nicht lesbar ist).
 Grenze: Hooks in den Einstellungen eines Projekts (`.claude/settings.json`) und in
 `settings.local.json` liest `pruefen` nicht; stehen sie nur dort, meldet er sie als fehlend.
 
@@ -1420,7 +1431,8 @@ Glieder. Der Hook gibt ihm eine Kennung mit (Umgebung `SPRECHEN_KETTE`, an den D
 
 - **`wiedergabe.log`:** eine Zeile `Kette:` des Hooks (stdin gelesen, Warten auf das Transkript
   samt Ausgang, Übergabe, bei einer Freigabe mit `aufruf`, ob der Hook ihren Aufruf fand:
-  `gefunden`, `spaeter`, `keiner`, `mehrere` oder `marke`; nach `spaeter` folgt eine Zeile
+  `gefunden`, `spaeter`, `keiner`, `mehrere` oder `marke`; `abgelehnt` steht dort nur, wenn eine
+  Marke davor klang, sonst fehlt die Zeile `Kette:`; nach `spaeter` folgt eine Zeile
   `nachgereicht`; dazu `permission_mode`, der Modus der Sitzung), bei Gerätewahl eine des
   Hintergrundprozesses
   (Gerätewahl samt Art `wahl`: `sofort`, `alle` oder `frist`, Warten auf `wiedergabe.lock`, Aufruf

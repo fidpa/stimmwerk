@@ -19,7 +19,8 @@ Usage:
                {"ereignis": "fertig"} oder {"ereignis": "fehler", "meldung": TEXT}
 
 Exit-Codes: 0 vollständig oder fertig geladen, 1 Fehler (ohne Netz, zu wenig Platz, Download
-gescheitert), 2 falscher Aufruf, 3 pruefen: es fehlt etwas.
+gescheitert, Empfänger der Ausgabe weg), 2 falscher Aufruf, 3 pruefen: es fehlt etwas,
+130 abgebrochen (Strg-C, „Abbrechen“ in der Mac-App).
 
 Hugging Face setzt eine abgebrochene Datei nicht fort (huggingface_hub#4196): Wer laden
 abbricht, lädt die angefangene Datei beim nächsten Mal neu. Reste davon (*.incomplete) räumt
@@ -308,5 +309,10 @@ def main() -> int:
 if __name__ == "__main__":
     try:
         sys.exit(main())
+    # os._exit statt sys.exit: Python wartete beim Beenden auf die Threads von huggingface_hub, und
+    # der Download liefe weiter, bis die 3 GB da sind (gemessen am 31.12.2026). Nichts geht
+    # verloren: Ausgabe.melden schreibt jede Zeile sofort, die Sperre löst das System
     except KeyboardInterrupt:
-        sys.exit(130)
+        os._exit(130)
+    except BrokenPipeError:  # die App ist beendet
+        os._exit(1)

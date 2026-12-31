@@ -56,7 +56,8 @@ class Aktionen(unittest.TestCase):
             bau = subprocess.run(
                 ["xcrun", "swiftc", "-parse-as-library", "-o", str(programm),
                  *(str(QUELLEN / f"{datei}.swift") for datei in
-                   ("Aktionen", "AktionenAblauf", "Kern", "Kennung", "Texte", "Vorlesen")),
+                   ("Aktionen", "AktionenAblauf", "Beenden", "Kern", "Kennung", "Texte",
+                    "Vorlesen")),
                  str(REPO / "tests" / "aktionen_pruefung.swift")],
                 capture_output=True, text=True, encoding="utf-8", timeout=300)
             self.assertEqual(bau.returncode, 0, bau.stderr)

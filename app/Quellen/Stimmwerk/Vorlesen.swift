@@ -37,6 +37,7 @@ final class Vorleser: NSObject {
     @objc func vorlesen(_ brett: NSPasteboard, userData: String?,
                         error: AutoreleasingUnsafeMutablePointer<NSString>) {
         fokus.vormerken()
+        Beenden.benutzt = true
         AuswahlStand.geteilt.aktionBeginnt()
         let text = brett.string(forType: .string) ?? ""
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {

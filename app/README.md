@@ -88,6 +88,9 @@ ausreden lassen“, die Pause bei Mikrofon, „Nur mit Kopfhörer sprechen“, d
 auf, ebenso für markierten Text, sonst den Kern im Bundle. Von den Aktionen für Kurzbefehle gilt das nur für „Mit Stimmwerk
 sprechen“; die übrigen starten keinen Dienst und nehmen immer den Kern im Bundle. Einrichten und Entfernen betreffen immer die Einträge der App. Den Kern startet sie mit
 einem `PATH` ohne Homebrew (`/usr/bin:/bin:/usr/sbin:/sbin`) und nur den Variablen, die er braucht.
+Ist `settings.json` nicht lesbar (`hooks_kern` ist dann `null`) oder scheitert `pruefen`, behält die App
+Kern, Stimme und Tempo, und die Statuszeile heißt „Gesprächsmodus nicht prüfbar“, mit dem Grund im
+Tooltip. Beim nächsten Öffnen des Menüs prüft sie noch einmal.
 
 **Stimme und Tempo:** Die App liest beide beim Start aus den Zeilen von `pruefen --json`
 (Bereich `Variable`). Das Häkchen steht auf dem Wert, mit dem der Stop-Hook läuft; nach einer Wahl
@@ -247,6 +250,12 @@ anderen Programme wären beim Sprechen dann stumm statt leiser. Die Berechtigung
 Systemeinstellungen unter Datenschutz & Sicherheit. Endet die App, endet der Tap mit ihr.
 Protokoll: `~/Library/Logs/stimmwerk/daempfen.log`.
 
+Der Eintrag heißt „Dämpfen gestört, siehe Protokoll“, wenn ein Aufruf an Core Audio länger als eine Minute
+läuft, wenn Core Audio den Tap ablehnt oder wenn die Wache dreimal hintereinander endet, ohne dazwischen
+eine Minute gelaufen zu sein. Einen abgelehnten Tap versucht die App beim nächsten Sprechen und nach einem
+Wechsel des Ausgabegeräts noch einmal, die Wache startet erst nach Aus- und wieder Einschalten neu.
+Geprüft mit nachgebautem Core Audio von `tests/test_app_fehler.py`.
+
 **Mit SoundSource** von Rogue Amoeba geht ein Tap nicht: SoundSource spielt den Ton aller
 Programme selbst aus, auch die Stimme von Stimmwerk, und ein Tap dämpfte sie mit. Solange es
 läuft, stellt die Wache deshalb beim Sprechen die Regler anderer Programme in SoundSource leiser
@@ -296,8 +305,10 @@ solche Pfade ebenfalls ab.
 |---|---|
 | `main.swift` | Start |
 | `Menue.swift` | Symbol, Menü, Wahl des Kerns |
-| `Einrichtung.swift` | Fenster in fünf Schritten (SwiftUI) |
-| `Kern.swift` | Aufrufe des Kerns, Umgebung |
+| `Einrichtung.swift` | Fenster in fünf Schritten (SwiftUI). Geprüft von `tests/test_app_fehler.py` |
+| `Kern.swift` | Aufrufe des Kerns, Umgebung, Antwort von `pruefen` zum Kern der Hooks |
+| `Beenden.swift` | ob macOS die App nach einer Aktion schließen darf. Geprüft von `tests/test_app_fehler.py` |
+| `Dialog.swift` | modale Fenster, ohne die Hauptwarteschlange anzuhalten |
 | `Zustand.swift` | Zustandsdatei, Stummschalter, Status über den Socket |
 | `Tastenkuerzel.swift`, `TastenkuerzelFenster.swift` | systemweite Tastenkürzel: Anmeldung, Belegung und Prüfung; das Fenster dazu (SwiftUI). Geprüft von `tests/test_tastenkuerzel_app.py` |
 | `Aktionen.swift`, `AktionenAblauf.swift` | Aktionen für Kurzbefehle: Titel, Angaben und Kennungen; Aufruf des Kerns, Fehler und Abbruch. Geprüft von `tests/test_aktionen_app.py` |
@@ -324,7 +335,20 @@ festlegen“. Welchen Befehl des Kerns jede aufruft, steht in der Tabelle oben.
 
 Startet die Aktion „Mit Stimmwerk sprechen“ die App erst, wartet sie bis zu 60 Sekunden, bis Kern,
 Stimme und Tempo bestimmt sind (`Kennung.aktionKernFrist`). Das Einrichtungsfenster bleibt bei einem
-solchen Start zu und erscheint beim nächsten.
+solchen Start zu. Es erscheint, sobald jemand die laufende App selbst öffnet, sonst beim nächsten Start.
+
+Eine App, die eine Aktion gestartet hat, bittet `linkd` 30 Sekunden nach der letzten Aktion per
+AppleEvent, sich zu beenden. Die App folgt dem, außer sie wurde seit dem Start selbst benutzt: Menü,
+Klick auf das Symbol, Tastenkürzel, „Mit Stimmwerk vorlesen“ oder noch einmal geöffnet
+(`Beenden.swift`). Jede Ablehnung steht im Systemprotokoll:
+`log show --last 1h --predicate 'subsystem == "io.github.fidpa.stimmwerk"'`. Gemessen am
+31.12.2026 unter macOS 27.3; dokumentiert ist das Verhalten von `linkd` nicht, und unter macOS 15 und
+26 ist es nicht geprüft.
+
+`prozent` in „Stimmwerk-Lautstärke festlegen“ hat keinen festen Bereich (`inclusiveRange`). Mit ihm fragt
+macOS bei einem Wert über 100 nach, und ein Kurzbefehl ohne jemanden am Mac wartet; so meldet die Aktion
+den Fehler sofort. Die Angabe ist deshalb ein Zahlenfeld: Ein Regler ohne Bereich geht von 0 bis 1 und
+zeigt 30 als „3.000 %“. `bundle_pruefen.py` lehnt Bereich und Regler ab.
 
 `swiftc` schreibt die festen Werte der Aktionen heraus, `appintentsmetadataprocessor` macht daraus
 `Contents/Resources/Metadata.appintents`. Deshalb stehen Titel und Vorgaben in `Aktionen.swift` und

@@ -10,6 +10,9 @@ enum Texte {
     // Menü
     static let dienstAus = "Dienst aus, startet mit der ersten Antwort"
     static let dienstLaedt = "Dienst lädt das Modell"
+    /// Statuszeile, wenn offen ist, welche Installation Claude Code aufruft; der Grund steht im
+    /// Tooltip
+    static let hooksUnbekannt = "Gesprächsmodus nicht prüfbar"
     static let dienstBereit = "Dienst bereit"
     static let dienstSpricht = "Dienst spricht"
     /// Statuszeile mit dem Projekt der Antwort, die gerade klingt: „Dienst spricht: Notizen“
@@ -330,10 +333,11 @@ enum Texte {
     static let daempfungHilfe = "Wie laut andere Programme bleiben, während Stimmwerk spricht"
     static let daempfenKernZuAlt = "Die eingetragene Installation kennt das Dämpfen anderer Töne "
         + "noch nicht. Aktualisiere sie oder stelle im Gesprächsmodus auf die App um."
-    /// Hinweis am Eintrag, wenn die Wache wiederholt endet oder Core Audio nicht antwortet
+    /// Hinweis am Eintrag, wenn die Wache wiederholt endet oder Core Audio nicht antwortet oder das
+    /// Dämpfen ablehnt
     static let daempfenGestoert = "Dämpfen gestört, siehe Protokoll"
-    static let daempfenGestoertHilfe = "Die Wache endete mehrmals, Core Audio antwortet nicht, "
-        + "oder die Kurzbefehle für SoundSource scheitern wiederholt. Das Protokoll steht in "
+    static let daempfenGestoertHilfe = "Die Wache endete mehrmals, Core Audio antwortet nicht "
+        + "oder lehnt das Dämpfen ab, oder die Kurzbefehle für SoundSource scheitern wiederholt. Das Protokoll steht in "
         + "~/Library/Logs/stimmwerk/daempfen.log; Aus- und wieder Einschalten startet neu."
     /// Hinweis am Eintrag, solange SoundSource läuft und die Wache nicht über SoundSource dämpft:
     /// ein älterer Kern, der die Kurzbefehle nicht kennt, oder Live-Aktivitäten für Kurzbefehle

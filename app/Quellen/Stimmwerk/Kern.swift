@@ -101,6 +101,54 @@ struct Lauf {
     }
 }
 
+/// Was pruefen --json darüber sagt, welche Installationen die Hooks in settings.json aufrufen
+enum HookStand: Equatable {
+    /// Hook-Skripte; leer, wenn nichts eingetragen ist
+    case bekannt([String])
+    /// settings.json ist nicht lesbar, oder pruefen scheiterte, mit dem Grund. Das ist etwas
+    /// anderes als „nichts eingetragen“: Es gilt weiter, was vorher galt
+    case unbekannt(String)
+
+    init(_ lauf: Lauf) {
+        let json = lauf.json
+        if let hooks = json["hooks_kern"] as? [String] {
+            self = .bekannt(hooks)
+            return
+        }
+        let zeilen = json["zeilen"] as? [[String: Any]] ?? []
+        let grund = zeilen.first {
+            $0["bereich"] as? String == "Hooks" && $0["stufe"] as? String == "fehler"
+        }?["text"] as? String
+        self = .unbekannt(grund ?? lauf.meldung)
+    }
+
+    var grund: String? {
+        if case .unbekannt(let grund) = self { return grund }
+        return nil
+    }
+
+    /// Kern, der spricht: der eine, auf den die Hooks zeigen, sonst der im Bundle; ist es
+    /// unbekannt, bleibt der bisherige
+    func kern(bisher: Kern) -> Kern {
+        guard case .bekannt(let hooks) = self else { return bisher }
+        return hooks.count == 1 ? (Kern.zuSkript(hooks[0]) ?? .bundle) : .bundle
+    }
+
+    /// Ob Stimme und Tempo aus derselben Antwort gelten. Bei unlesbarer settings.json stehen dort nur
+    /// die aus der Einstellungsdatei; die sind besser als der Standard, aber nicht besser als schon
+    /// gelesene. Ohne Zeilen steht dort nichts, und eine Wahl im Menü bleibt
+    func einstellungenGelten(_ json: [String: Any], gelesen: Bool) -> Bool {
+        grund == nil || !gelesen && json["zeilen"] != nil
+    }
+
+    /// Ob das Fenster der Einrichtung von selbst aufgeht: beim ersten Mal ohne eingetragene Hooks.
+    /// Hat eine Aktion die App gestartet, sieht der Nutzer gerade nicht hin; dann erst, wenn er die
+    /// App selbst öffnet
+    func einrichtungFaellig(gezeigt: Bool, aktionGerufen: Bool, geoeffnet: Bool) -> Bool {
+        self == .bekannt([]) && !gezeigt && (!aktionGerufen || geoeffnet)
+    }
+}
+
 enum Aufruf {
     /// Prozess im Hintergrund laufen lassen; fertig kommt auf der Schlange auf, sonst auf dem
     /// Hauptthread. eingabe geht an stdin, gestartet kommt direkt nach dem Start

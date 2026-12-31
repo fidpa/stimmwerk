@@ -47,8 +47,15 @@ final class EinrichtungsModell: ObservableObject {
     @Published var meldung = ""
     @Published var arbeitet = false
     @Published var behalten = false
-    private var pruefwert = ""
-    private var pruefwertUmstellen = ""
+    /// Der letzte Plan kam ohne Prüfwert zurück; das Fenster bietet dann „Erneut versuchen“
+    @Published private(set) var planFehlt = false
+    /// Prüfwerte zum gezeigten Plan. Leer sperren sie die Knöpfe: Der Kern schriebe mit einem
+    /// leeren Wert ungeprüft
+    @Published private(set) var pruefwert = ""
+    @Published private(set) var pruefwertUmstellen = ""
+    /// Anfragen nach dem Plan, gezählt, und die jüngste, deren Antwort gilt
+    private var planAnfrage = 0
+    private var planStand = 0
 
     func macPruefen() {
         let pfad = Bundle.main.bundlePath
@@ -130,12 +137,23 @@ final class EinrichtungsModell: ObservableObject {
 
     /// Plan holen, ohne zu schreiben; bei einer anderen Installation auch den Plan mit
     /// --umstellen, damit der Nutzer sieht, was das ändert. nachFehler lässt die Meldung eines
-    /// gescheiterten Eintragens stehen
+    /// gescheiterten Eintragens stehen. Antworten können sich überholen: Es gilt nur eine, deren
+    /// Schalter noch so stehen und nach der keine jüngere kam
     func planHolen(nachFehler: Bool = false) {
         if !nachFehler { meldung = "" }
-        Aufruf.starten(kern.prozess(kern.hookSkript, ["eintragen"] + optionen + ["--json"])) { lauf in
+        planFehlt = false
+        pruefwert = ""
+        pruefwertUmstellen = ""
+        planAnfrage += 1
+        let anfrage = planAnfrage, eingabe = optionen
+        Aufruf.starten(kern.prozess(kern.hookSkript, ["eintragen"] + eingabe + ["--json"])) { lauf in
+            guard eingabe == self.optionen, anfrage > self.planStand else { return }
+            self.planStand = anfrage
+            // Eine ältere Antwort zu denselben Schaltern kann schon einen Fehler gemeldet haben
+            if !nachFehler { self.meldung = "" }
             let json = lauf.json
             self.pruefwert = json["pruefwert"] as? String ?? ""
+            self.planFehlt = self.pruefwert.isEmpty
             self.plan = Self.zeilen(json)
             let konflikte = json["konflikte"] as? [String] ?? []
             self.konflikt = konflikte.contains { $0.contains("andere Installation") }
@@ -146,10 +164,18 @@ final class EinrichtungsModell: ObservableObject {
             }
             if self.konflikt {
                 let p = self.kern.prozess(self.kern.hookSkript,
-                                          ["eintragen"] + self.optionen + ["--umstellen", "--json"])
+                                          ["eintragen"] + eingabe + ["--umstellen", "--json"])
                 Aufruf.starten(p) { lauf in
-                    self.pruefwertUmstellen = lauf.json["pruefwert"] as? String ?? ""
+                    guard eingabe == self.optionen, anfrage == self.planStand else { return }
                     self.planUmstellen = Self.zeilen(lauf.json)
+                    // Auch mit Konflikten kommt ein Prüfwert, umstellen ließe sich trotzdem nicht
+                    if lauf.rc == 0, let wert = lauf.json["pruefwert"] as? String, !wert.isEmpty {
+                        self.pruefwertUmstellen = wert
+                        return
+                    }
+                    self.planFehlt = true
+                    let konflikte = lauf.json["konflikte"] as? [String] ?? []
+                    self.meldung = konflikte.isEmpty ? lauf.meldung : konflikte.joined(separator: "\n")
                 }
             }
         }
@@ -164,10 +190,12 @@ final class EinrichtungsModell: ObservableObject {
     }
 
     func eintragen(umstellen: Bool) {
+        let wert = umstellen ? pruefwertUmstellen : pruefwert
+        guard !arbeitet, !wert.isEmpty else { return }
         arbeitet = true
         meldung = ""
         let argumente = ["eintragen"] + optionen + (umstellen ? ["--umstellen"] : [])
-            + ["--anwenden", umstellen ? pruefwertUmstellen : pruefwert, "--json"]
+            + ["--anwenden", wert, "--json"]
         Aufruf.starten(kern.prozess(kern.hookSkript, argumente)) { lauf in
             self.arbeitet = false
             let json = lauf.json
@@ -193,6 +221,7 @@ final class EinrichtungsModell: ObservableObject {
 struct EinrichtungsAnsicht: View {
     @ObservedObject var modell: EinrichtungsModell
     let schliessen: () -> Void
+    static let groesse = NSSize(width: 560, height: 500)
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -204,16 +233,23 @@ struct EinrichtungsAnsicht: View {
                 }
             }
             Divider()
-            Group {
-                switch modell.schritt {
-                case 0: macPruefen
-                case 1: modelle
-                case 2: hoerprobe
-                case 3: gespraechsmodus
-                default: fertig
+            // Mit offener Änderung oder einer zweiten Installation ist der Inhalt höher als das
+            // Fenster; Kopf und Knöpfe darunter bleiben dann stehen
+            ScrollView {
+                Group {
+                    switch modell.schritt {
+                    case 0: macPruefen
+                    case 1: modelle
+                    case 2: hoerprobe
+                    case 3: gespraechsmodus
+                    default: fertig
+                    }
                 }
+                .frame(maxWidth: .infinity, alignment: .topLeading)
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .frame(maxHeight: .infinity)
+            // Jeder Schritt beginnt oben
+            .id(modell.schritt)
             Divider()
             HStack {
                 if modell.schritt > 0 && modell.schritt < 4 {
@@ -222,7 +258,9 @@ struct EinrichtungsAnsicht: View {
                 Spacer()
                 if modell.schritt == 4 {
                     Button(Texte.schliessen, action: schliessen).keyboardShortcut(.defaultAction)
-                } else if modell.schritt < 3 {
+                } else if modell.schritt == 3 {
+                    gespraechsmodusKnoepfe
+                } else {
                     Button(Texte.weiter) { weiter() }
                         .keyboardShortcut(.defaultAction)
                         .disabled(!weiterMoeglich)
@@ -230,7 +268,7 @@ struct EinrichtungsAnsicht: View {
             }
         }
         .padding(20)
-        .frame(width: 560, height: 400)
+        .frame(width: Self.groesse.width, height: Self.groesse.height)
         .onAppear { modell.macPruefen() }
     }
 
@@ -337,22 +375,26 @@ struct EinrichtungsAnsicht: View {
             }
             if !modell.meldung.isEmpty {
                 zeile(false, modell.meldung)
-                if modell.plan.isEmpty && !modell.konflikt {
+                if modell.planFehlt {
                     Button(Texte.erneut) { modell.planHolen() }
                 }
             }
             if modell.konflikt {
                 Text(Texte.andereInstallation).fixedSize(horizontal: false, vertical: true)
-                HStack {
-                    Button(Texte.behalten) { modell.behaltenWaehlen() }
-                    Button(Texte.umstellen) { modell.eintragen(umstellen: true) }
-                        .disabled(modell.arbeitet)
-                }
-            } else {
-                Button(Texte.eintragen) { modell.eintragen(umstellen: false) }
-                    .keyboardShortcut(.defaultAction)
-                    .disabled(modell.arbeitet || !modell.meldung.isEmpty && modell.plan.isEmpty)
             }
+        }
+    }
+
+    /// In der Fußzeile, damit sie auch bei langem Inhalt zu sehen sind
+    @ViewBuilder private var gespraechsmodusKnoepfe: some View {
+        if modell.konflikt {
+            Button(Texte.behalten) { modell.behaltenWaehlen() }
+            Button(Texte.umstellen) { modell.eintragen(umstellen: true) }
+                .disabled(modell.arbeitet || modell.pruefwertUmstellen.isEmpty)
+        } else {
+            Button(Texte.eintragen) { modell.eintragen(umstellen: false) }
+                .keyboardShortcut(.defaultAction)
+                .disabled(modell.arbeitet || modell.pruefwert.isEmpty)
         }
     }
 
@@ -381,7 +423,7 @@ final class EinrichtungsFenster {
         }
         let modell = EinrichtungsModell()
         modell.erledigt = erledigt
-        let fenster = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 560, height: 400),
+        let fenster = NSWindow(contentRect: NSRect(origin: .zero, size: EinrichtungsAnsicht.groesse),
                                styleMask: [.titled, .closable], backing: .buffered, defer: false)
         fenster.title = Texte.fensterTitel
         fenster.isReleasedWhenClosed = false
@@ -389,8 +431,11 @@ final class EinrichtungsFenster {
             rootView: EinrichtungsAnsicht(modell: modell) { [weak self] in self?.schliessen() })
         fenster.center()
         NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification,
-                                               object: fenster, queue: .main) { [weak self] _ in
-            modell.ladenAbbrechen()
+                                               object: fenster, queue: .main) {
+            [weak self, weak modell] _ in
+            // Schwach, weil der Beobachter bleibt: Sonst läge jedes geschlossene Modell bis zum
+            // Ende der App im Speicher
+            modell?.ladenAbbrechen()
             self?.fenster = nil
         }
         self.fenster = fenster

@@ -123,8 +123,11 @@ struct LautstaerkeSetzen: AppIntent {
     static let description = IntentDescription(
         "Legt fest, wie laut Stimmwerk auf diesem Mac spricht. Die Lautstärke des Macs bleibt, wie sie ist.")
 
-    // Double, weil es den Regler für Int nicht gibt
-    @Parameter(title: "Prozent", default: 50, controlStyle: .slider, inclusiveRange: (0, 100))
+    // Ohne inclusiveRange: Mit Bereich fragt macOS bei einem Wert außerhalb nach, und der Kurzbefehl
+    // wartet; so meldet AktionenAblauf den Fehler sofort. Ein Zahlenfeld, weil ein Regler ohne
+    // Bereich von 0 bis 1 geht und aus 30 „3.000 %“ macht (gesehen unter macOS 27.3). Double bleibt:
+    // Am Typ hängen angelegte Kurzbefehle. app/bundle_pruefen.py lehnt Bereich und Regler ab
+    @Parameter(title: "Prozent", default: 50, controlStyle: .field)
     var prozent: Double
 
     static var parameterSummary: some ParameterSummary {

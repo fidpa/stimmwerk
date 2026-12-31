@@ -19,11 +19,13 @@ name: app
 on:
   pull_request:
     paths: [app/**, werkzeuge/**, integrationen/**, stimmen/**, sprechen.sh, requirements.txt,
-            tests/*tastenkuerzel*, tests/*aktionen*, .github/workflows/app.yml]
+            tests/*tastenkuerzel*, tests/*aktionen*, tests/*app_fehler*, tests/daempfer_pruefung.swift,
+            .github/workflows/app.yml]
   push:
     branches: [main]
     paths: [app/**, werkzeuge/**, integrationen/**, stimmen/**, sprechen.sh, requirements.txt,
-            tests/*tastenkuerzel*, tests/*aktionen*, .github/workflows/app.yml]
+            tests/*tastenkuerzel*, tests/*aktionen*, tests/*app_fehler*, tests/daempfer_pruefung.swift,
+            .github/workflows/app.yml]
   workflow_dispatch:
   workflow_call:
     inputs:
@@ -65,6 +67,10 @@ jobs:
       # Ebenso; der Kern ist ein Ersatz, nichts spricht oder schaltet
       - name: Aktionen für Kurzbefehle prüfen
         run: python3 -m unittest -v tests.test_aktionen_app
+
+      # Ebenso; kein Fenster kommt auf den Bildschirm
+      - name: Einrichtung, Kernwahl und Beenden prüfen
+        run: python3 -m unittest -v tests.test_app_fehler
 
       - name: Bauen und prüfen
         env:

@@ -2494,6 +2494,20 @@ class Ergebnis(unittest.TestCase):
             leser = self.s.ErgebnisLeser(str(self.datei), self.ID, ab)
             self.assertEqual(leser.lesen(), erwartet, zeit)
 
+    def test_ablehnung_kurz_vor_der_freigabe_zaehlt(self):
+        # Claude Code lehnt den Befehl selbst ab und ruft den Hook erst danach auf. Der Hook sieht
+        # die Ablehnung nicht immer, sie kommt womöglich erst nach ihm ins Transkript
+        ab = 1766500000000  # 2025-12-23T14:26:40Z
+        for zeit, fehler, erwartet in (("2025-12-23T14:26:39.940Z", True, "fehler"),
+                                       ("2025-12-23T14:26:39.700Z", True, "fehler"),
+                                       ("2025-12-23T14:26:39.699Z", True, ""),
+                                       ("2025-12-23T14:26:39.940Z", False, ""),
+                                       (None, True, "")):
+            self.datei.write_text(json.dumps({**json.loads(self._ergebnis(is_error=fehler)),
+                                              "timestamp": zeit}) + "\n", encoding="utf-8")
+            leser = self.s.ErgebnisLeser(str(self.datei), self.ID, ab)
+            self.assertEqual(leser.lesen(), erwartet, (zeit, fehler))
+
 
 class Abfrage:
     """Ersatz für mikrofon.py in der Wache: Gerät und Prozesse stellt der Test. Mit einmal

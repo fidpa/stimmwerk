@@ -428,6 +428,7 @@ def pruefen(als_json: bool = False) -> int:
             print(f"{bereich:<9} {vorsatz}{text}")
 
     pfad = claude_sprechen.settings_pfad()
+    unlesbar = False
     try:
         daten = json.loads(pfad.read_text(encoding="utf-8"))
         if not isinstance(daten, dict):
@@ -435,6 +436,8 @@ def pruefen(als_json: bool = False) -> int:
     except (OSError, ValueError) as e:
         melden("Hooks", f"{pfad} nicht lesbar: {e}", True)
         daten = {}
+        # Ohne Datei ist nichts eingetragen, das ist der gewöhnliche erste Start
+        unlesbar = not isinstance(e, FileNotFoundError)
     umgebung, eingetragen, praefixe = claude_sprechen.hooks_lesen(daten)
     datei, meldungen = claude_sprechen.konfig_lesen(claude_sprechen.konfig_pfad())
     if datei or meldungen:
@@ -713,10 +716,11 @@ def pruefen(als_json: bool = False) -> int:
 
     if als_json:
         # hooks_kern: die Hook-Skripte, die settings.json aufruft. Die App ruft für Probe,
-        # Stumm, Nochmal und Verlauf diese Installation auf, nicht unbedingt die eigene
+        # Stumm, Nochmal und Verlauf diese Installation auf, nicht unbedingt die eigene. null
+        # bei unlesbarer Datei: Welche eingetragen sind, ist dann unbekannt, nicht „keine“
         print(json.dumps({"ok": not probleme, "probleme": probleme, "hinweise": hinweise,
                           "kern": str(claude_sprechen.SKRIPT), "version": hier,
-                          "hooks_kern": installationen,
+                          "hooks_kern": None if unlesbar else installationen,
                           "zeilen": zeilen}, ensure_ascii=False))
         return 1 if probleme else 0
     zusatz = f" ({hinweise} Hinweis{'e' if hinweise > 1 else ''})" if hinweise else ""

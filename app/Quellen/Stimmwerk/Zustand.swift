@@ -183,6 +183,13 @@ final class Zustand {
             atPath: Kennung.stummOrdner.appendingPathComponent(Kennung.daempfenDatei).path)
     }
 
+    /// Wann der Schalter zuletzt geschrieben wurde; nil, wenn er aus ist. So fällt auch ein Aus und An
+    /// zwischen zwei Blicken auf
+    static func daempfenSeit() -> Date? {
+        let pfad = Kennung.stummOrdner.appendingPathComponent(Kennung.daempfenDatei).path
+        return (try? FileManager.default.attributesOfItem(atPath: pfad))?[.modificationDate] as? Date
+    }
+
     /// Stärke in Prozent wie daempfung_lesen im Hook-Skript: ohne Datei oder ohne Zahl in der
     /// ersten Zeile Kennung.daempfungVorgabe, über 100 gilt 100
     static func daempfungLesen() -> Int {
@@ -226,6 +233,10 @@ final class Zustand {
         let fd = socket(AF_UNIX, SOCK_STREAM, 0)
         guard fd >= 0 else { return nil }
         defer { close(fd) }
+        // Schließt der Dienst vor dem Schreiben, soll es scheitern und nicht mit SIGPIPE die App
+        // beenden
+        var an: Int32 = 1
+        setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &an, socklen_t(MemoryLayout<Int32>.size))
         var frist = timeval(tv_sec: 2, tv_usec: 0)
         setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &frist, socklen_t(MemoryLayout<timeval>.size))
         setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &frist, socklen_t(MemoryLayout<timeval>.size))

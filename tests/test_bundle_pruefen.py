@@ -16,11 +16,16 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
 
-# Aus extract.actionsdata eines Baus vom 30.12.2026 (Xcode 27.3), auf die gelesenen Felder gekürzt
+# Aus extract.actionsdata eines Baus vom 30.12.2026 (Xcode 27.3), auf die gelesenen Felder gekürzt;
+# prozent aus einem vom 31.12.2026
 AUFGEZEICHNET = {
     "actions": {
         "LautstaerkeSetzen": {"identifier": "LautstaerkeSetzen",
-                              "parameters": [{"name": "prozent"}]},
+                              "parameters": [{"name": "prozent", "typeSpecificMetadata": [
+                                  "LNValueTypeMetadataKeyNumberControlStyle",
+                                  {"int": {"wrapper": 1}},
+                                  "LNValueTypeSpecificMetadataKeyDefaultValue",
+                                  {"double": {"wrapper": 50}}]}]},
         "PauseSchalten": {"identifier": "PauseSchalten", "parameters": [{"name": "wahl"}]},
         "SprechenStoppen": {"identifier": "SprechenStoppen", "parameters": []},
         "StummSchalten": {"identifier": "StummSchalten",
@@ -81,6 +86,36 @@ class AktionenImBundle(unittest.TestCase):
                 aktionen, auswahlen = self.daten["actions"], self.daten["enums"]
                 aendern()
                 self.assertIn(name, " ".join(self._befunde()))
+
+    def test_fester_bereich_an_der_lautstaerke(self):
+        # So standen die Grenzen in v0.66.0
+        for grenze in ("Lower", "Upper"):
+            with self.subTest(grenze=grenze):
+                self.daten = json.loads(json.dumps(AUFGEZEICHNET))
+                [prozent] = self.daten["actions"]["LautstaerkeSetzen"]["parameters"]
+                prozent["typeSpecificMetadata"] += [
+                    f"LNValueTypeMetadataKeyNumber{grenze}Bound", {"double": {"wrapper": 0}}]
+                [befund] = self._befunde()
+                self.assertIn("prozent hat einen festen Bereich", befund)
+
+    def test_regler_an_der_lautstaerke(self):
+        [prozent] = self.daten["actions"]["LautstaerkeSetzen"]["parameters"]
+        prozent["typeSpecificMetadata"][1] = {"int": {"wrapper": 2}}
+        [befund] = self._befunde()
+        self.assertIn("kein Zahlenfeld", befund)
+
+    def test_ohne_metadaten_ist_kein_bereich_nicht_belegt(self):
+        for metadaten in (None, [], {}, ["anders", {}],
+                          ["LNValueTypeMetadataKeyNumberControlStyle"]):
+            with self.subTest(metadaten=metadaten):
+                self.daten = json.loads(json.dumps(AUFGEZEICHNET))
+                [prozent] = self.daten["actions"]["LautstaerkeSetzen"]["parameters"]
+                if metadaten is None:
+                    del prozent["typeSpecificMetadata"]
+                else:
+                    prozent["typeSpecificMetadata"] = metadaten
+                [befund] = self._befunde()
+                self.assertIn("unbekannter Form", befund)
 
     def test_unbekannte_form(self):
         self.datei.parent.mkdir(parents=True)

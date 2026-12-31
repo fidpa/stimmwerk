@@ -580,7 +580,7 @@ class Erholen(MitDienst):
             self._annehmen(self._anfrage("Eins.", "a"),
                            self._anfrage("Zwei.", "b", abloesen=jetzt),
                            self._anfrage("Drei.", "c", vorrang=True))
-            self.assertEqual(self.dienst.auftraege.qsize(), 2)
+            self.assertTrue(_warten_bis(lambda: self.dienst.auftraege.qsize() == 2))
             self._aufsicht().join(5)
         self.assertEqual(self.ausstiege, [self.st.AUSSTIEG_RC])
         self.assertEqual(self.nachfolger, [60])
@@ -674,7 +674,7 @@ class Erholen(MitDienst):
 
     def _laufender(self, **mehr):
         self._annehmen(self._anfrage("Läuft.", "a", **mehr))
-        self.dienst.in_arbeit = self.dienst.auftraege.get_nowait()
+        self.dienst.in_arbeit = self.dienst.auftraege.get(timeout=5)
 
     def test_laufender_auftrag_einmal_wiederholt(self):
         with self.assertLogs("sprechdienst", "INFO"):

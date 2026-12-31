@@ -6,6 +6,45 @@ dokumentiert.
 Das Format orientiert sich an [Keep a Changelog](https://keepachangelog.com/de/1.1.0/),
 und dieses Projekt folgt [Semantic Versioning](https://semver.org/lang/de/).
 
+## [0.66.1] - 2026-12-31: Fehler in Einrichtung, Dämpfen und Freigaben behoben
+
+### Behoben
+
+- **„Abbrechen“ beendet den Download der Modelle.** Der Balken blieb stehen, und im Hintergrund luden die
+  rund 3 GB weiter, auch nach dem Beenden der App. Ein neuer Versuch meldete dann „wird schon geladen“.
+  Dasselbe galt für Strg-C bei `modelle.py laden`.
+- **„Eintragen“ wartet, bis die Änderung feststeht.** Ein schneller Klick, etwa zweimal Enter, schrieb in
+  die Einstellungen von Claude Code, bevor das Fenster zeigen konnte, was sich ändert. Nach zwei schnellen
+  Klicks auf die Schalter konnte die angezeigte Änderung zu den falschen gehören. Scheitert die Vorschau
+  für „Auf die App umstellen“, nennt das Fenster jetzt den Grund.
+- **Das Einrichtungsfenster schneidet nichts mehr ab.** Mit einer zweiten Installation oder offener „Änderung
+  zeigen“ verschwanden Kopfzeile und „Zurück“. Der Inhalt lässt sich jetzt rollen, die Knöpfe stehen fest
+  unten.
+- **Eine kaputte `settings.json` wechselt nicht mehr still die Stimme.** Die App nahm dann ihren eigenen Kern
+  und die Standardstimme und bot beim ersten Start die Einrichtung an. Jetzt behält sie, was galt, und die
+  Statuszeile sagt „Gesprächsmodus nicht prüfbar“. `pruefen --json` meldet `hooks_kern: null` statt einer
+  leeren Liste.
+- **Die App bleibt nach einem Kurzbefehl offen, wenn du sie benutzt hast.** Startete eine Aktion die App,
+  schloss macOS sie rund 30 Sekunden später, auch wenn du inzwischen ihr Menü geöffnet oder Text vorgelesen
+  hattest. Hat nur der Kurzbefehl sie gebraucht, schließt sie sich weiterhin.
+- **Eine Lautstärke über 100 hält keinen Kurzbefehl mehr an.** macOS fragte dann nach einem anderen Wert und
+  wartete auf eine Antwort. Jetzt endet die Aktion sofort mit einem Fehler. Die Lautstärke ist dafür ein
+  Zahlenfeld statt eines Reglers. Angelegte Kurzbefehle bleiben gültig.
+- **Das Dämpfen anderer Töne meldet, wenn es nicht geht.** Lehnte Core Audio es ab, blieb die Musik laut, und
+  das Menü zeigte nichts. Jetzt steht dort „Dämpfen gestört“, und ein neues Ausgabegerät versucht es noch
+  einmal. Auch ein Hänger beim Auflösen oder beim Wechsel des Geräts fällt jetzt auf.
+- **Musik bleibt nicht mehr leise, wenn das Ausgabegerät genau beim Ausblenden wechselt.**
+- Endet die Wache des Dämpfens dreimal hintereinander, bleibt der Hinweis im Menü stehen, bis du aus- und
+  wieder einschaltest. Bisher verschwand er beim Öffnen des Menüs. Abstürze, zwischen denen sie mindestens
+  eine Minute lief, zählen nicht mehr zusammen.
+- **Keine Ansage mehr für einen Befehl, der schon abgelehnt ist.** Claude Code lehnt manche Befehle selbst
+  ab, etwa mit seiner Prüfung von Löschbefehlen. Trotzdem hieß es „Claude wartet auf deine Freigabe“, in
+  einer Woche bei jeder vierten Freigabe.
+- **Freigaben aus einem Workflow verstummen, sobald der Befehl fertig ist.** Bisher klang die Ansage weiter,
+  weil der Hook das Transkript dieser Subagenten nicht fand.
+- Während die Fragen zu „Entfernen“ und zu einem Update offen sind, laufen Menü und Mitteilungen weiter.
+- Beendet sich der Dienst genau während einer Abfrage, endet die App nicht mehr mit.
+
 ## [0.66.0] - 2026-12-31: Markierten Text aus jedem Programm vorlesen
 
 ### Hinzugefügt
@@ -2294,6 +2333,7 @@ es die Referenz bei jedem Satz neu kodiert.
 - **Test der Hörfassung** mit einem selbst erzeugten Test-PDF und erwarteter Ausgabe von
   `hoerfassung.py` und `pruefen.py`, als eigener Job in der CI
 
+[0.66.1]: https://github.com/fidpa/stimmwerk/releases/tag/v0.66.1
 [0.66.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.66.0
 [0.65.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.65.0
 [0.64.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.64.0

@@ -12,6 +12,12 @@ final class Menue: NSObject, NSMenuDelegate {
     private let zustand = Zustand()
     private let einrichtung = EinrichtungsFenster()
     private var kern = Kern.bundle
+    /// Letzte Antwort von pruefen; nil bis zur ersten
+    private var hookStand: HookStand?
+    /// Ob gerade ein pruefen läuft, das menuWillOpen angestoßen hat
+    private var hookStandLiest = false
+    /// Der Nutzer hat die laufende App noch einmal geöffnet
+    private var geoeffnet = false
     private var stimme = Kennung.standardStimme
     /// SPRECHEN_TEMPO, wie es für den Stop-Hook gilt; nil: nicht gesetzt, es gilt der Standard
     private var tempo: String?
@@ -143,14 +149,23 @@ final class Menue: NSObject, NSMenuDelegate {
         tastenkuerzel.starten { [weak self] in self?.kuerzelGedrueckt($0) }
         daempfer.geaendert = { [weak self] in self?.daempfenAnzeigen() }
         daempfer.abgleichen()
-        kernBestimmen { hooks in
-            // Beim ersten Start ohne eingetragene Hooks: gleich einrichten. Nicht, wenn eine
-            // Aktion aus der Kurzbefehle-App die App gestartet hat: Dann sieht der Nutzer gerade
-            // nicht hin, und das Fenster kommt beim nächsten Start
-            if hooks.isEmpty && !UserDefaults.standard.bool(forKey: Kennung.einrichtungGezeigt)
-                && !AuswahlStand.geteilt.aktionGerufen {
-                self.einrichten()
-            }
+        kernBestimmen { self.einrichtungAnbieten() }
+    }
+
+    /// Holt die Einrichtung nach, die beim Start durch eine Aktion zu blieb. Fragt vorher neu, die
+    /// Hooks können inzwischen eingetragen sein
+    func wiederGeoeffnet() {
+        geoeffnet = true
+        guard !UserDefaults.standard.bool(forKey: Kennung.einrichtungGezeigt) else { return }
+        kernBestimmen { self.einrichtungAnbieten() }
+    }
+
+    private func einrichtungAnbieten() {
+        let gezeigt = UserDefaults.standard.bool(forKey: Kennung.einrichtungGezeigt)
+        if hookStand?.einrichtungFaellig(gezeigt: gezeigt,
+                                         aktionGerufen: AuswahlStand.geteilt.aktionGerufen,
+                                         geoeffnet: geoeffnet) == true {
+            einrichten()
         }
     }
 
@@ -164,6 +179,7 @@ final class Menue: NSObject, NSMenuDelegate {
             let rechts = ereignis.type == .rightMouseDown || ereignis.modifierFlags.contains(.control)
             guard let self, rechts, let fenster = self.item.button?.window,
                   ereignis.window === fenster else { return ereignis }
+            Beenden.benutzt = true
             self.stopp()
             return nil
         }
@@ -400,6 +416,7 @@ final class Menue: NSObject, NSMenuDelegate {
 
     func menuWillOpen(_ menu: NSMenu) {
         guard menu === item.menu else { return }
+        Beenden.benutzt = true
         zustand.lesen()
         if !lautstaerkeLaeuft {
             lautstaerkeRegler.integerValue = Zustand.lautstaerkeLesen()
@@ -441,9 +458,22 @@ final class Menue: NSObject, NSMenuDelegate {
         verlaufLesen()
         nachhoerenLesen()
         let vorlesen = vorlesenHinweis.abholen()
+        statusLesen(vorlesen)
+        // Die Datei kann inzwischen berichtigt sein
+        if hookStand?.grund != nil && !hookStandLiest {
+            hookStandLiest = true
+            kernBestimmen {
+                self.hookStandLiest = false
+                if self.hookStand?.grund == nil { self.statusLesen(vorlesen) }
+            }
+        }
+    }
+
+    /// Statuszeile aus dem Status des Dienstes; hinweis geht einmal vor
+    private func statusLesen(_ hinweis: String?) {
         Zustand.status { [weak self] status in
             self?.statuszeileSetzen(status)
-            if let vorlesen { self?.statuszeile.title = vorlesen }
+            if let hinweis { self?.statuszeile.title = hinweis }
         }
     }
 
@@ -921,8 +951,8 @@ final class Menue: NSObject, NSMenuDelegate {
             projekteFuellen()
         }
         guard let status, status["ok"] as? Bool == true else {
-            statuszeile.title = Texte.dienstAus
-            statuszeile.toolTip = nil
+            statuszeile.title = hookStand?.grund == nil ? Texte.dienstAus : Texte.hooksUnbekannt
+            statuszeile.toolTip = hookStand?.grund
             return
         }
         var lage: String
@@ -933,6 +963,9 @@ final class Menue: NSObject, NSMenuDelegate {
         case ("lädt", _): lage = Texte.dienstLaedt
         default: lage = Texte.dienstFehler
         }
+        // Lädt, scheitert oder pausiert der Dienst, geht das vor; der Grund steht dann im Tooltip
+        var hilfe = hookStand?.grund ?? ""
+        if !hilfe.isEmpty && status["zustand"] as? String == "bereit" { lage = Texte.hooksUnbekannt }
         // In der Pause bei belegtem Mikrofon nennt der Dienst die Programme; ein älterer Kern
         // kennt das Feld nicht
         if let mikrofon = status["mikrofon"] as? [String: Any],
@@ -951,7 +984,6 @@ final class Menue: NSObject, NSMenuDelegate {
         }
         // Gestörte oder hängende Tonausgabe geht vor: Jede Antwort, die hier spielen soll, bleibt
         // still. Ein älterer Kern kennt das Feld nicht
-        var hilfe = ""
         if let ausgabe = status["ausgabe"] as? [String: Any],
            ausgabe["gestoert"] as? Bool == true || ausgabe["haengt"] as? Bool == true {
             let seit = (ausgabe["seit_ms"] as? Double)
@@ -974,20 +1006,22 @@ final class Menue: NSObject, NSMenuDelegate {
     }
 
     /// Welcher Kern spricht: der, auf den die Hooks zeigen (pruefen --json, hooks_kern), sonst
-    /// das Bundle. Dazu Stimme und Tempo aus den Zeilen von pruefen
-    private func kernBestimmen(fertig: @escaping ([String]) -> Void = { _ in }) {
+    /// das Bundle. Dazu Stimme und Tempo aus den Zeilen von pruefen. Lässt sich das nicht
+    /// feststellen, bleibt alles, wie es war: Sonst spräche die App still mit einem anderen Kern
+    /// und der Standardstimme
+    private func kernBestimmen(fertig: @escaping () -> Void = {}) {
         let bundle = Kern.bundle
         let start = lesung
         Aufruf.starten(bundle.prozess(bundle.hookSkript, ["pruefen", "--json"])) { lauf in
-            let json = lauf.json
-            let hooks = json["hooks_kern"] as? [String] ?? []
-            self.kern = hooks.count == 1 ? (Kern.zuSkript(hooks[0]) ?? bundle) : bundle
+            let stand = HookStand(lauf)
+            self.hookStand = stand
+            self.kern = stand.kern(bisher: self.kern)
             // Nach einer Wahl im Menü zeigt dieses Ergebnis einen alten Stand
-            if self.lesung == start {
-                self.einstellungenLesen(json)
+            if self.lesung == start && stand.einstellungenGelten(lauf.json, gelesen: self.tempoBekannt) {
+                self.einstellungenLesen(lauf.json)
             }
             self.auswahlTeilen()
-            fertig(hooks)
+            fertig()
         }
     }
 
@@ -1293,6 +1327,7 @@ final class Menue: NSObject, NSMenuDelegate {
 
     /// Ein Kürzel tut dasselbe wie der Eintrag im Menü
     private func kuerzelGedrueckt(_ befehl: KuerzelBefehl) {
+        Beenden.benutzt = true
         switch befehl {
         case .stopp: stopp()
         case .pause: pauseUmschalten()
@@ -1394,20 +1429,25 @@ final class Menue: NSObject, NSMenuDelegate {
             guard json["aenderung"] as? Bool == true else {
                 return self.melden(Texte.entfernenTitel, Texte.entfernenNichts)
             }
-            let alarm = NSAlert()
-            alarm.messageText = Texte.entfernenTitel
-            alarm.informativeText = Texte.entfernenText
-            alarm.addButton(withTitle: Texte.entfernen.replacingOccurrences(of: " …", with: ""))
-            alarm.addButton(withTitle: Texte.abbrechen)
-            NSApp.activate(ignoringOtherApps: true)
-            guard alarm.runModal() == .alertFirstButtonReturn else { return }
             let pruefwert = json["pruefwert"] as? String ?? ""
-            Aufruf.starten(bundle.prozess(bundle.hookSkript,
-                                          ["austragen", "--anwenden", pruefwert, "--json"])) { lauf in
-                self.melden(lauf.rc == 0 ? Texte.entfernt : Texte.fehlerTitel,
-                            lauf.rc == 0 ? "" : lauf.meldung)
-                self.kernBestimmen()
-            }
+            Dialog.oeffnen { self.entfernenFragen(pruefwert) }
+        }
+    }
+
+    private func entfernenFragen(_ pruefwert: String) {
+        let bundle = Kern.bundle
+        let alarm = NSAlert()
+        alarm.messageText = Texte.entfernenTitel
+        alarm.informativeText = Texte.entfernenText
+        alarm.addButton(withTitle: Texte.entfernen.replacingOccurrences(of: " …", with: ""))
+        alarm.addButton(withTitle: Texte.abbrechen)
+        NSApp.activate(ignoringOtherApps: true)
+        guard alarm.runModal() == .alertFirstButtonReturn else { return }
+        Aufruf.starten(bundle.prozess(bundle.hookSkript,
+                                      ["austragen", "--anwenden", pruefwert, "--json"])) { lauf in
+            self.melden(lauf.rc == 0 ? Texte.entfernt : Texte.fehlerTitel,
+                        lauf.rc == 0 ? "" : lauf.meldung)
+            self.kernBestimmen()
         }
     }
 
@@ -1470,6 +1510,10 @@ final class Menue: NSObject, NSMenuDelegate {
         guard neu.compare(version, options: .numeric) == .orderedDescending else {
             return melden(Texte.aktuell, "")
         }
+        Dialog.oeffnen { self.updateZeigen(neu, seite) }
+    }
+
+    private func updateZeigen(_ neu: String, _ seite: String) {
         let brew = FileManager.default.fileExists(atPath: Kennung.caskOrdner)
         let alarm = NSAlert()
         alarm.messageText = Texte.neuer(neu)
@@ -1485,12 +1529,10 @@ final class Menue: NSObject, NSMenuDelegate {
     @objc private func beenden() { NSApp.terminate(nil) }
 
     /// Dieselbe Meldung kommt nur einmal, solange sie offen ist: Ein Kürzel lässt sich mehrmals
-    /// drücken, während sie wartet. Über den RunLoop statt sofort: Ein runModal im Block der
-    /// Hauptwarteschlange hielte die Ergebnisse der weiteren Aufrufe zurück, und sie meldeten
-    /// sich nach dem Schließen nacheinander. Verschiedene Meldungen folgen aufeinander
+    /// drücken, während sie wartet. Verschiedene Meldungen folgen aufeinander
     private func melden(_ titel: String, _ text: String) {
         guard offeneMeldungen.insert(titel + text).inserted else { return }
-        RunLoop.main.perform(inModes: [.default]) {
+        Dialog.oeffnen {
             self.meldenUndWarten(titel, text)
             self.offeneMeldungen.remove(titel + text)
         }

@@ -40,9 +40,13 @@ private final class Beginn {
 final class Daempfer {
     /// Meldet dem Menü, dass sich gestoert, soundsource oder kurzbefehle geändert hat
     var geaendert: (() -> Void)?
-    /// Die Wache meldet, dass SoundSource läuft; die App legt dann keinen Tap an (daempfen.py)
+    /// Die Wache meldet, dass SoundSource läuft; die App legt dann keinen Tap an (daempfen.py), und
+    /// ein gescheiterter spielt keine Rolle mehr
     private(set) var soundsource = false {
-        didSet { if soundsource != oldValue { geaendert?() } }
+        didSet {
+            if soundsource { setze(tapFehlt: false) }
+            if soundsource != oldValue { geaendert?() }
+        }
     }
     /// Ob die beiden Kurzbefehle für SoundSource da sind; nil, solange die Wache es nicht
     /// gemeldet hat, bei einem älteren Kern, der sie nicht kennt, und solange das Dämpfen über
@@ -50,9 +54,9 @@ final class Daempfer {
     private(set) var kurzbefehle: Bool? {
         didSet { if kurzbefehle != oldValue { geaendert?() } }
     }
-    /// Die Wache endete mehrmals, Core Audio antwortet nicht, oder die Kurzbefehle scheitern
-    /// wiederholt; das Menü zeigt einen Hinweis
-    var gestoert: Bool { abgebrochen || haengt || kurzbefehleFehler }
+    /// Die Wache endete mehrmals, Core Audio antwortet nicht oder lehnt den Tap ab, oder die
+    /// Kurzbefehle scheitern wiederholt; das Menü zeigt einen Hinweis
+    var gestoert: Bool { abgebrochen || haengt || kurzbefehleFehler || tapFehlt }
     /// Die Wache meldet kurzbefehle_fehler; vergeht, sobald ein Aufruf wieder gelingt
     private var kurzbefehleFehler = false
     /// Die Wache ließ sich nicht starten oder endete zu oft; bis zum nächsten Einschalten
@@ -60,6 +64,8 @@ final class Daempfer {
     /// Ein Aufruf an Core Audio läuft seit über einer Minute; vergeht, sobald er zurückkehrt.
     /// Beim ersten Dämpfen ist das meist der Dialog der Berechtigung, der auf den Nutzer wartet
     private var haengt = false
+    /// Der letzte Versuch, den Tap anzulegen, scheiterte; vergeht mit dem nächsten, der gelingt
+    private var tapFehlt = false
 
     private let warteschlange = DispatchQueue(label: "stimmwerk.daempfer")
     private let beginn = Beginn()
@@ -76,15 +82,24 @@ final class Daempfer {
     private var rate: Float = 48000
     private let pegel = DaempferPegel()
     private var aufloesen: DispatchWorkItem?
+    /// Ob gedämpft werden soll. Ohne Tap heißt das: Er scheiterte, ein neues Ausgabegerät versucht
+    /// es noch einmal. Mit Tap, aber ohne soll, blendet er gerade aus
+    private var soll = false
+    /// Einschalten, zu dem der letzte Auftrag gehört (sitzung im Hauptfaden)
+    private var sitzungDesTons = 0
 
     // Nur im Hauptfaden
     private var wache: Process?
     private var gestoppt = true
     private var versuche = 0
+    private var wacheSeit = Date.distantPast
     private var letztesLeben = Date.distantPast
     private var aufsicht: Timer?
     private var schalter: Timer?
-    private var schalterZuletzt: Bool?
+    private var schalterZuletzt: Date?
+    /// Zählt weiter, sobald nicht mehr gedämpft wird; was Core Audio danach noch zu einem alten
+    /// Auftrag meldet, gilt nicht mehr
+    private var sitzung = 0
 
     init() {
         let pfad = Kennung.daempfenProtokoll
@@ -98,7 +113,7 @@ final class Daempfer {
             try? FileManager.default.moveItem(at: pfad, to: alt)
         }
         protokollDatei = open(pfad.path, O_WRONLY | O_APPEND | O_CREAT, 0o644)
-        warteschlange.async { self.beobachten() }
+        aufCoreAudio { self.beobachten() }
     }
 
     private func protokoll(_ text: String) {
@@ -112,15 +127,17 @@ final class Daempfer {
     // MARK: Wache (Hauptfaden)
 
     /// Startet oder beendet die Wache nach dem Schalter; beim Start der App, nach einem Klick im
-    /// Menü, wenn das Menü aufgeht und wenn der Schalter im Terminal wechselt
+    /// Menü, wenn das Menü aufgeht und wenn der Schalter im Terminal wechselt. Eine nach
+    /// daempfenVersuche aufgegebene Wache startet erst nach Aus und wieder An neu, wie der Hinweis im
+    /// Menü sagt; sonst verschwände er beim Öffnen des Menüs
     func abgleichen() {
-        let an = Zustand.daempfenAn()
-        schalterZuletzt = an
+        let schalterJetzt = Zustand.daempfenSeit()
+        if schalterJetzt != schalterZuletzt { setze(abgebrochen: false) }
+        schalterZuletzt = schalterJetzt
         schalterBeobachten()
-        if an {
-            if wache == nil && gestoppt {
+        if schalterJetzt != nil {
+            if wache == nil && gestoppt && !abgebrochen {
                 versuche = 0
-                setze(abgebrochen: false)
                 starten()
             }
         } else {
@@ -133,7 +150,7 @@ final class Daempfer {
     private func schalterBeobachten() {
         guard schalter == nil else { return }
         let t = Timer(timeInterval: Kennung.daempfenSchalterRunde, repeats: true) { [weak self] _ in
-            guard let self, Zustand.daempfenAn() != self.schalterZuletzt else { return }
+            guard let self, Zustand.daempfenSeit() != self.schalterZuletzt else { return }
             self.abgleichen()
         }
         RunLoop.main.add(t, forMode: .common)
@@ -141,11 +158,12 @@ final class Daempfer {
     }
 
     private func setze(abgebrochen: Bool? = nil, haengt: Bool? = nil,
-                       kurzbefehleFehler: Bool? = nil) {
+                       kurzbefehleFehler: Bool? = nil, tapFehlt: Bool? = nil) {
         let vorher = gestoert
         if let abgebrochen { self.abgebrochen = abgebrochen }
         if let haengt { self.haengt = haengt }
         if let kurzbefehleFehler { self.kurzbefehleFehler = kurzbefehleFehler }
+        if let tapFehlt { self.tapFehlt = tapFehlt }
         if gestoert != vorher { geaendert?() }
     }
 
@@ -191,13 +209,12 @@ final class Daempfer {
         do {
             try p.run()
         } catch {
-            protokoll("Wache nicht startbar: \(error)")
-            setze(abgebrochen: true)
-            gestoppt = true
+            nochEinmal("Wache nicht startbar: \(error)")
             return
         }
         wache = p
         letztesLeben = Date()
+        wacheSeit = letztesLeben
         if aufsicht == nil {
             let t = Timer(timeInterval: 1, repeats: true) { [weak self] _ in self?.aufsehen() }
             RunLoop.main.add(t, forMode: .common)
@@ -213,7 +230,19 @@ final class Daempfer {
         if let p = wache, p.isRunning { p.terminate() }
         wache = nil
         soundsourceVergessen()
-        aufCoreAudio { self.aufloesenSofort() }
+        // Hängt der Aufruf noch, meldet die Aufsicht es nach dem nächsten Einschalten wieder
+        setze(haengt: false)
+        ohneTon()
+    }
+
+    /// Nicht mehr dämpfen und ohne Übergang auflösen
+    private func ohneTon() {
+        sitzung += 1
+        setze(tapFehlt: false)
+        aufCoreAudio {
+            self.soll = false
+            self.aufloesenSofort()
+        }
     }
 
     /// Für das Ende der App: höchstens eine Sekunde warten, danach endet der Tap mit der App
@@ -241,7 +270,11 @@ final class Daempfer {
         if an {
             let pids = (objekt["ausnehmen"] as? [Int] ?? []).map { pid_t($0) }
             let faktor = Float(objekt["faktor"] as? Double ?? 0.25)
-            aufCoreAudio { self.daempfen(pids, faktor) }
+            let sitzung = self.sitzung
+            aufCoreAudio {
+                self.sitzungDesTons = sitzung
+                self.daempfen(pids, faktor)
+            }
         } else {
             aufCoreAudio { self.hochfahren() }
         }
@@ -252,7 +285,7 @@ final class Daempfer {
         guard wache === prozess || wache == nil else { return }
         wache = nil
         soundsourceVergessen()
-        aufCoreAudio { self.aufloesenSofort() }
+        ohneTon()
         guard !gestoppt, Zustand.daempfenAn() else {
             gestoppt = true
             return
@@ -262,8 +295,14 @@ final class Daempfer {
             gestoppt = true
             return
         }
+        if Date().timeIntervalSince(wacheSeit) >= Kennung.daempfenStabil { versuche = 0 }
+        nochEinmal("Wache endete mit \(rc)")
+    }
+
+    /// Die Wache läuft nicht: nach einer Pause neu starten oder nach daempfenVersuche aufgeben
+    private func nochEinmal(_ grund: String) {
         versuche += 1
-        protokoll("Wache endete mit \(rc), Versuch \(versuche) von \(Kennung.daempfenVersuche)")
+        protokoll("\(grund), Versuch \(versuche) von \(Kennung.daempfenVersuche)")
         guard versuche < Kennung.daempfenVersuche else {
             gestoppt = true
             setze(abgebrochen: true)
@@ -275,14 +314,17 @@ final class Daempfer {
     }
 
     /// Jede Sekunde: Ohne Lebenszeichen der Wache den Tap auflösen. Hängt ein Aufruf an Core
-    /// Audio länger als eine Minute, gilt das Dämpfen als gestört, bis er zurückkehrt; der erste
-    /// Aufruf wartet auf den Dialog der Berechtigung, deshalb nicht früher (am 05.12.2026 einmal
-    /// 13 s, einmal über eine Minute, bis der Nutzer klickte)
+    /// Audio länger als daempfenHaengt, gilt das Dämpfen als gestört, bis er zurückkehrt
     private func aufsehen() {
         if Date().timeIntervalSince(letztesLeben) > Kennung.daempfenStill {
-            aufCoreAudio { self.aufloesenSofort() }
+            aufCoreAudio {
+                self.soll = false
+                self.aufloesenSofort()
+            }
         }
-        let lange = beginn.datum.map { Date().timeIntervalSince($0) > 60 } ?? false
+        let lange = beginn.datum.map {
+            Date().timeIntervalSince($0) > Kennung.daempfenHaengt
+        } ?? false
         if lange && !haengt {
             protokoll("ein Aufruf an Core Audio läuft seit über einer Minute "
                       + "(wartet womöglich auf die Berechtigung)")
@@ -295,11 +337,15 @@ final class Daempfer {
     // MARK: Core Audio (Warteschlange)
 
     private func aufCoreAudio(_ arbeit: @escaping () -> Void) {
-        warteschlange.async {
-            self.beginn.datum = Date()
-            arbeit()
-            self.beginn.datum = nil
-        }
+        warteschlange.async { self.messen(arbeit) }
+    }
+
+    /// Um jede Arbeit auf der Warteschlange, auch um die, die Core Audio oder ein Timer dort
+    /// startet: Sonst sieht die Aufsicht nicht, wenn sie hängt
+    private func messen(_ arbeit: () -> Void) {
+        beginn.datum = Date()
+        arbeit()
+        beginn.datum = nil
     }
 
     private static let system = AudioObjectID(kAudioObjectSystemObject)
@@ -345,11 +391,13 @@ final class Daempfer {
     private func beobachten() {
         var geraet = Daempfer.adresse(kAudioHardwarePropertyDefaultOutputDevice)
         AudioObjectAddPropertyListenerBlock(Daempfer.system, &geraet, warteschlange) { [weak self] _, _ in
-            self?.geraetGewechselt()
+            guard let self else { return }
+            self.messen { self.geraetGewechselt() }
         }
         var prozesse = Daempfer.adresse(kAudioHardwarePropertyProcessObjectList)
         AudioObjectAddPropertyListenerBlock(Daempfer.system, &prozesse, warteschlange) { [weak self] _, _ in
-            self?.ausnahmenAbgleichen()
+            guard let self else { return }
+            self.messen { self.ausnahmenAbgleichen() }
         }
     }
 
@@ -360,8 +408,9 @@ final class Daempfer {
         aufloesen = nil
         pids = neuePids
         zielFaktor = faktor
+        soll = true
         if !aktiv {
-            anlegen()
+            anlegenUndMelden()
             return
         }
         ausnahmenAbgleichen()
@@ -370,13 +419,26 @@ final class Daempfer {
     }
 
     private func hochfahren() {
+        soll = false
         guard aktiv else { return }
         pegel.schritt = (1 - min(pegel.faktor, 1)) / (rate * Kennung.daempfenAufwaerts) + 1e-7
         pegel.ziel = 1
-        let arbeit = DispatchWorkItem { [weak self] in self?.aufloesenSofort() }
+        let arbeit = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.messen { self.aufloesenSofort() }
+        }
         aufloesen = arbeit
         warteschlange.asyncAfter(deadline: .now() + Double(Kennung.daempfenAufwaerts) + 0.1,
                                  execute: arbeit)
+    }
+
+    private func anlegenUndMelden() {
+        anlegen()
+        let fehlt = !aktiv, sitzung = sitzungDesTons
+        DispatchQueue.main.async {
+            // Bis hierher kann ausgeschaltet oder SoundSource gestartet sein
+            if sitzung == self.sitzung && !self.soundsource { self.setze(tapFehlt: fehlt) }
+        }
     }
 
     private func anlegen() {
@@ -483,12 +545,13 @@ final class Daempfer {
         ausgenommen = neu
     }
 
-    /// Neues Standard-Ausgabegerät: Tap und Aggregat gehören zum alten, also neu anlegen
+    /// Neues Standard-Ausgabegerät: Tap und Aggregat gehören zum alten, also neu anlegen, außer er
+    /// blendet gerade aus. Scheiterte der Tap, bekommt er mit dem neuen Gerät noch einen Versuch
     private func geraetGewechselt() {
-        guard aktiv else { return }
-        protokoll("Ausgabegerät gewechselt, lege neu an")
+        guard aktiv || soll else { return }
+        protokoll("Ausgabegerät gewechselt, \(soll ? "lege neu an" : "löse auf")")
         aufloesenSofort()
-        anlegen()
+        if soll { anlegenUndMelden() }
     }
 
     private func aufloesenSofort() {

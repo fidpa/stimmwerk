@@ -16,6 +16,7 @@ Usage:
         - ein installiertes Wheel einen Plattform-Tag über MACOS_MIN trägt,
         - die Metadaten der Aktionen für die Kurzbefehle-App fehlen oder von AKTIONEN und
           AUSWAHLEN abweichen,
+        - eine Zahl aus OHNE_GRENZEN in diesen Metadaten einen festen Bereich oder einen Regler hat,
         - der Dienst für markierten Text in Info.plist fehlt oder unvollständig ist.
 
 Warum der Bytecode-Ordner hier geprüft wird und nicht per find im Terminal: Der Bash-Hook des
@@ -58,6 +59,14 @@ AUSWAHLEN = {
     "PauseWahl": {"pause", "weiter", "umschalten"},
     "StummWahl": {"stumm", "laut"},
 }
+# Angaben ohne festen Bereich (inclusiveRange): Mit ihm fragt macOS bei einem Wert außerhalb nach,
+# und ein Kurzbefehl, den niemand sieht, wartet; ohne ihn meldet die Aktion den Fehler. Ein Regler
+# braucht den Bereich: Ohne geht er von 0 bis 1 und zeigt 30 als „3.000 %“. Beides gemessen am
+# 31.12.2026 unter macOS 27.3
+OHNE_GRENZEN = {("LautstaerkeSetzen", "prozent")}
+GRENZEN = ("LNValueTypeMetadataKeyNumberLowerBound", "LNValueTypeMetadataKeyNumberUpperBound")
+DARSTELLUNG = "LNValueTypeMetadataKeyNumberControlStyle"
+ZAHLENFELD = {"int": {"wrapper": 1}}  # .field; .slider ist 2 (in Bauten mit Xcode 27.3 gelesen)
 # Dienst für markierten Text (NSServices in app/Info.plist): Die Nachricht ist der Name der Methode
 # in Vorlesen.swift, tests/aktionen_pruefung.swift hält beide zusammen
 DIENST_NACHRICHT = "vorlesen"
@@ -142,6 +151,26 @@ def _abweichungen(art: str, soll: dict[str, set[str]], ist: dict[str, set[str]])
     return befunde
 
 
+def _grenzen(aktionen: dict) -> list[str]:
+    """Angaben aus OHNE_GRENZEN, die doch einen Bereich oder keine Darstellung als Zahlenfeld haben.
+    Fehlen die Metadaten oder haben sie eine andere Form, ist nichts belegt, auch das ist ein
+    Befund."""
+    befunde = []
+    for aktion, angabe in sorted(OHNE_GRENZEN):
+        for p in aktionen.get(aktion, {}).get("parameters", []):
+            if p["name"] != angabe:
+                continue
+            # Eine Liste aus Name und Wert im Wechsel
+            metadaten = p.get("typeSpecificMetadata")
+            if not isinstance(metadaten, list) or DARSTELLUNG not in metadaten[:-1]:
+                befunde.append(f"Angabe {aktion}.{angabe}: Metadaten in unbekannter Form")
+            elif any(g in metadaten for g in GRENZEN):
+                befunde.append(f"Angabe {aktion}.{angabe} hat einen festen Bereich")
+            elif metadaten[metadaten.index(DARSTELLUNG) + 1] != ZAHLENFELD:
+                befunde.append(f"Angabe {aktion}.{angabe} ist kein Zahlenfeld")
+    return befunde
+
+
 def aktionen_pruefen(bundle: Path) -> list[str]:
     """Metadaten der Aktionen gegen AKTIONEN und AUSWAHLEN. Der Prozessor von Apple endet auch dann
     mit 0, wenn er nichts schreibt oder eine Aktion auslässt; ihr Fehlen fiele sonst erst in der
@@ -152,12 +181,13 @@ def aktionen_pruefen(bundle: Path) -> list[str]:
                     for name, a in daten["actions"].items()}
         auswahlen = {e["identifier"]: {c["identifier"] for c in e["cases"]}
                      for e in daten["enums"]}
+        grenzen = _grenzen(daten["actions"])
     except OSError as e:
         return [f"Metadaten der Aktionen nicht lesbar: {e.strerror}: {METADATEN}"]
     except (ValueError, KeyError, TypeError, AttributeError) as e:
         return [f"Metadaten der Aktionen in unbekannter Form ({type(e).__name__}: {e})"]
     return (_abweichungen("Aktion", AKTIONEN, aktionen)
-            + _abweichungen("Auswahl", AUSWAHLEN, auswahlen))
+            + _abweichungen("Auswahl", AUSWAHLEN, auswahlen) + grenzen)
 
 
 def dienst_pruefen(bundle: Path) -> list[str]:

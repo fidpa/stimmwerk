@@ -104,7 +104,8 @@ steht in README.md daneben; hier nur das Nötigste zum Lesen des Codes:
   also gleich nach der Antwort, bei einer Freigabe mit dem Ende des Befehls. Eine Freigabe trägt
   keine Kennung, der Hook sucht ihren Aufruf (ergebnis_der_freigabe). Steht er nach
   FREIGABE_WARTEN noch nicht im Transkript, klingt die Ansage schon, und der Hook reicht die
-  Kennung über eine Datei nach (--kennung-aus, kennung_nachreichen).
+  Kennung über eine Datei nach (--kennung-aus, kennung_nachreichen). War der Befehl schon vor
+  dem Start des Hooks abgelehnt, sagt freigabe nichts an (ABLEHNUNG_VORLAUF).
 - abbruch (StopFailure, kommt statt Stop bei einem Fehler der API) sagt einen festen Satz je
   Feld error, beim Abo-Limit mit der Uhrzeit, ab der es weitergeht; den Fehlertext selbst nie.
   Ein Limit oder Kontofehler klingt einmal für alle Sitzungen, ein anderer Fehler einmal je
@@ -1507,6 +1508,12 @@ AUFRUF_HOECHSTENS = 10
 # Ein späterer gleicher Aufruf ist nicht ihrer: An 204 zugeordneten Freigaben entstand der Aufruf
 # mindestens 0,1 s vor dem Hook (24.12.2026). Die Sekunde ist Reserve
 AUFRUF_NACH_START = 1
+# Ein Ergebnis mit Fehler, das höchstens so viele Sekunden vor dem Start des Hooks entstand, ist das
+# eigene: Claude Code lehnt manche Befehle selbst ab und ruft den Hook trotzdem auf. Gemessen vom
+# 25. bis 31.12.2026 an 59 von 235 Freigaben, die Ablehnung stand 0,05 bis 0,07 s davor. Ein neuer
+# Aufruf nach einem Fehler braucht länger, das Modell muss erst antworten. Wie im Dienst, ein Test
+# hält beide gleich
+ABLEHNUNG_VORLAUF = 0.3
 # Sekunden, die eine Freigabe noch auf ihren Aufruf wartet, wenn ein gleicher schon dasteht
 AUFRUF_NACHWARTEN = 0.5
 # So lange sucht der Hook nach der Übergabe weiter (kennung_nachreichen), in Sekunden. Der letzte
@@ -5611,8 +5618,10 @@ def subagent_transkripte(transcript: str) -> list[Path]:
 
 
 def aufruf_eines_subagenten(transcript: str, eingabe: dict) -> bool:
-    """Ob der Aufruf, zu dem freigabe läuft, im Transkript eines Subagenten steht."""
-    for pfad in subagent_transkripte(transcript):
+    """Ob der Aufruf, zu dem freigabe läuft, im Transkript eines Subagenten steht. Mit agent_id
+    zählt nur dessen eigenes: Subagenten eines Workflows rufen oft das Gleiche auf."""
+    eigenes = freigabe_transkript(eingabe) if eingabe.get("agent_id") else ""
+    for pfad in [eigenes] if eigenes else subagent_transkripte(transcript):
         try:
             if werkzeug_im_zug(str(pfad), eingabe, SUBAGENT_FENSTER):
                 return True
@@ -5633,11 +5642,13 @@ def transkript_abwarten(eingabe: dict, warten: float = TRANSKRIPT_WARTEN) -> str
         return "kein_transkript"
     # Rückfrage und Plan gibt es nur im Hauptfaden
     subagenten = eingabe.get("tool_name") not in FRAGE_WERKZEUGE
+    # Ein gleicher Aufruf im Hauptfaden ist dann nicht der gesuchte
+    im_subagenten = subagenten and bool(eingabe.get("agent_id") and freigabe_transkript(eingabe))
     beginn = time.monotonic()
     frist = beginn + warten
     while True:
         try:
-            if werkzeug_im_zug(transcript, eingabe):
+            if werkzeug_im_zug(transcript, eingabe) and not im_subagenten:
                 return "haupt"
         except (OSError, ValueError):
             return "fehler"  # offene_marke meldet den Fehler
@@ -5657,7 +5668,9 @@ def transkript_abwarten(eingabe: dict, warten: float = TRANSKRIPT_WARTEN) -> str
 
 def freigabe_transkript(eingabe: dict) -> str:
     """In welchem Transkript der Aufruf einer Freigabe steht: mit agent_id in dem dieses
-    Subagenten, sonst in dem des Hauptfadens; leer, wenn die Angaben fehlen oder nicht passen."""
+    Subagenten, sonst in dem des Hauptfadens; leer, wenn die Angaben fehlen oder nicht passen.
+    Subagenten eines Workflows liegen eine Ebene tiefer, unter workflows/<lauf>/ (gemessen
+    31.12.2026 mit Claude Code 2.1.358)."""
     transcript, agent = eingabe.get("transcript_path"), eingabe.get("agent_id")
     if not isinstance(transcript, str) or not transcript:
         return ""
@@ -5665,7 +5678,16 @@ def freigabe_transkript(eingabe: dict) -> str:
         return transcript
     if not (isinstance(agent, str) and AUFRUF_KENNUNG.fullmatch(agent)):
         return ""
-    return str(Path(transcript).with_suffix("") / "subagents" / f"agent-{agent}.jsonl")
+    ordner = Path(transcript).with_suffix("") / "subagents"
+    direkt = ordner / f"agent-{agent}.jsonl"
+    try:
+        if not direkt.exists():
+            im_workflow = list(ordner.glob(f"workflows/*/{direkt.name}"))
+            if len(im_workflow) == 1:
+                return str(im_workflow[0])
+    except (OSError, ValueError):  # ValueError: Nullbyte im Pfad
+        pass  # der Aufrufer liest direkt und behandelt den Fehler dort
+    return str(direkt)
 
 
 def _eintrag_ms(eintrag: dict) -> float:
@@ -5677,17 +5699,18 @@ def _eintrag_ms(eintrag: dict) -> float:
         return 0
 
 
-def aufrufe_der_freigabe(datei: str, eingabe: dict, start_ms: int) -> list[str]:
+def aufrufe_der_freigabe(datei: str, eingabe: dict, start_ms: int) -> dict[str, bool]:
     """Kennungen der Aufrufe, um die es in dieser Freigabe gehen kann: gleiches Werkzeug, gleiche
     Eingabe, höchstens AUFRUF_HOECHSTENS vor start_ms (Start des Hooks) entstanden, nicht erst
     danach (AUFRUF_NACH_START) und ohne ein Ergebnis von davor. Ein früherer gleicher
     Aufruf zählt so nicht: Sein Ergebnis steht schon da
-    und brächte die offene Freigabe zum Schweigen."""
+    und brächte die offene Freigabe zum Schweigen. Je Kennung, ob der Aufruf schon abgelehnt ist:
+    Ein Fehler, der höchstens ABLEHNUNG_VORLAUF davor entstand, ist das eigene Ergebnis."""
     with open(datei, "rb") as f:
         f.seek(0, os.SEEK_END)
         f.seek(max(0, f.tell() - ZUG_FENSTER))
         zeilen = f.read().split(b"\n")
-    treffer: dict[str, None] = {}
+    treffer: dict[str, bool] = {}
     for zeile in zeilen:
         if b'"tool_use"' not in zeile and b'"tool_result"' not in zeile:
             continue
@@ -5711,10 +5734,14 @@ def aufrufe_der_freigabe(datei: str, eingabe: dict, start_ms: int) -> list[str]:
                         and b.get("input") == eingabe.get("tool_input")
                         and start_ms - AUFRUF_HOECHSTENS * 1000 <= zeit
                         <= start_ms + AUFRUF_NACH_START * 1000):
-                    treffer[b["id"]] = None
-            elif b.get("type") == "tool_result" and art == "user" and zeit < start_ms:
-                treffer.pop(b.get("tool_use_id"), None)
-    return list(treffer)
+                    treffer[b["id"]] = False
+            elif (b.get("type") == "tool_result" and art == "user" and zeit < start_ms
+                    and b.get("tool_use_id") in treffer):
+                if b.get("is_error") is True and zeit >= start_ms - ABLEHNUNG_VORLAUF * 1000:
+                    treffer[b["tool_use_id"]] = True
+                else:
+                    del treffer[b["tool_use_id"]]
+    return treffer
 
 
 def ergebnis_der_freigabe(eingabe: dict, start_ms: int, frist: float) -> tuple[str, dict]:
@@ -5724,22 +5751,34 @@ def ergebnis_der_freigabe(eingabe: dict, start_ms: int, frist: float) -> tuple[s
     Freigabe, die verstummt. Jeder Aufruf gehört zu höchstens einer Freigabe (Ordner freigaben):
     Läuft ein gleicher, schon freigegebener Befehl noch, bekäme sonst die nächste Freigabe dessen
     Kennung, solange ihr eigener Aufruf im Transkript fehlt. Zuerst der Ausgang für die Zeile der
-    Kette: gefunden, mehrere, keiner. Neu gelesen wird das Transkript nur, wenn es wuchs."""
-    datei = freigabe_transkript(eingabe) if ERGEBNIS_BEOBACHTEN else ""
+    Kette: gefunden, abgelehnt (zu entscheiden ist nichts mehr), mehrere, keiner. Ein offener
+    Aufruf geht einem abgelehnten vor; steht nur der da, sucht der Hook AUFRUF_NACHWARTEN weiter,
+    denn der eigene fehlt womöglich noch. Neu gelesen wird das Transkript nur, wenn es wuchs."""
     vergeben = zustand_ordner() / "freigaben"
     gelesen = -1  # Größe der Datei beim letzten Blick
-    while datei:
+    abgelehnt = ""  # Kennung, solange kein offener Aufruf dasteht
+    # Je Runde neu: Das Transkript eines Subagenten entsteht womöglich erst, und bis dahin ist
+    # offen, in welchem Ordner
+    while datei := freigabe_transkript(eingabe) if ERGEBNIS_BEOBACHTEN else "":
         kennungen = []
         try:
             groesse = os.stat(datei).st_size
             if groesse != gelesen:
-                kennungen = [k for k in aufrufe_der_freigabe(datei, eingabe, start_ms)
-                             if not (vergeben / _kennung(k)).exists()]
+                aufrufe = {k: fertig for k, fertig
+                           in aufrufe_der_freigabe(datei, eingabe, start_ms).items()
+                           if not (vergeben / _kennung(k)).exists()}
+                kennungen = [k for k, fertig in aufrufe.items() if not fertig]
+                if aufrufe and not kennungen and not abgelehnt:
+                    abgelehnt = next(iter(aufrufe))
+                    frist = time.monotonic() + AUFRUF_NACHWARTEN
                 gelesen = groesse
         except (OSError, ValueError):  # ValueError: Nullbyte im Pfad
-            pass  # Das Transkript eines Subagenten entsteht womöglich erst
+            pass
         if len(kennungen) > 1:
             return "mehrere", {}
+        ausgang = "gefunden"
+        if not kennungen and abgelehnt and time.monotonic() >= frist:
+            ausgang, kennungen = "abgelehnt", [abgelehnt]
         if kennungen:
             try:
                 vergeben.mkdir(parents=True, exist_ok=True)
@@ -5749,8 +5788,8 @@ def ergebnis_der_freigabe(eingabe: dict, start_ms: int, frist: float) -> tuple[s
                 log.error("Aufruf der Freigabe nicht festgehalten: %s", e)
                 return "keiner", {}
             # ab: Ein Ergebnis von davor kann nur verspätet geschrieben sein und zu einem früheren
-            # gleichen Befehl gehören
-            return "gefunden", {"id": kennungen[0], "datei": datei, "ab": start_ms}
+            # gleichen Befehl gehören. Einen Fehler lässt der Dienst ABLEHNUNG_VORLAUF früher zu
+            return ausgang, {"id": kennungen[0], "datei": datei, "ab": start_ms}
         if time.monotonic() >= frist:
             break
         time.sleep(0.1)
@@ -6661,7 +6700,6 @@ def _hook_warten(eingabe: dict, sitzung: str, ereignis: str) -> HookAnsage:
         return HookAnsage()
     ergebnis: dict = {}
     aufruf = ""
-    angesagt_merken(sitzung)
     warten = FREIGABE_WARTEN if ereignis == "freigabe" else TRANSKRIPT_WARTEN
     frist = time.monotonic() + warten
     transkript = transkript_abwarten(eingabe, warten)
@@ -6675,9 +6713,10 @@ def _hook_warten(eingabe: dict, sitzung: str, ereignis: str) -> HookAnsage:
     elif marke:
         # Vor einer Freigabe ist die Marke oft eine fertige Antwort des Hauptfadens, und
         # Stop spricht sie nicht noch einmal: Sie soll nicht mit dem Befehl abbrechen.
-        # Die Suche hält hier nur fest, dass der Aufruf vergeben ist
-        ergebnis_der_freigabe(eingabe, _GESTARTET[0], time.monotonic())
-        aufruf = "marke"
+        # Die Suche hält hier nur fest, dass der Aufruf vergeben ist, und ob er abgelehnt ist
+        aufruf = ergebnis_der_freigabe(eingabe, _GESTARTET[0], time.monotonic())[0]
+        if aufruf != "abgelehnt":
+            aufruf = "marke"
     elif transkript == "subagent" and not eingabe.get("agent_id"):
         # Welcher Subagent fragt, ist offen; im Hauptfaden stünde der Aufruf nie, und das
         # Warten dort hielte nur die Ansage auf
@@ -6693,6 +6732,14 @@ def _hook_warten(eingabe: dict, sitzung: str, ereignis: str) -> HookAnsage:
         if aufruf == "keiner" and transkript == "zeitablauf":
             ergebnis = ergebnis_spaeter(eingabe, _GESTARTET[0])
             aufruf = "spaeter" if ergebnis else aufruf
+    if aufruf == "abgelehnt":
+        # Claude wartet auf niemanden. Eine Marke davor klingt trotzdem, als gewöhnliche Antwort
+        # und bis zum Ende
+        protokollieren(f"Freigabe nicht angesagt: Befehl schon abgelehnt ({_kennung(sitzung)})")
+        return HookAnsage(marke, marke, wunsch, transkript=transkript, aufruf=aufruf)
+    # Erst hier: Bleibt der Hook still, behält Notification seinen Satz. Es kommt rund 6 s nach dem
+    # Dialog, die Suche dauert höchstens TRANSKRIPT_WARTEN
+    angesagt_merken(sitzung)
     return HookAnsage(text, marke, wunsch, vorrang=True, transkript=transkript, ergebnis=ergebnis,
                       aufruf=aufruf)
 
@@ -6777,10 +6824,12 @@ def _aussprechen(zu_sagen: HookAnsage, ereignis: str, eingabe: dict, sitzung: st
     # Ihre ältere Rückfrage oder Freigabe ist dann beantwortet, der Dienst beendet sie
     # (--abloesen). Die Freigabe eines Subagenten kann dann noch offen sein, der Dienst
     # verschont sie deshalb (--subagent). Notification nicht, sie trägt die Marke einer offenen
-    # Rückfrage
-    abloesen = _GESTARTET[0] if ereignis in ABLOESEN_EREIGNISSE else 0
-    subagent = ereignis == "freigabe" and (bool(eingabe.get("agent_id"))
-                                           or zu_sagen.transkript == "subagent")
+    # Rückfrage. Ebenso nicht die Marke vor einem schon abgelehnten Befehl: Die Freigabe eines
+    # anderen Aufrufs ist dann womöglich noch offen, und kein neuer Satz nennt sie
+    abgelehnt = zu_sagen.aufruf == "abgelehnt"
+    abloesen = _GESTARTET[0] if ereignis in ABLOESEN_EREIGNISSE and not abgelehnt else 0
+    subagent = ereignis == "freigabe" and not abgelehnt and (
+        bool(eingabe.get("agent_id")) or zu_sagen.transkript == "subagent")
     sprechen_lassen(eingabe, zu_sagen.text, zu_sagen.marke, zu_sagen.vorrang,
                     antwort=zu_sagen.fuer_verlauf, abloesen=abloesen,
                     wunsch=zu_sagen.wunsch, ergebnis=zu_sagen.ergebnis, subagent=subagent)
@@ -6885,7 +6934,7 @@ def kette_melden(uhr: Stoppuhr, ereignis: str, sitzung: str, eingabe: dict,
     """Zeile der Kette für diesen Hook. Werkzeug und tool_use_id nur bei Rückfrage und Freigabe:
     Name und Kennung des Aufrufs, nichts aus tool_input. aufruf sagt bei einer Freigabe, ob der
     Hook ihren Aufruf fand (ergebnis_der_freigabe), ihn nachreicht (spaeter, dann folgt eine Zeile
-    nachgereicht) oder wegen einer Marke nicht suchte; gefunden ist dessen Kennung, denn
+    nachgereicht) oder wegen einer Marke nicht nennt; gefunden ist dessen Kennung, denn
     PermissionRequest nennt keine. permission_mode ist der Modus der Sitzung: Er soll zeigen, wer
     die Freigaben erteilt, deren Befehl schon nach einer Sekunde fertig ist."""
     werkzeug = werkzeug_id = modus = None

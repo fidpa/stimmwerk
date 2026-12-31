@@ -10,6 +10,8 @@ import importlib.util
 import io
 import json
 import shutil
+import signal
+import subprocess
 import sys
 import tempfile
 import time
@@ -153,6 +155,77 @@ class Modelle(unittest.TestCase):
             rc, ereignisse = self._laden()
         self.assertEqual(rc, 1)
         self.assertIn("schon geladen", ereignisse[-1]["meldung"])
+
+    def _abbruch(self, abbrechen) -> tuple[int, float]:
+        """modelle.py als Programm, der Download ist nachgebaut: Ein Thread aus einem Pool wie in
+        huggingface_hub arbeitet noch 30 s weiter. Exit-Code und Dauer nach abbrechen."""
+        (self.tmp / "nachbau.py").write_text(NACHBAU, encoding="utf-8")
+        # Ein Hintergrundjob der Shell vererbt „SIGINT ignorieren“, dann käme der Abbruch nie an
+        vorher = signal.signal(signal.SIGINT, signal.default_int_handler)
+        self.addCleanup(signal.signal, signal.SIGINT, vorher)
+        prozess = subprocess.Popen(
+            [sys.executable, "-B", str(self.tmp / "nachbau.py"), str(REPO / "werkzeuge"),
+             str(self.ordner)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        self.addCleanup(prozess.stderr.close)
+        self.addCleanup(prozess.stdout.close)
+        self.addCleanup(prozess.wait, 5)
+        self.addCleanup(prozess.kill)
+        for zeile in prozess.stdout:
+            if json.loads(zeile)["ereignis"] == "fortschritt":
+                break
+        else:
+            self.fail(prozess.stderr.read())
+        beginn = time.monotonic()
+        abbrechen(prozess)
+        try:
+            rc = prozess.wait(10)
+        except subprocess.TimeoutExpired:
+            self.fail("der Download läuft nach dem Abbruch weiter")
+        return rc, time.monotonic() - beginn
+
+    @unittest.skipIf(sys.platform == "win32", "SIGINT geht dort nicht an einen einzelnen Prozess")
+    def test_abbrechen_beendet_den_download(self):
+        rc, dauer = self._abbruch(lambda p: p.send_signal(signal.SIGINT))
+        self.assertEqual(rc, 130)
+        self.assertLess(dauer, 5)
+
+    @unittest.skipIf(sys.platform == "win32", "Pipes brechen dort mit einem anderen Fehler")
+    def test_ende_der_app_beendet_den_download(self):
+        rc, dauer = self._abbruch(lambda p: p.stdout.close())
+        self.assertEqual(rc, 1)
+        self.assertLess(dauer, 5)
+
+
+# Läuft durch den echten Einstieg von modelle.py; ersetzt sind nur das Netz und die Modellliste
+NACHBAU = """
+import sys, time, types
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+werkzeuge, ordner = sys.argv[1:]
+sys.path.insert(0, werkzeuge)
+pool = ThreadPoolExecutor(1)
+
+def snapshot_download(*args, **kwargs):
+    return pool.submit(time.sleep, 30).result()
+
+hub = types.ModuleType("huggingface_hub")
+hub.snapshot_download = snapshot_download
+hub.constants = types.SimpleNamespace(HF_HUB_CACHE=ordner)
+sys.modules["huggingface_hub"] = hub
+sys.modules["tqdm"] = types.ModuleType("tqdm")
+sys.modules["tqdm"].tqdm = type("tqdm", (), {})
+sys.argv = ["modelle.py", "laden", "--json"]
+quelle = open(werkzeuge + "/modelle.py", encoding="utf-8").read()
+kopf, einstieg = quelle.split('if __name__ == "__main__":')
+modul = types.ModuleType("__main__")
+modul.__file__ = werkzeuge + "/modelle.py"
+exec(compile(kopf, "modelle.py", "exec"), modul.__dict__)
+modul.modelle = lambda: [("a/b", ["*"], "abc")]
+modul.cache_ordner = lambda repo: Path(ordner)
+modul.gesamt = lambda repo, muster, revision=None: (100, 0)
+modul.vollstaendig = lambda repo, muster, revision=None: False
+exec(compile("if True:" + einstieg, "modelle.py", "exec"), modul.__dict__)
+"""
 
 
 if __name__ == "__main__":

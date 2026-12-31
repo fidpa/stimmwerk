@@ -137,12 +137,18 @@ enum Kennung {
     /// Protokoll der Wache (stderr) und des Dämpfers, neben dem des Dienstes
     static let daempfenProtokoll = home.appendingPathComponent("Library/Logs/stimmwerk/daempfen.log")
     /// Ohne Lebenszeichen der Wache so lange löst der Dämpfer den Tap auf (LEBT in daempfen.py
-    /// ist 1 s); neu gestartet wird nach daempfenNeustart, höchstens daempfenVersuche Mal je
-    /// Start der App; RC_LAEUFT_SCHON in daempfen.py heißt: eine andere Wache läuft
+    /// ist 1 s); neu gestartet wird nach daempfenNeustart, höchstens daempfenVersuche Mal
+    /// hintereinander, wobei ein Lauf ab daempfenStabil die alten Abstürze vergisst;
+    /// RC_LAEUFT_SCHON in daempfen.py heißt: eine andere Wache läuft
     static let daempfenStill: TimeInterval = 3
     static let daempfenNeustart: TimeInterval = 5
     static let daempfenVersuche = 3
+    static let daempfenStabil: TimeInterval = 60
     static let daempfenLaeuftSchon: Int32 = 3
+    /// Läuft eine Arbeit an Core Audio länger, gilt das Dämpfen als gestört. Nicht früher, weil der
+    /// erste Aufruf auf den Dialog der Berechtigung wartet (am 05.12.2026 einmal 13 s, einmal über
+    /// eine Minute, bis der Nutzer klickte)
+    static let daempfenHaengt: TimeInterval = 60
     /// So oft schaut der Dämpfer nach dem Schalter, der auch im Terminal wechseln kann
     static let daempfenSchalterRunde: TimeInterval = 2
     /// Rampe des Pegels hinunter und hinauf, in Sekunden
@@ -153,6 +159,10 @@ enum Kennung {
     /// Wo der Befehl claude üblicherweise liegt
     static let claudeOrte = [home.appendingPathComponent(".local/bin/claude").path,
                              "/opt/homebrew/bin/claude", "/usr/local/bin/claude"]
+
+    /// Bittet die App 30 s nach der letzten Aktion aus der Kurzbefehle-App, sich zu beenden, wenn
+    /// eine Aktion sie gestartet hat (Beenden.swift)
+    static let aktionenDienst = "/usr/libexec/linkd"
 
     /// PATH für den Kern: ohne Homebrew, was der Kern braucht, hat er im Bundle. /usr/sbin für
     /// ioreg (Leerlaufzeit); sprechen.sh hängt /opt/homebrew/bin selbst an, für das Tempo
