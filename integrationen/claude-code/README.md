@@ -337,7 +337,7 @@ Ein Stoppwort bricht die Ausgabe der eigenen Sitzung ab. Läuft für sie nichts,
 Antwort, die gerade klingt, auch aus einer anderen Sitzung: Man tippt „Psst“ ins Fenster mit dem
 Fokus, gesprochen hat vielleicht ein anderes. Wartende Antworten anderer Sitzungen bleiben.
 Wechselt die sprechende Sitzung, beginnt die Antwort mit dem Namen des Projektordners, etwa
-„Aus Notizen.“ für einen Ordner `notizen`.
+„Aus Notizen.“ für einen Ordner `notizen`. Einen anderen Namen gibt `SPRECHEN_NAMEN` (unten).
 
 **Rückfragen und Freigaben zuerst:** `frage`, `freigabe` und `notification` mit festem Satz geben
 den Auftrag mit `--vorrang` an den Dienst (`sprechen.sh`, oben). Er kommt vor die wartenden
@@ -442,6 +442,11 @@ klingt; die nächste Antwort spielt es aber nicht mehr. Ein Dienst, der schon vo
 v0.15.0 lief, kennt die Datei bis zu seinem Neustart nicht (`./sprechen.sh --beenden`). Als
 Tastenkürzel:
 `taste-stumm` (siehe unten).
+
+Eine Ausnahme ist [markierter Text](../../app/README.md#markierten-text-vorlesen), den du in einem anderen
+Programm selbst zum Vorlesen wählst: Er klingt auch auf einem stummen Gerät und ohne Kopfhörer. Stumm
+schalten, während er klingt, beendet ihn, auch von einem anderen Gerät aus. War das Gerät schon stumm,
+beendet `taste-stumm` nur ihn, und es bleibt stumm.
 
 **Stumm mit Frist:** Hinter `stumm` darf eine Dauer oder eine Uhrzeit stehen, etwa
 `/sprechen stumm 30m`, `stumm 2 stunden`, `stumm 1h30`, `stumm eine halbe stunde`,
@@ -617,6 +622,7 @@ Player in `SPRECHEN_PLAYER` mit vollem Pfad angeben, `~/bin/player` fände der H
 |---|---|---|
 | `SPRECHEN_STIMME` | `kollege` | Stimme aus `stimmen/` oder dem privaten Ordner, sachlicher Gesprächston; `kollegin` klingt ebenso mit einer Frauenstimme, `kollegin-jung` jünger und herzlicher |
 | `SPRECHEN_STIMMEN` | leer | eigene Stimme je Projekt, Paare `Projekt=Stimme` oder `Projekt=Stimme,Stimme` zur Wahl je Antwort, siehe unten |
+| `SPRECHEN_NAMEN` | leer | anderer Name für ein Projekt, Paare `Ordner=Name`, siehe unten |
 | `SPRECHEN_ANSAGE` | leer | `0`: kein „Aus <Projekt>.“, wenn eine andere Sitzung spricht als zuletzt |
 | `SPRECHEN_TEMPO` | `1.0` | Sprechtempo, 0.5 bis 2.0; nur mit 1.0 streamt der Dienst; in der Mac-App im Menü „Tempo“ wählbar |
 | `SPRECHEN_LAUTER` | `8` | Anhebung in dB, 0 bis 15, mit Limiter |
@@ -628,6 +634,15 @@ Player in `SPRECHEN_PLAYER` mit vollem Pfad angeben, `~/bin/player` fände der H
 | `SPRECHDIENST_LEERLAUF` | `1200` | Sekunden ohne Auftrag, nach denen der Sprechdienst endet, mindestens 60 |
 | `SPRECHEN_STUMM_DAUER` | leer | Frist für ein `stumm` ohne Dauer, etwa `2h`, auch für den Menüeintrag „Stumm“ und `taste-stumm` ohne Dauer; gilt nur in dieser Datei, siehe „Stumm mit Frist“ oben |
 | `SPRECHEN_MIKROFON_IGNORIEREN` | leer | Bundle-IDs oder Programmnamen, die bei der Pause bei belegtem Mikrofon nicht zählen, durch Leerzeichen getrennt; gilt nur in dieser Datei, siehe „Pause bei belegtem Mikrofon“ unten |
+
+**Anderer Name für ein Projekt:** `SPRECHEN_NAMEN='.claude=Leitstand dta-agent=Rechnungs-Agent'`
+ersetzt den Ordnernamen. Die Ansage heißt dann „Aus Leitstand.“ statt „Aus Claude.“, und auch Menü,
+Verlauf, stumm und Solo führen das Projekt unter dem neuen Namen. Links steht der Ordnername genau
+wie auf der Platte, mit Punkt am Anfang, groß oder klein geschrieben. Ein Bindestrich im Namen
+rechts wird zum Leerzeichen („Aus Rechnungs Agent.“). In `SPRECHEN_STIMMEN` steht weiter der
+Ordnername. War das Projekt beim Umbenennen stumm oder im Solo, gilt das für den alten Namen;
+danach neu schalten. Einen Teil ohne `=` meldet `pruefen` als Fehler, der Hook übergeht ihn. Die
+Zeile gehört auf jedes Gerät, auf dem Sitzungen dieses Projekts laufen.
 
 **Eigene Stimme je Projekt:** `SPRECHEN_STIMMEN='stimmwerk=dozent notizen=erzaehler'` lässt
 jedes genannte Projekt mit seiner Stimme sprechen, alle anderen mit `SPRECHEN_STIMME`. Projekt ist

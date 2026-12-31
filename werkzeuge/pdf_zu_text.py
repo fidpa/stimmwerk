@@ -18,10 +18,12 @@ Usage:
     pdf_zu_text.py input.pdf --clean          # Layout bereinigen (Fliesstext)
     pdf_zu_text.py input.pdf --clean --page-markers  # dazu [Seite N] je Seite
 
-Version: 1.3.1
-Date: 2026-12-24
+Version: 1.4.0
+Date: 2026-12-31
 
 Changelog:
+    v1.4.0 (2026-12-31): markierten_text_aufbereiten() löst Umbrüche und Trennstriche in Text ohne
+        Koordinaten (sprechen.sh --markiert); an der Ausgabe für PDFs ändert sich nichts
     v1.3.1 (2026-12-24): --clean behält Text neben einer Tabelle und die letzten Zeilen einer
         Seite mit Fußnoten (deren Nummern galten als Seitenzahlen); scheitert Tesseract, nennt
         eine Meldung auch mit -q die Seiten ohne Text und den Grund; ein als Linie
@@ -698,6 +700,94 @@ def _paragraphs(
     return list(zip(tops, paras, strict=True))
 
 
+# Markierter Text aus einem anderen Programm (sprechen.sh --markiert) hat keine Koordinaten, nur
+# Zeilen. Ob sie umbrochen sind, zeigt ihre Länge: Fließtext aus PDF und Mail bricht zwischen 40 und
+# 120 Zeichen um, und nur die letzte Zeile eines Absatzes ist deutlich kürzer
+MARKIERT_ZEILE = (40, 120)
+# Ab diesem Anteil der üblichen Länge geht der Absatz in der nächsten Zeile weiter
+MARKIERT_VOLL = 0.7
+_MARKIERT_URL_RE = re.compile(r"<?(?:https?://|www\.)[^\s<>]*[^\s<>.,;:!?)\]}\"'“”»«]>?")
+# Beginn einer Zeile, der eine umbrochene Adresse fortsetzt. Nur so etwas wird angehängt, und nur
+# an eine Adresse, die sichtbar abbricht (_url_continues): Ein Preis, ein Datum oder „und/oder“
+# fiele sonst mit der Adresse weg. Bleibt ein Rest stehen, wird er nur mitgesprochen
+_MARKIERT_URL_REST_RE = re.compile(
+    r"(?!\d+[.,:]\d|\w+/\w+[.,;:!?]*(?:\s|$))\S*(?:[/=&%_?#]|\w\.\w{2})")
+_MONATE = ("Januar|Jänner|Februar|März|April|Mai|Juni|Juli|August|September|Oktober|November|"
+           "Dezember")
+# Aufzählungszeichen (Gruppe zeichen, wird nicht gesprochen) oder Nummer; „3. Januar“ ist keine
+_MARKIERT_PUNKT_RE = re.compile(
+    rf"(?:(?P<zeichen>[•·▪■◦➢►✓*–-])|\d{{1,3}}[.)](?!\s*(?:{_MONATE})\b)|[a-zA-Z]\))\s+(?=\S)")
+
+
+def _markiert_absaetze(zeilen: list[str]) -> list[str]:
+    """Zeilen eines Blocks ohne Leerzeile zu Absätzen verbinden."""
+    laengen = sorted(len(_MARKIERT_URL_RE.sub("", z).strip()) for z in zeilen)
+    # Das 90. Perzentil wie in _paragraphs, aber gerundet: Bei zwei Zeilen zählt die längere
+    ueblich = laengen[round(0.9 * (len(laengen) - 1))]
+    umbrochen = MARKIERT_ZEILE[0] <= ueblich <= MARKIERT_ZEILE[1]
+    absaetze: list[str] = []
+    voll = in_liste = False
+    for zeile in zeilen:
+        punkt = _MARKIERT_PUNKT_RE.match(zeile)
+        if voll and not in_liste and not absaetze[-1].endswith((".", "!", "?", ":", ";")):
+            # Mitten im Satz: „des 19. Jahrhunderts“ oder ein Gedankenstrich
+            punkt = None
+        getrennt = (bool(absaetze) and re.search(r"[^\W\d_]-$", absaetze[-1]) is not None
+                    and zeile[0].isalpha())
+        nach_url = bool(absaetze) and _URL_TAIL_RE.search(absaetze[-1]) is not None
+        rest = (nach_url and _MARKIERT_URL_REST_RE.match(zeile) is not None
+                and _url_continues(absaetze[-1], False))
+        if punkt is not None and punkt["zeichen"]:
+            zeile = zeile[punkt.end():]
+        if rest:
+            absaetze[-1] = _join_lines(absaetze[-1], zeile)
+        elif punkt is None and nach_url and voll:
+            absaetze[-1] = f"{absaetze[-1]} {zeile}"
+        elif punkt is None and not nach_url and (voll or getrennt):
+            absaetze[-1] = _join_lines(absaetze[-1], zeile)
+        else:
+            absaetze.append(zeile)
+            in_liste = punkt is not None
+        voll = umbrochen and len(zeile) >= MARKIERT_VOLL * ueblich
+    return absaetze
+
+
+def _markiert_ohne_adressen(absatz: str) -> str:
+    """Webadressen weglassen, samt der Klammer, in der sonst nichts stand."""
+    ohne, anzahl = _MARKIERT_URL_RE.subn("", absatz)
+    if not anzahl:
+        return absatz
+    ohne = re.sub(r"\(\s*\)", "", ohne)
+    return " ".join(re.sub(r"\s+([.,;:!?])", r"\1", ohne).split())
+
+
+def markierten_text_aufbereiten(text: str) -> str:
+    """
+    Text, den jemand in einem anderen Programm markiert hat, zum Vorlesen aufbereiten: Umbrüche
+    mitten im Satz und Trennstriche am Zeilenende auflösen, Webadressen weglassen. Zurück kommen
+    Absätze mit Leerzeile dazwischen; ohne sie fügte qwen.read_paragraphs Listen wieder zusammen.
+    Besteht der Text nur aus Adressen, bleiben sie stehen. Eine Liste ohne Aufzählungszeichen mit
+    ähnlich langen Zeilen rutscht zu einem Absatz zusammen; es fehlt dann nur die Pause.
+    """
+    # Weiches Trennzeichen am Zeilenende verbindet, sonst fällt es weg wie die übrigen
+    # unsichtbaren Zeichen und der Platzhalter für ein Bild (U+FFFC); U+2010 ist ein Bindestrich
+    text = re.sub("\u00ad[ \t]*\r?\n[ \t]*", "", text).replace("\u2010", "-")
+    text = re.sub("[\u00ad\u200b\u2060\ufeff\ufffc]", "", text)
+    bloecke: list[list[str]] = [[]]
+    for roh in text.splitlines():
+        zeile = " ".join(roh.split())
+        if not zeile:
+            bloecke.append([])
+        elif _bullet(zeile) is None or zeile == "o":  # ein Zeichen allein: Sein Text folgt
+            bloecke[-1].append(zeile)
+        elif bloecke[-1]:
+            bloecke.append([])
+    _collect_vocabulary([z for block in bloecke for z in block])
+    absaetze = [a for block in bloecke if block for a in _markiert_absaetze(block)]
+    ohne = [a for a in map(_markiert_ohne_adressen, absaetze) if re.search(r"\w", a)]
+    return "\n\n".join(ohne or absaetze)
+
+
 def _horizontal_strokes(page: Any) -> list[tuple[float, float, float]]:
     """Waagerechte Striche einer Seite als (x0, x1, y), gezeichnet als Linie oder flaches Rechteck."""
     strokes = []
@@ -1147,7 +1237,7 @@ Beispiele:
                              "(mit --clean: gedruckte Seitenzahl)")
     parser.add_argument("-q", "--quiet", action="store_true",
                         help="Keine Status-Meldungen ausgeben")
-    parser.add_argument("--version", action="version", version="%(prog)s 1.3.1")
+    parser.add_argument("--version", action="version", version="%(prog)s 1.4.0")
 
     args = parser.parse_args()
 

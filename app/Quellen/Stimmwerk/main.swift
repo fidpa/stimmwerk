@@ -7,7 +7,8 @@
 // Pfade in Kennung.swift, das Symbol in Symbol.swift, das Menü in Menue.swift, das
 // Einrichtungsfenster in Einrichtung.swift, das Dämpfen anderer Töne in Daempfer.swift,
 // der Neustart von Core Audio und die Mitteilung dazu in CoreAudio.swift, die Tastenkürzel in
-// Tastenkuerzel.swift und ihr Fenster in TastenkuerzelFenster.swift.
+// Tastenkuerzel.swift und ihr Fenster in TastenkuerzelFenster.swift, das Vorlesen von markiertem
+// Text in Vorlesen.swift.
 import AppKit
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
@@ -15,6 +16,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         menue.starten()
+        // Startet macOS die App für den Dienst, ruft es ihn gleich nach dieser Methode auf
+        NSApp.servicesProvider = menue.vorleser
+        // Nach dem ersten Start steht der Eintrag so nach 1 s in den Menüs, sonst nach 11 s
+        // (gemessen am 31.12.2026 unter macOS 27.3)
+        NSUpdateDynamicServices()
     }
 
     /// Wache des Dämpfens beenden und einen Tap auflösen; endete die App ohne das, endet der Tap

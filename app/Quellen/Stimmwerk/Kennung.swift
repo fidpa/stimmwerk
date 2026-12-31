@@ -43,6 +43,17 @@ enum Kennung {
     /// (pruefen fragt schlafende Geräte nacheinander ab, je bis 6 s)
     static let aktionQuelle = "kurzbefehl-"
     static let aktionKernFrist: TimeInterval = 60
+    /// Markierter Text (Vorlesen.swift): Option von sprechen.sh, Anfang der Quelle und Kennung der
+    /// Mitteilung, wenn nichts klingt; eine neue ersetzt die alte
+    static let markiertOption = "--markiert"
+    static let markiertQuelle = "markiert-"
+    /// Zusatz in der Ausgabe von sprechen.sh --markiert, wenn der erste Ton noch dauert, und der
+    /// Ton, der dann den Klick bestätigt: von den Systemtönen der mit dem langsamsten Anstieg
+    /// (143 ms) und der tiefsten Lage (236 Hz), 0,3 s kurz (gemessen am 31.12.2026), dazu leise
+    static let markiertLaedt = "Modell lädt"
+    static let markiertTon = "Bottle"
+    static let markiertTonLautstaerke: Float = 0.4
+    static let vorlesenMitteilung = "vorlesen"
     /// Feld grund aus sprechen.sh --pause --json, wenn nichts klingt oder wartet
     static let pauseLeer = "leer"
     /// Vermerk im Verlauf, wenn eine Antwort still blieb, weil ihr Projekt stumm ist

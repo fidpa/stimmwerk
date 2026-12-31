@@ -15,12 +15,14 @@ Aenderung an der Hoerfassung. Danach den Unterschied mit git diff lesen: Jede
 geaenderte Zeile muss genau diese Aenderung sein, sonst ist es ein Fehler.
 """
 
+import importlib.util
 import os
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from typing import ClassVar
 
 from beispiel_pdf import erzeuge, erzeuge_seiten, gitter, scan
 
@@ -418,6 +420,130 @@ class QwenSchreibweisen(unittest.TestCase):
                      "Weberei", "Webereien"):
             with self.subTest(wort=wort):
                 self.assertIn(wort, self._sprich(f"Das Wort {wort} bleibt."))
+
+
+class MarkierterText(unittest.TestCase):
+    """markierten_text_aufbereiten für sprechen.sh --markiert: Umbrüche aus PDF und Mail lösen, ohne
+    Absätze und Listen zusammenzuziehen. Die Erwartung ist von Hand geschrieben."""
+
+    PDF = ("Die Stimme liest den mar-\nkierten Text vor. Das ist ein Absatz, der über mehrere "
+           "Zei-\nlen geht und am Ende kurz ist.\nEin neuer Absatz beginnt hier und ist "
+           "ebenfalls lang genug für\nzwei Zeilen.")
+    LANG = ("Ein Browser liefert jeden Absatz als eine einzige Zeile, und die ist dann oft "
+            "deutlich länger als alles, was ein Umbruch ergäbe.")
+    FAELLE: ClassVar[dict] = {
+        "PDF mit Trennstrichen": (PDF, [
+            "Die Stimme liest den markierten Text vor. Das ist ein Absatz, der über mehrere Zeilen "
+            "geht und am Ende kurz ist.",
+            "Ein neuer Absatz beginnt hier und ist ebenfalls lang genug für zwei Zeilen."]),
+        "Ergänzungsstrich und Kopplung": (
+            "Das betrifft Wirtschaftsgüter sowie alle übrigen Steuer-, Rechts-\n"
+            "und Wirtschaftsfragen, die jemand im Rahmen eines neuen KI-\nChatbots stellt.",
+            ["Das betrifft Wirtschaftsgüter sowie alle übrigen Steuer-, Rechts- und "
+             "Wirtschaftsfragen, die jemand im Rahmen eines neuen KI-Chatbots stellt."]),
+        "Mail mit Aufzählung": (
+            "Hallo Herr Beispiel,\n\nanbei die Unterlagen für das Treffen am Montag um neun Uhr, "
+            "bitte\nbringen Sie außerdem mit:\n- den Vertrag in der unterschriebenen Fassung samt "
+            "allen Anlagen und\n  Nachträgen\n- Ihren Ausweis\n\nViele Grüße\nErika",
+            ["Hallo Herr Beispiel,",
+             "anbei die Unterlagen für das Treffen am Montag um neun Uhr, bitte bringen Sie "
+             "außerdem mit:",
+             "den Vertrag in der unterschriebenen Fassung samt allen Anlagen und Nachträgen",
+             "Ihren Ausweis", "Viele Grüße", "Erika"]),
+        "Liste ohne Zeichen": ("Äpfel\nBirnen\nKirschen und Pflaumen",
+                               ["Äpfel", "Birnen", "Kirschen und Pflaumen"]),
+        "Liste mit Nummern": (
+            "1. Der erste Punkt füllt eine ganze Zeile und geht dann noch weiter bis\nin die "
+            "zweite.\n2. Der zweite Punkt füllt ebenfalls eine ganze Zeile, ohne ein Ende\n"
+            "3. Dritter",
+            ["1. Der erste Punkt füllt eine ganze Zeile und geht dann noch weiter bis in die "
+             "zweite.", "2. Der zweite Punkt füllt ebenfalls eine ganze Zeile, ohne ein Ende",
+             "3. Dritter"]),
+        "Datum am Zeilenanfang": (
+            "Die nächste Sitzung des Ausschusses findet voraussichtlich erst am\n3. Januar statt.",
+            ["Die nächste Sitzung des Ausschusses findet voraussichtlich erst am 3. Januar "
+             "statt."]),
+        "überlange Adresse im Absatz": (
+            "Mehr dazu steht auf der Seite des Herstellers, die wir hier verlinken:\n"
+            "https://www.example.org/ein/langer/pfad/mit/vielen/teilen/und/noch/mehr/teilen/und/"
+            "einer/abfrage?eins=1&zwei=2&drei=1234567890\nDort finden sich auch die Preise "
+            "(https://example.org/preise).",
+            ["Mehr dazu steht auf der Seite des Herstellers, die wir hier verlinken: Dort finden "
+             "sich auch die Preise."]),
+        "umbrochene Adresse": (
+            "Die Quelle steht unter https://www.example.org/publikationen/2026/\n"
+            "bericht_final.pdf?seite=3 und wurde am Montag geprüft.",
+            ["Die Quelle steht unter und wurde am Montag geprüft."]),
+        "Preis, Datum und Schrägstrich nach der Adresse": (
+            "Die Tickets für den ganzen Abend gibt es unter https://example.org/tickets/\n"
+            "12.50 Euro kosten sie, alles Weitere steht auf https://example.org/abend/\n"
+            "und/oder im Aushang neben der Tür, die Karten gelten bis https://example.org/\n"
+            "31.12.2026 und danach nicht mehr.",
+            ["Die Tickets für den ganzen Abend gibt es unter 12.50 Euro kosten sie, alles Weitere "
+             "steht auf und/oder im Aushang neben der Tür, die Karten gelten bis 31.12.2026 und "
+             "danach nicht mehr."]),
+        "Ordnungszahl und Gedankenstrich am Zeilenanfang": (
+            "Die Lage der Arbeiter in den Städten änderte sich grundlegend im Laufe des\n"
+            "19. Jahrhunderts, und sie änderte sich noch einmal, als an diesem Abend\n"
+            "– wie immer, wenn es regnete – niemand kam.",
+            ["Die Lage der Arbeiter in den Städten änderte sich grundlegend im Laufe des 19. "
+             "Jahrhunderts, und sie änderte sich noch einmal, als an diesem Abend – wie immer, "
+             "wenn es regnete – niemand kam."]),
+        "Adresse vor dem Gruß": ("Siehe https://example.org/\nGruß aus Bonn",
+                                 ["Siehe", "Gruß aus Bonn"]),
+        "nur eine Adresse": ("https://www.example.org/a\n", ["https://www.example.org/a"]),
+        "ein Absatz je Zeile": (f"{LANG}\n{LANG}", [LANG, LANG]),
+        "weiches Trennzeichen und Bild": ("Donau\u00addampf\u00ad\nschiff \ufffc fährt",
+                                          ["Donaudampfschiff fährt"]),
+        "Zeichen allein auf der Zeile": ("Zwei Dinge:\n•\nErstens\n•\nZweitens",
+                                         ["Zwei Dinge:", "Erstens", "Zweitens"]),
+        "Zeilenenden von Windows": ("Hallo\r\n\r\nWelt", ["Hallo", "Welt"]),
+        "leer": (" \n\ufffc\n", []),
+    }
+
+    def setUp(self) -> None:
+        sys.path.insert(0, str(REPO / "werkzeuge"))
+        import pdf_zu_text
+        self.aufbereiten = pdf_zu_text.markierten_text_aufbereiten
+
+    def test_faelle(self) -> None:
+        for name, (text, erwartet) in self.FAELLE.items():
+            with self.subTest(name=name):
+                self.assertEqual([a for a in self.aufbereiten(text).split("\n\n") if a], erwartet)
+
+    def test_grenzen_der_zeilenlaenge(self) -> None:
+        # Wörter zu neun Buchstaben: 39 und 121 Zeichen sind kein Umbruch, 40 und 120 schon; ab
+        # 70 % der üblichen Länge geht der Absatz weiter
+        def zeile(n: int) -> str:
+            return ("abcdefghi " * 13)[:n - 1].replace(" ", "x") + "z"
+        for laenge, umbrochen in ((39, False), (40, True), (120, True), (121, False)):
+            with self.subTest(laenge=laenge):
+                text = self.aufbereiten("\n".join([zeile(laenge)] * 3))
+                self.assertEqual(text.count("\n\n"), 0 if umbrochen else 2)
+        for laenge, weiter in ((69, False), (70, True)):
+            with self.subTest(laenge=laenge):
+                text = self.aufbereiten("\n".join([zeile(100), zeile(laenge), "Ende"]))
+                self.assertEqual(text.count("\n\n"), 0 if weiter else 1)
+
+    def test_gedicht_und_schmale_spalte_verlieren_kein_wort(self) -> None:
+        # Bekannte Grenze: Gedichtzeilen können zusammenrutschen, es fehlt dann die Pause
+        for text in ("Der Abend senkt sich still und leise nieder,\nund über Feld und Wiese "
+                     "liegt ein Duft,\nes klingen aus der Ferne alte Lieder\nund ziehen langsam "
+                     "durch die milde Luft.",
+                     "Der Rat der Stadt hat am\nDienstag über den Haus-\nhalt beraten."):
+            with self.subTest(text=text[:20]):
+                self.assertEqual("".join(self.aufbereiten(text).split()),
+                                 "".join(text.replace("Haus-\n", "Haus").split()))
+
+    @unittest.skipUnless(importlib.util.find_spec("soundfile"), "numpy und soundfile fehlen")
+    def test_ergibt_die_stuecke_die_der_dienst_spricht(self) -> None:
+        import sprechdienst
+        for name in ("PDF mit Trennstrichen", "Mail mit Aufzählung", "ein Absatz je Zeile"):
+            text, erwartet = self.FAELLE[name]
+            with self.subTest(name=name):
+                stuecke = sprechdienst.stuecke(self.aufbereiten(text))
+                self.assertEqual(sum(ende for _, ende in stuecke), len(erwartet))
+                self.assertEqual(" ".join(s for s, _ in stuecke), " ".join(erwartet))
 
 
 if __name__ == "__main__":

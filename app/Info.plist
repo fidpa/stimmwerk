@@ -30,6 +30,29 @@
     <true/>
     <key>NSHighResolutionCapable</key>
     <true/>
+    <!-- Dienst für markierten Text (Vorlesen.swift). Ohne NSRequiredContext, auch leer, meldet
+         macOS ihn an, zeigt ihn aber in keinem Menü -->
+    <key>NSServices</key>
+    <array>
+        <dict>
+            <key>NSMessage</key>
+            <string>vorlesen</string>
+            <key>NSPortName</key>
+            <string>@NAME@</string>
+            <key>NSMenuItem</key>
+            <dict>
+                <key>default</key>
+                <string>Mit @NAME@ vorlesen</string>
+            </dict>
+            <key>NSSendTypes</key>
+            <array>
+                <string>public.utf8-plain-text</string>
+                <string>NSStringPboardType</string>
+            </array>
+            <key>NSRequiredContext</key>
+            <dict/>
+        </dict>
+    </array>
     <key>NSAudioCaptureUsageDescription</key>
     <string>Stimmwerk macht andere Programme leiser, solange es spricht, wenn „Andere Töne dämpfen“ eingeschaltet ist. Der Ton wird nur leiser wiedergegeben, nicht aufgezeichnet.</string>
 </dict>

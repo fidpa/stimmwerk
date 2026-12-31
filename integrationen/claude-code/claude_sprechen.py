@@ -240,6 +240,10 @@ der Datei (konfig_anwenden):
                      der Ansage, ohne Paar gilt SPRECHEN_STIMME (projekt_stimme); mehrere
                      Stimmen durch Komma ("notizen=erzaehler,dozent"): die erste spricht, eine
                      Marke wie <!-- sprechen dozent: … --> wählt eine der übrigen
+    SPRECHEN_NAMEN   anderer Name für ein Projekt, Paare Ordner=Name durch Leerzeichen getrennt
+                     (".claude=Leitstand dta-agent=Rechnungs-Agent"); ihn nennen Ansage, Menü
+                     und Verlauf, und unter ihm ist das Projekt stumm oder im Solo. Ein
+                     Bindestrich im Namen wird zum Leerzeichen
     SPRECHEN_ANSAGE  0: kein „Aus <Projekt>.“ beim Wechsel der Sitzung (Standard: Ansage an)
     SPRECHEN_TEMPO   Sprechtempo 0.5 bis 2.0 (Standard: 1.0, nur damit streamt der Dienst);
                      das Menü der App bietet eine Auswahl daraus an (Kennung.tempoWerte)
@@ -1058,8 +1062,8 @@ HOOKS = {"Stop": "stop", "UserPromptSubmit": "prompt", "SessionStart": "start",
          "StopFailure": "abbruch", "MessageDisplay": "anzeige"}
 # Was in der Einstellungsdatei je Gerät stehen darf (konfig_pfad); SPRECHEN_AUS nicht, es gilt
 # für einen Dienst, nicht für das Gerät
-KONFIG_NAMEN = ("SPRECHEN_STIMME", "SPRECHEN_STIMMEN", "SPRECHEN_ANSAGE", "SPRECHEN_TEMPO",
-                "SPRECHEN_LAUTER", "SPRECHEN_UNTERBRECHEN", ZWISCHEN_AUS,
+KONFIG_NAMEN = ("SPRECHEN_STIMME", "SPRECHEN_STIMMEN", "SPRECHEN_NAMEN", "SPRECHEN_ANSAGE",
+                "SPRECHEN_TEMPO", "SPRECHEN_LAUTER", "SPRECHEN_UNTERBRECHEN", ZWISCHEN_AUS,
                 "SPRECHEN_ENTFERNT", "SPRECHEN_ENTFERNT_REPO", "SPRECHEN_PLAYER",
                 "SPRECHEN_GERAETE", "SPRECHEN_LEERLAUF", "SPRECHDIENST_LEERLAUF",
                 "SPRECHEN_AUSGABE", STUMM_DAUER, MIKROFON_IGNORIEREN)
@@ -1539,11 +1543,34 @@ class Stoppuhr:
 _UHR: Stoppuhr | None = None
 
 
-def projekt(eingabe: dict) -> str:
+def projekt_ordner(eingabe: dict) -> str:
     """Ordnername des Projekts: der letzte Teil von CLAUDE_PROJECT_DIR, das Claude Code den
     Hooks setzt; das cwd der Eingabe kann nach einem cd ein Unterordner sein."""
     ordner = os.environ.get("CLAUDE_PROJECT_DIR") or str(eingabe.get("cwd") or "")
     return Path(ordner).name if ordner else ""
+
+
+def namen_paare(wert: str) -> tuple[dict[str, str], list[str]]:
+    """SPRECHEN_NAMEN als Ordnername (klein geschrieben) zum Namen des Projekts, dazu die Teile,
+    die kein Paar Ordner=Name sind. Ein Name nur aus Trennzeichen zählt dazu, denn von ihm bliebe
+    in der Ansage nichts übrig."""
+    paare: dict[str, str] = {}
+    falsch = []
+    for teil in wert.split():
+        ordner, _, name = teil.partition("=")
+        if ordner and projekt_schluessel(name):
+            paare[ordner.casefold()] = name
+        else:
+            falsch.append(teil)
+    return paare, falsch
+
+
+def projekt(eingabe: dict) -> str:
+    """Name des Projekts: der aus SPRECHEN_NAMEN, sonst der Ordnername. Ansage, Verlauf, stumm und
+    Solo nehmen denselben, weil andere Geräte das Projekt aus der Ansage lesen."""
+    ordner = projekt_ordner(eingabe)
+    paare, _ = namen_paare(os.environ.get("SPRECHEN_NAMEN", ""))
+    return paare.get(ordner.casefold(), ordner)
 
 
 def projekt_anzeige(name: str) -> str:
@@ -1610,7 +1637,7 @@ def projekt_stimme(eingabe: dict, wunsch: str = "") -> str:
     gibt, wiese der Dienst ab, und die Antwort bliebe stumm; dann gilt auch SPRECHEN_STIMME."""
     standard = os.environ.get("SPRECHEN_STIMME", STIMME)
     paare, _ = stimmen_paare(os.environ.get("SPRECHEN_STIMMEN", ""))
-    erlaubt = paare.get(projekt(eingabe).casefold(), ())
+    erlaubt = paare.get(projekt_ordner(eingabe).casefold(), ())
     if wunsch and wunsch in erlaubt:
         stimme = wunsch
     else:
@@ -3057,7 +3084,10 @@ def taste_stumm(dauer: str | None = None) -> int:
     es nichts und endet mit 2: Ein fester Kurzbefehl mit Tippfehler soll auffallen, statt wie
     /sprechen stumm bitte still ohne Frist zu schalten. Die App liest die letzte Zeile von stderr
     als Meldung, ein leeres stdout als Kern ohne Dauer (vor dieser Fassung endete der Aufruf
-    still mit 0)."""
+    still mit 0).
+    Ist es schon stumm und klingt trotzdem etwas, dann markierter Text (sprechen.sh --markiert).
+    Gemeint ist er: Er endet, und es bleibt stumm, statt dass Claude wieder laut wird und der Text
+    weiterklingt."""
     if dauer is not None:
         frist, unverstanden = stumm_dauer(dauer, time.time())
         if frist is None:
@@ -3068,6 +3098,10 @@ def taste_stumm(dauer: str | None = None) -> int:
         return _taste_schalten(True, frist)
     if stumm_seit() is None:
         return _taste_schalten(True, stumm_standard())
+    if (not WINDOWS and kern_python() is not None
+            and _stopp_hier(["--markiert"], STOPP_TIMEOUT) == "beendet"):
+        print("Vorlesen beendet, der Gesprächsmodus bleibt stumm.")
+        return 0
     return _taste_schalten(False)
 
 

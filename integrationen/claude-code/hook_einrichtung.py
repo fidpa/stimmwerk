@@ -64,6 +64,8 @@ VERGLEICH = (
     (("SPRECHEN_GERAETE", "SPRECHEN_LEERLAUF"), ("Stop", "StopFailure", *HOOKS_WARTEN), True),
     (("SPRECHEN_STIMME", "SPRECHEN_STIMMEN", "SPRECHEN_ANSAGE", "SPRECHEN_TEMPO",
       "SPRECHEN_LAUTER"), ("Stop", "StopFailure", *HOOKS_WARTEN), False),
+    # Der Prompt-Hook schaltet Projekte stumm und ins Solo, dafür braucht er denselben Namen
+    (("SPRECHEN_NAMEN",), ("Stop", "StopFailure", "UserPromptSubmit", *HOOKS_WARTEN), False),
 )
 MIKROFON_AUSNEHMEN = (f"ein Programm, das es dauerhaft hält, nimmt einstellen "
                       f"{claude_sprechen.MIKROFON_IGNORIEREN}=… mit seiner Bundle-ID aus")
@@ -526,6 +528,8 @@ def pruefen(als_json: bool = False) -> int:
         if woanders:
             melden(bereich, f"{name} in {', '.join(woanders)} gilt nicht, {fuer}; sie gehört "
                    "in die Einstellungsdatei", hinweis=True)
+    for teil in claude_sprechen.namen_paare(os.environ.get("SPRECHEN_NAMEN", ""))[1]:
+        melden("Name", f"SPRECHEN_NAMEN: {teil} ist kein Paar Ordner=Name", True)
     paare, falsch = claude_sprechen.stimmen_paare(os.environ.get("SPRECHEN_STIMMEN", ""))
     vorhanden = claude_sprechen.vorhandene_stimmen()
     standard = os.environ.get("SPRECHEN_STIMME")

@@ -72,6 +72,11 @@ final class Menue: NSObject, NSMenuDelegate {
                                                 Kennung.symbolCoreAudio)
     private var coreAudioLaeuft = false
     private let mitteilung = CoreAudioMitteilung()
+    /// Dienst „Mit Stimmwerk vorlesen“ (Vorlesen.swift)
+    private let vorlesenHinweis = VorlesenHinweis()
+    private(set) lazy var vorleser = Vorleser(hinweis: { [weak self] in
+        self?.vorlesenHinweis.zeigen($0)
+    }, einrichten: { [weak self] in self?.einrichten() })
     private lazy var mitteilungEintrag = eintrag(Texte.coreAudioMelden,
                                                  #selector(mitteilungSchalten),
                                                  Kennung.symbolCoreAudioMelden)
@@ -435,7 +440,11 @@ final class Menue: NSObject, NSMenuDelegate {
         projekteLesen()
         verlaufLesen()
         nachhoerenLesen()
-        Zustand.status { [weak self] status in self?.statuszeileSetzen(status) }
+        let vorlesen = vorlesenHinweis.abholen()
+        Zustand.status { [weak self] status in
+            self?.statuszeileSetzen(status)
+            if let vorlesen { self?.statuszeile.title = vorlesen }
+        }
     }
 
     // MARK: Nachhören

@@ -127,7 +127,7 @@ readonly KERN_CODE=(
     sprechen.sh LICENSE THIRD_PARTY_LICENSES.md
     werkzeuge/sprechdienst.py werkzeuge/qwen.py werkzeuge/atem.py werkzeuge/modelle.py
     werkzeuge/sperre.py werkzeuge/mikrofon.py werkzeuge/daempfen.py werkzeuge/vorrat.py
-    werkzeuge/laute.py werkzeuge/stillstand.py werkzeuge/kopfhoerer.py
+    werkzeuge/laute.py werkzeuge/stillstand.py werkzeuge/kopfhoerer.py werkzeuge/pdf_zu_text.py
     integrationen/claude-code/claude_sprechen.py integrationen/claude-code/hook_einrichtung.py
     integrationen/claude-code/sprechen.md integrationen/claude-code/README.md
 )
@@ -176,6 +176,10 @@ for datei in dateien:
 # Das Hook-Skript lädt dieses Modul erst im Befehl
 if sys.modules["claude_sprechen"]._einrichtung([]) is None:
     sys.exit(1)
+# sprechdienst.py lädt pdf_zu_text erst für markierten Text, ohne die Pakete für PDFs
+import pdf_zu_text
+if pdf_zu_text.markierten_text_aufbereiten("mar-\nkiert") != "markiert":
+    sys.exit("markierten_text_aufbereiten liefert etwas anderes")
 print(len(dateien), "Module geladen", file=sys.stderr)
 ' "${KERN_CODE[@]/#/${ZIEL}/}" || fehler "Ein Modul des Kerns lädt im Bundle nicht"
 

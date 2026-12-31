@@ -47,8 +47,11 @@ final class AuswahlStand: @unchecked Sendable {
 }
 
 enum AktionenAblauf {
-    static func sprechen(_ text: String, warten: Bool,
-                         frist: TimeInterval = Kennung.aktionKernFrist) async throws {
+    /// markiert: Text aus einem anderen Programm (Vorlesen.swift), der Kern spricht ihn sofort.
+    /// Gibt zurück, ob dafür erst das Modell lädt
+    @discardableResult
+    static func sprechen(_ text: String, warten: Bool, markiert: Bool = false,
+                         frist: TimeInterval = Kennung.aktionKernFrist) async throws -> Bool {
         AuswahlStand.geteilt.aktionBeginnt()
         guard let auswahl = try await AuswahlStand.geteilt.abwarten(frist) else {
             throw AktionFehler(satz: Texte.aktionKernUnbekannt)
@@ -59,12 +62,19 @@ enum AktionenAblauf {
         guard let da = modelle.json["vollstaendig"] as? Bool else { throw fehler(modelle, kern) }
         guard da else { throw AktionFehler(satz: Texte.aktionModelleFehlen) }
 
-        let quelle = Kennung.aktionQuelle + UUID().uuidString
+        let quelle = (markiert ? Kennung.markiertQuelle : Kennung.aktionQuelle) + UUID().uuidString
         let p = kern.sprechen(["-v", auswahl.stimme, "-t", auswahl.tempo,
                                "--lauter", Kennung.probeLauter, "--quelle", quelle]
-                              + (warten ? ["--warten"] : []))
+                              + (warten ? ["--warten"] : [])
+                              + (markiert ? [Kennung.markiertOption] : []))
         do {
-            try pruefen(await lauf(p, eingabe: Data(text.utf8)), kern)
+            let ergebnis = try await lauf(p, eingabe: Data(text.utf8))
+            // Der Klon, auf den die Hooks zeigen, kann älter sein als die App
+            if markiert, ergebnis.rc == 2, ergebnis.meldung.contains(Kennung.markiertOption) {
+                throw AktionFehler(satz: Texte.vorlesenKernZuAlt)
+            }
+            try pruefen(ergebnis, kern)
+            return markiert && ergebnis.aus.contains(Kennung.markiertLaedt)
         } catch let abbruch as CancellationError {
             // Der Auftrag kann schon angenommen sein. Erst jetzt, nach dem Ende des Aufrufs:
             // Ein Stopp davor träfe ihn noch nicht

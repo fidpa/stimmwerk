@@ -3437,6 +3437,680 @@ class HandPause(unittest.TestCase):
         senden.assert_not_called()
 
 
+class KlangPlayer(PufferPlayer):
+    """PufferPlayer mit den Messpunkten, an denen der Dienst erkennt, ob schon etwas klang. gespielt
+    nennt je eingereihtem Stück seinen Wert, an ihm erkennt der Test den Satz."""
+
+    def __init__(self):
+        super().__init__()
+        self.start_info = self.erster_block = self.start_grund = None
+        self.gespielt: list[float] = []
+
+    def queue_audio(self, audio):
+        self.gespielt.append(round(float(audio[0]), 2))
+        super().queue_audio(audio)
+
+    def klingt(self):
+        """Der erste Block ist am Gerät."""
+        self.erster_block = (None, None, time.monotonic())
+        self.anspielen()
+
+
+@unittest.skipUnless(ABHAENGIG, "numpy und soundfile fehlen")
+class Markiert(unittest.TestCase):
+    """Markierter Text aus einem anderen Programm (Feld markiert). Der Sprecher-Thread ist der
+    echte, ersetzt sind Modell, Player und Core Audio. Jeder Satz hat im Ton einen eigenen Wert,
+    so zeigt sich, was in welcher Reihenfolge beim Player ankam. tor hält das Rechnen an: Damit
+    stellen die Tests Wettläufe nach, statt auf Zeiten zu hoffen."""
+
+    A = "Die Antwort beginnt mit einem Satz, der für sich allein steht."
+    A2 = "Danach folgt in derselben Antwort noch ein zweiter langer Satz."
+    B = "Eine andere Sitzung hat inzwischen auch etwas zu erzählen hier."
+    F = "Claude wartet auf deine Freigabe für einen Befehl in diesem Ordner."
+    T = "Dieser Text wurde in einem ganz anderen Programm markiert, eben."
+    U = "Der zweite markierte Text soll den ersten ohne Umweg ersetzen."
+    _aufraeumen, _wache = MikrofonPause._aufraeumen, MikrofonPause._wache
+    _belegen, _freigeben = MikrofonPause._belegen, MikrofonPause._freigeben
+    _reihe, _halter = MikrofonPause._reihe, MikrofonPause._halter
+    _belegt_fuer_andere = MikrofonPause._belegt_fuer_andere
+
+    def setUp(self):
+        MikrofonPause.setUp(self)
+        self.schalter.unlink()  # Pause bei Mikrofon nur, wo ein Test sie braucht
+        (self.ordner / "ausreden-aus").unlink()
+        umgebung = unittest.mock.patch.dict(os.environ, {"HOME": str(self.ordner)})
+        umgebung.start()
+        self.addCleanup(umgebung.stop)
+        self.player = KlangPlayer()
+        self.tor = threading.Event()
+        self.tor.set()
+        self.addCleanup(self.tor.set)
+        self.gerechnet: list[str] = []
+        self.addCleanup(self.player.drain_event.set)
+
+    def _rechnen(self, _model, text, *_, **__):
+        self.gerechnet.append(text)
+        self.tor.wait(10)
+        return self.np.full(2400, self._wert(text), self.np.float32)
+
+    def _wert(self, text: str) -> float:
+        return round(0.1 * (1 + (self.A, self.A2, self.B, self.F, self.T, self.U).index(text)), 2)
+
+    def _sprecher(self, laden=None) -> None:
+        def player_bauen():
+            self.dienst.player = self.player
+            return True
+        namen = {"mlx_audio": types.ModuleType("mlx_audio"),
+                 "mlx_audio.tts": types.ModuleType("mlx_audio.tts")}
+        qwen, d = self.s.qwen, self.dienst
+        for patch in (unittest.mock.patch.dict(sys.modules, namen),
+                      unittest.mock.patch.object(qwen, "modell_laden", laden or object),
+                      unittest.mock.patch.object(qwen, "referenz_laden", return_value=(None, "")),
+                      unittest.mock.patch.object(qwen, "haltungen_laden", return_value={}),
+                      unittest.mock.patch.object(qwen, "synthesize_chunk", self._rechnen),
+                      unittest.mock.patch.object(self.s, "strom_moeglich", return_value=False),
+                      unittest.mock.patch.object(d, "_ton_importieren"),
+                      unittest.mock.patch.object(d, "_ton_abwarten"),
+                      unittest.mock.patch.object(d, "_atem_laden", return_value=None),
+                      unittest.mock.patch.object(d, "_player_bauen", player_bauen)):
+            patch.start()
+            self.addCleanup(patch.stop)
+        faden = threading.Thread(target=d._sprecher, daemon=True)
+        self.faeden.append(faden)
+        # Zuletzt angemeldet, zuerst ausgeführt: Der Sprecher endet, bevor die Ersetzungen fallen
+        self.addCleanup(self._sprecher_beenden, faden)
+        faden.start()
+        if laden is None:
+            self._bis(lambda: d.zustand == "bereit")
+
+    def _sprecher_beenden(self, faden):
+        self.dienst.ende.set()
+        self.tor.set()
+        # Ein schon gestoppter Auftrag weckt ihn, sonst wartet er bis zu 1 s an der Schlange
+        self.dienst.auftraege.put(self.s.Auftrag(text="", stimme="", tempo=1.0, mit_atem=True,
+                                                 runde=-1))
+        self.assertTrue(_warten_bis(lambda: self.player.zu_ende() or not faden.is_alive()),
+                        "Der Sprecher endet nicht")
+
+    def _bis(self, bedingung, was: str = ""):
+        self.assertTrue(_warten_bis(bedingung), was or f"gespielt: {self.player.gespielt}")
+
+    def _sprich(self, text: str, quelle: str = "a", **felder) -> dict:
+        antwort = self.dienst._bearbeiten({"cmd": "sprich", "text": text, "stimme": "erzaehler",
+                                           "tempo": 1.0, "mit_atem": True, "quelle": quelle,
+                                           **felder})
+        return antwort
+
+    def _markieren(self, text: str = "", **felder) -> str | None:
+        antwort = self._sprich(text or self.T, "markiert-1", markiert=True, **felder)
+        self.assertTrue(antwort["ok"], antwort)
+        return antwort["markiert"]
+
+    def _klingt(self, *texte: str):
+        """Wartet, bis der Player läuft und zuletzt diese Sätze bekam, und spielt sie an."""
+        werte = [self._wert(t) for t in texte]
+        self._bis(lambda: self.player.stream is not None
+                  and self.player.gespielt[-len(werte):] == werte)
+        self.player.klingt()
+
+    def _frei(self):
+        self._bis(lambda: self.dienst.in_arbeit is None and not self._reihe()
+                  and not self.dienst.pause and not self.dienst.geraetesperre.halter,
+                  f"nicht frei: {self.dienst.pause_gruende}, {self.dienst.geraetesperre.halter}")
+
+    def _folge(self, *texte: str):
+        self.assertEqual(self.player.gespielt, [self._wert(t) for t in texte])
+
+    def test_beendet_die_klingende_antwort_und_klingt_vor_den_wartenden(self):
+        self._sprecher()
+        self._sprich(f"{self.A}\n\n{self.A2}")
+        self._klingt(self.A, self.A2)
+        a = self.dienst.aktuell
+        self._sprich(self.B, "b")
+        self._sprich(self.F, "c", vorrang=True)
+        self.assertEqual(self._markieren(), "angenommen")
+        self._klingt(self.T)
+        self.assertTrue(a.ergebnis["abgebrochen"])
+        self.assertTrue(self._belegt_fuer_andere())
+        self.player.zu_ende()
+        self._klingt(self.F)
+        self.player.zu_ende()
+        self._klingt(self.B)
+        self.player.zu_ende()
+        self._frei()
+        self._folge(self.A, self.A2, self.T, self.F, self.B)
+
+    def test_klingende_freigabe_folgt_danach_von_vorn(self):
+        self._sprecher()
+        self._sprich(self.F, vorrang=True)
+        self._klingt(self.F)
+        self._markieren()
+        self._klingt(self.T)
+        self.player.zu_ende()
+        self._klingt(self.F)
+        self.player.zu_ende()
+        self._frei()
+        self._folge(self.F, self.T, self.F)
+
+    def test_antwort_die_noch_nicht_klang_bleibt(self):
+        # Einmal liegt sie schon im Puffer, einmal rechnet der Sprecher noch
+        for rechnet in (False, True):
+            with self.subTest(rechnet=rechnet):
+                self.dienst.ende.clear()
+                self.player = KlangPlayer()
+                self.gerechnet.clear()
+                if rechnet:
+                    self.tor.clear()
+                self._sprecher()
+                self._sprich(self.A)
+                self._bis(lambda: self.gerechnet == [self.A])
+                if not rechnet:
+                    self._bis(lambda: self.player.stream is not None)
+                self._markieren()
+                self.tor.set()
+                self._klingt(self.T)
+                self.player.zu_ende()
+                self._klingt(self.A)
+                self.player.zu_ende()
+                self._frei()
+                self.assertEqual(self.player.gespielt[-2:], [self._wert(self.T),
+                                                             self._wert(self.A)])
+                self._sprecher_beenden(self.faeden[-1])
+
+    def test_schon_abgeholte_antwort_spielt_nicht_davor(self):
+        self._sprecher()
+        frei, abgeholt = threading.Event(), threading.Event()
+        self.addCleanup(frei.set)
+        echt = self.dienst._zurueckstellen
+
+        def zurueckstellen(auftrag):
+            abgeholt.set()
+            frei.wait(5)
+            return echt(auftrag)
+
+        with unittest.mock.patch.object(self.dienst, "_zurueckstellen", zurueckstellen):
+            self._sprich(self.A)
+            self.assertTrue(abgeholt.wait(5))
+            self._markieren()
+            frei.set()
+            self._klingt(self.T)
+            self.player.zu_ende()
+            self._klingt(self.A)
+            self.player.zu_ende()
+            self._frei()
+        self._folge(self.T, self.A)
+
+    def test_schon_abgeholte_lieferung_wartet_auf_den_text(self):
+        # Eine Antwort legte auch _ausgeben noch zurück, eine Lieferung nicht
+        lieferung = self.s.Auftrag(text=self.A, stimme="erzaehler", tempo=1.0, mit_atem=True,
+                                   runde=0, ziel=unittest.mock.Mock())
+        self._markieren()
+        self.assertTrue(self.dienst._zurueckstellen(lieferung))
+        self.assertEqual([a.text for a in self._reihe()], [self.T, self.A])
+
+    def test_nichts_klingt(self):
+        self._sprecher()
+        self._markieren()
+        self._klingt(self.T)
+        self.assertFalse(self.dienst.pause)
+        self.player.zu_ende()
+        self._frei()
+        self._folge(self.T)
+        # Nach dem Ende ist derselbe Text ein neuer
+        self.assertEqual(self._markieren(), "angenommen")
+        self._klingt(self.T)
+        self.player.zu_ende()
+        self._frei()
+
+    def test_derselbe_text_beendet_ein_anderer_ersetzt(self):
+        self._sprecher()
+        self._sprich(self.B, "b")
+        self._bis(lambda: self.player.stream is not None)
+        self._markieren()
+        self._klingt(self.T)
+        self.assertEqual(self._markieren(self.U), "angenommen")
+        self._klingt(self.U)
+        self.assertEqual(self._markieren(self.U), "beendet")
+        self._klingt(self.B)
+        self.player.zu_ende()
+        self._frei()
+        self._folge(self.B, self.T, self.U, self.B)
+
+    def test_zwei_klicks_solange_der_sprecher_rechnet(self):
+        self.tor.clear()
+        self._sprecher()
+        self._sprich(self.A)
+        self._bis(lambda: self.gerechnet == [self.A])
+        self._markieren()
+        self.assertIn(self.s.MARKIERT, self.dienst.pause_gruende)
+        self._markieren(self.U)
+        self.tor.set()
+        self._klingt(self.U)
+        self.player.zu_ende()
+        self._klingt(self.A)
+        self.player.zu_ende()
+        self._frei()
+        self._folge(self.U, self.A)
+
+    def test_klick_solange_gerechnet_wird_und_derselbe_noch_einmal(self):
+        self.tor.clear()
+        self._sprecher()
+        self._sprich(self.A)
+        self._bis(lambda: self.gerechnet == [self.A])
+        self._markieren()
+        self.assertEqual(self._markieren(), "beendet")
+        self.tor.set()
+        self._klingt(self.A)
+        self.player.zu_ende()
+        self._frei()
+        self._folge(self.A)
+
+    def test_klingt_bei_stumm_eine_antwort_daneben_nicht(self):
+        self._sprecher()
+        stumm = self.ordner / self.s.STUMM
+        stumm.write_text("0\n", encoding="utf-8")
+        self._markieren()
+        self._klingt(self.T)
+        self._sprich(self.A)
+        self.player.zu_ende()
+        self._frei()
+        self._folge(self.T)
+
+    def test_stumm_mittendrin_beendet_auch_von_einem_anderen_geraet(self):
+        # Ein anderes Gerät legt nur die Datei an. Der Inhalt ist derselbe wie vorher, in derselben
+        # Sekunde: Entscheidend ist, dass die Datei neu ist
+        self._sprecher()
+        stumm = self.ordner / self.s.STUMM
+        for vorher_stumm in (False, True):
+            with self.subTest(vorher_stumm=vorher_stumm):
+                stumm.unlink(missing_ok=True)
+                if vorher_stumm:
+                    stumm.write_text("0\n", encoding="utf-8")
+                self._markieren()
+                self._klingt(self.T)
+                neu = stumm.with_name("neu")
+                neu.write_text("0\n", encoding="utf-8")
+                os.replace(neu, stumm)
+                self._frei()
+        self._folge(self.T, self.T)
+
+    def test_stumm_solange_noch_gerechnet_wird_leert_den_puffer(self):
+        # Von einem anderen Gerät kommt kein Stopp. Bliebe der Rest im Puffer, klänge er vor der
+        # nächsten Antwort
+        self._sprecher()
+        self.tor.clear()
+        # Drei Sätze: Vor dem dritten sieht der Sprecher nach, nicht erst beim Ablaufen
+        self._markieren(f"{self.T}\n\n{self.U}\n\n{self.B}")
+        self._bis(lambda: self.gerechnet == [self.T])
+        self.tor.set()
+        self.tor.clear()
+        self._bis(lambda: self.gerechnet == [self.T, self.U])
+        self.player.start_stream()
+        self.player.klingt()
+        (self.ordner / self.s.STUMM).write_text("0\n", encoding="utf-8")
+        text = self.dienst.aktuell
+        self.tor.set()
+        self.assertTrue(text.fertig.wait(5))
+        self.assertEqual((self.player.buffered_samples(), self.player.stream), (0, None))
+
+    def test_ohne_kopfhoerer(self):
+        self._sprecher()
+        (self.ordner / self.s.NUR_KOPFHOERER).touch()
+        pruefungen = []
+        self.player.start_stream = lambda echt=self.player.start_stream: (
+            self.dienst._ausgabe_pruefen(), pruefungen.append(1), echt())
+        # Auch ohne auf eine Antwort der Wache zu warten: Die Frist ist länger als die des Tests
+        with unittest.mock.patch.object(self.s, "AUSGABE_WARTEN", 30.0):
+            self._markieren()
+            self._klingt(self.T)
+            self.player.zu_ende()
+            self._frei()
+        with unittest.mock.patch.object(self.s, "AUSGABE_WARTEN", 0.0):
+            self._sprich(self.A)
+            self._frei()
+        self._folge(self.T)
+        self.assertEqual(pruefungen, [1])
+
+    def test_pause_von_hand_endet_und_die_angehaltene_antwort_folgt(self):
+        for rechnet in (False, True):
+            with self.subTest(rechnet=rechnet):
+                self.dienst.ende.clear()
+                self.player = KlangPlayer()
+                self.gerechnet.clear()
+                if rechnet:
+                    self.tor.clear()
+                self._sprecher()
+                self._sprich(self.A)
+                if rechnet:
+                    self._bis(lambda: self.gerechnet == [self.A])
+                else:
+                    self._klingt(self.A)
+                self.assertTrue(self.dienst._bearbeiten({"cmd": "pause", "aktion": "an"})["pause"])
+                self._markieren()
+                self.tor.set()
+                self._klingt(self.T)
+                self.assertEqual(self.dienst.pause_gruende, set())
+                self.player.zu_ende()
+                self._klingt(self.A)
+                self.player.zu_ende()
+                self._frei()
+                self._sprecher_beenden(self.faeden[-1])
+
+    def test_pause_und_stopp_nach_dem_klick_waehrend_einer_lieferung(self):
+        self.tor.clear()
+        self._sprecher()
+        a, b = self.s.socket.socketpair()
+        self.addCleanup(a.close)
+        self.addCleanup(b.close)
+
+        def mitlesen():
+            while b.recv(65536):
+                pass
+        threading.Thread(target=mitlesen, daemon=True).start()
+        faden = threading.Thread(target=self._sprich, args=(self.A, "fern"), daemon=True,
+                                 kwargs={"liefern": True})
+        with unittest.mock.patch.object(self.dienst, "_bearbeiten",
+                                        lambda anfrage, echt=self.dienst._bearbeiten:
+                                        echt(anfrage, a)):
+            faden.start()
+            self._bis(lambda: self.gerechnet == [self.A])
+        self._markieren()
+        lieferung = self.dienst.aktuell
+        self.assertTrue(self.dienst._bearbeiten({"cmd": "pause", "aktion": "an"})["pause"])
+        self.tor.set()
+        self._bis(lambda: self.s.MARKIERT not in self.dienst.pause_gruende)
+        self.assertFalse(lieferung.abbruch.is_set())  # nicht gekappt
+        self.assertEqual(self.dienst.pause_gruende, {self.s.HAND})  # später als der Klick
+        self.assertEqual([x.text for x in self._reihe()], [self.T])
+        antwort = self.dienst._bearbeiten({"cmd": "stopp", "quelle": "taste",
+                                           "sonst_aktuell": True})
+        self.assertEqual(antwort["getroffen"], "aktuell")
+        self.dienst._bearbeiten({"cmd": "pause", "aktion": "aus"})
+        self._frei()
+        self._folge()
+
+    def test_taste_stopp_trifft_den_wartenden_text(self):
+        self.tor.clear()
+        self._sprecher()
+        self._sprich(self.A)
+        self._bis(lambda: self.gerechnet == [self.A])
+        self._markieren()
+        antwort = self.dienst._bearbeiten({"cmd": "stopp", "quelle": "taste",
+                                           "sonst_aktuell": True})
+        self.assertEqual(antwort["getroffen"], "aktuell")
+        self.tor.set()
+        self._klingt(self.A)
+        self.player.zu_ende()
+        self._frei()
+        self._folge(self.A)
+
+    def test_stopp_nur_fuer_markierten_text(self):
+        self._sprecher()
+        stopp = {"cmd": "stopp", "quelle": self.s.MARKIERT_QUELLE, "markiert": True}
+        self._sprich(self.A)
+        self._klingt(self.A)
+        self.assertEqual(self.dienst._bearbeiten(stopp)["markiert"], "nichts")
+        self.assertFalse(self.dienst.aktuell.abbruch.is_set())
+        self._markieren()
+        self._klingt(self.T)
+        self.assertEqual(self.dienst._bearbeiten(stopp)["markiert"], "beendet")
+        self._frei()
+        # Ein Dienst, der das Feld nicht kennt, trifft mit der Quelle nichts
+        del stopp["markiert"]
+        self._sprich(self.B)
+        self._klingt(self.B)
+        self.assertEqual(self.dienst._bearbeiten(stopp)["getroffen"], "nichts")
+        self.player.zu_ende()
+        self._frei()
+
+    def test_mikrofon_belegt_wird_abgelehnt_mit_namen(self):
+        self.schalter.write_text("", encoding="utf-8")
+        self._belegen()
+        # Die Wache ruht: Der letzte Auftrag ist lange her, und sie läuft hier gar nicht
+        self.dienst.aktiv = time.monotonic() - 1000
+        antwort = self._sprich(self.T, markiert=True)
+        self.assertFalse(antwort["ok"])
+        self.assertIn("VoiceMemos", antwort["fehler"].replace(" ", "").replace("Sprachmemos",
+                                                                               "VoiceMemos"))
+        self.assertEqual((self._reihe(), self.dienst.pause), ([], False))
+        self.assertFalse(self.dienst._angenommen)
+        # Antwortet das Mikrofon in der Pause nicht, gilt, was die Wache zuletzt wusste
+        self.dienst._pause_beginnen(["zoom.us"])
+        self.abfrage.geraet = None
+        self.assertIn("zoom.us", self._sprich(self.T, markiert=True)["fehler"])
+        # Nach dem Diktat läuft die Pause noch nach: Der Text wartet nur dieses Ende ab
+        self._freigeben()
+        self.assertEqual(self._markieren(), "angenommen")
+        self.assertEqual([a.text for a in self._reihe()], [self.T])
+        self.assertIn(self.s.MIKROFON, self.dienst.pause_gruende)
+
+    def test_mikrofon_ohne_den_schalter(self):
+        self._belegen()
+        self.assertEqual(self._markieren(), "angenommen")
+        self.assertEqual(self.abfrage.geraet_fragen, 0)
+
+    def test_mikrofon_antwortet_nicht(self):
+        self.schalter.write_text("", encoding="utf-8")
+        halt = threading.Event()
+        self.addCleanup(halt.set)
+        self.abfrage.geraet_laeuft = lambda: halt.wait(5)
+        with unittest.mock.patch.object(self.s, "MIKROFON_VORAB", 0.05), \
+                self.assertLogs("sprechdienst", "WARNING"):
+            self.assertEqual(self._markieren(), "angenommen")
+
+    def test_mikrofon_kommt_dazu(self):
+        self.tor.clear()
+        self._sprecher()
+        self._sprich(self.A)
+        self._bis(lambda: self.gerechnet == [self.A])
+        self._markieren()
+        self.dienst._pause_beginnen(["zoom.us"])
+        self.dienst.mikrofon_bestaetigt = time.monotonic()
+        self.tor.set()
+        self._bis(lambda: self.dienst.pause_gruende == {self.s.MIKROFON})
+        zustand = json.loads(self.dienst.zustand_datei().read_text(encoding="utf-8"))
+        self.assertEqual(zustand["mikrofon_belegt"], ["zoom.us"])
+        self.dienst._pause_beenden("Mikrofon frei")
+        self._klingt(self.T)
+        self.player.zu_ende()
+        self._klingt(self.A)
+        self.player.zu_ende()
+        self._frei()
+        self._folge(self.T, self.A)
+
+    def test_rueckfrage_unterbricht_nur_mit_dem_schalter(self):
+        ausreden_aus(self.ordner)
+        self._sprecher()
+        self._markieren(f"{self.T}\n\n{self.U}")
+        self._klingt(self.T, self.U)
+        self.dienst.auftraege.put(self.s.Auftrag(  # eine ältere angehaltene Antwort
+            text=self.A, plan=[(self.A, True)], fortsetzung=True, stimme="erzaehler", tempo=1.0,
+            mit_atem=True, runde=self.dienst.runde, quelle="a", nummer=0))
+        self._sprich(self.F, "c", vorrang=True)
+        self._bis(lambda: len(self.player.audio_buffer) == 1)
+        self.player.zu_ende()
+        self._klingt(self.F)
+        self.player.zu_ende()
+        self._klingt(self.U)
+        self.player.zu_ende()
+        self._klingt(self.A)
+        self.player.zu_ende()
+        self._frei()
+        self._folge(self.T, self.U, self.F, self.U, self.A)
+
+    def test_fremder_player_draengt_sich_nicht_dazwischen(self):
+        halter = self._halter()
+        self._sprecher()
+        self._markieren()
+        self.assertIsNotNone(halter.wait(5))  # beendet, wie in der Pause bei Mikrofon
+        gesehen = []
+        echt = self.dienst.geraetesperre.freigeben
+        with unittest.mock.patch.object(
+                self.dienst.geraetesperre, "freigeben",
+                lambda name: (echt(name), gesehen.append(self.dienst.geraetesperre.halter.copy()))):
+            self._klingt(self.T)
+            self.assertNotIn(set(), gesehen)
+        self.assertEqual(self.dienst.geraetesperre.halter, {"auftrag"})
+        self.player.zu_ende()
+        self._frei()
+
+    def test_letzte_ausgabe_und_protokoll_bleiben_ohne_den_text(self):
+        self._sprecher()
+        self._sprich(self.A)
+        self._klingt(self.A)
+        self.player.zu_ende()
+        self._frei()
+        vorher = self.s.LETZTE_PCM.read_bytes()
+        self.assertTrue(vorher)
+        ohne_ton = unittest.mock.patch.object(self.s.qwen, "synthesize_chunk", return_value=None)
+        with self.assertLogs("sprechdienst", "INFO") as log:
+            self._markieren()
+            self._klingt(self.T)
+            self.player.zu_ende()
+            self._frei()
+            with ohne_ton:  # Stück ausgelassen: eine der Zeilen, die sonst den Satz nennen
+                self._markieren()
+                self._frei()
+        self.assertEqual(self.s.LETZTE_PCM.read_bytes(), vorher)
+        self.assertIn("Stück ausgelassen: (64 Zeichen)", "\n".join(log.output))
+        self.assertNotIn(self.T[:15], "\n".join(log.output))
+
+    def test_verfallen_ohne_wortlaut(self):
+        self._markieren()
+        (a,) = self._reihe()
+        a.wartet_seit -= self.s.MIKROFON_HOECHSTENS + 1
+        with self.assertLogs("sprechdienst", "INFO") as log:
+            self.dienst._pause_aufraeumen()
+        self.assertTrue(a.fertig.is_set())
+        self.assertNotIn(self.T[:15], "\n".join(log.output))
+
+    def test_ladefehler_nach_der_annahme(self):
+        weiter = threading.Event()
+        self.addCleanup(weiter.set)
+
+        def laden():
+            weiter.wait(5)
+            raise RuntimeError("kein Modell")
+
+        with self.assertLogs("sprechdienst", "ERROR"):
+            self._sprecher(laden)
+            self._markieren()
+            (a,) = self._reihe()
+            self.assertTrue(self._belegt_fuer_andere())
+            weiter.set()
+            self.assertTrue(a.fertig.wait(5))
+        self._bis(lambda: not self.dienst.geraetesperre.halter)
+        self.assertEqual((self.dienst.pause, a.ergebnis["fehler"]), (False, self.dienst.fehler))
+        self.assertFalse(self._belegt_fuer_andere())
+
+    def test_ohne_tonausgabe_abgelehnt(self):
+        self.dienst.ohne_ton = True
+        antwort = self._sprich(self.T, markiert=True)
+        self.assertFalse(antwort["ok"])
+        self.assertIn("Tonausgabe", antwort["fehler"])
+        self.assertEqual(self._reihe(), [])
+
+    def test_haenger_waehrend_des_platzmachens_faellt_auf(self):
+        a = self.dienst.in_arbeit = self.s.Auftrag(text=self.A, stimme="erzaehler", tempo=1.0,
+                                                   mit_atem=True, runde=0)
+        self.dienst._fortschritt = time.monotonic() - self.s.stillstand.FORTSCHRITT_FRIST - 1
+        self._markieren()
+        self.assertEqual(self.dienst._stillstand()["aufruf"], "auftrag")
+        self.assertIsNone(a.ziel)
+        self.dienst._pause_beginnen([], self.s.HAND)
+        self.assertIsNone(self.dienst._stillstand())
+
+    def test_uebergabe_an_einen_nachfolger(self):
+        self._sprich(self.A)
+        self._markieren()
+        offen = self.dienst._offene_auftraege()
+        self.assertEqual([a["text"] for a in offen], [self.A, self.T])
+        neu = self.s.Dienst(self.ordner / "neu.sock", 60)
+        with unittest.mock.patch.object(self.s.stillstand, "uebernehmen",
+                                        return_value={"auftraege": offen}):
+            neu._uebernehmen_vom_vorgaenger()
+        self.assertFalse(neu.pause)
+        with neu.auftraege.mutex:
+            self.assertEqual([a.text for a in neu.auftraege.queue], [self.T, self.A])
+
+    def test_annahme_sagt_ob_das_modell_noch_laedt(self):
+        for zustand, laedt in (("lädt", True), ("bereit", False)):
+            with self.subTest(zustand=zustand):
+                self.dienst.zustand = zustand
+                antwort = self._sprich(f"{self.T} {zustand}", "markiert-1", markiert=True)
+                self.assertEqual((antwort["markiert"], antwort["laedt"]), ("angenommen", laedt))
+
+    def test_unvertraegliche_felder(self):
+        for feld, wert in (("vorrang", True), ("zwischen", 1)):
+            with self.subTest(feld=feld):
+                self.assertFalse(self._sprich(self.T, markiert=True, **{feld: wert})["ok"])
+        self.assertFalse(self._sprich(self.T, markiert="ja")["ok"])
+
+    def _aufruf(self, *argumente, antwort=None, text: str = "Hallo Welt.") -> tuple:
+        """main() bis zum Senden: (Exit, stdout, gesendete Anfrage, Meldungen)."""
+        aus = io.StringIO()
+        with unittest.mock.patch.object(sys, "argv", ["sprechdienst.py", *argumente]), \
+                unittest.mock.patch.object(sys, "stdin", io.StringIO(text)), \
+                unittest.mock.patch.object(self.s, "dienst_starten", return_value=True), \
+                unittest.mock.patch.object(self.s, "_erreichbar", return_value=True), \
+                unittest.mock.patch.object(self.s, "_nachhoeren_beenden") as nachhoeren, \
+                unittest.mock.patch.object(self.s, "senden", return_value=antwort) as senden, \
+                unittest.mock.patch.object(self.s.log, "error") as fehler, \
+                contextlib.redirect_stdout(aus):
+            rc = self.s.main()
+        self.nachhoeren = nachhoeren.called
+        return (rc, aus.getvalue().strip(), senden.call_args and senden.call_args.args[0],
+                " ".join(str(z.args) for z in fehler.call_args_list))
+
+    def test_aufrufer(self):
+        angenommen = {"ok": True, "markiert": "angenommen"}
+        # Stumme Projekte und Solo gelten nicht, auch wenn die Umgebung eines nennt
+        with unittest.mock.patch.dict(os.environ, {self.s.PROJEKT_VARIABLE: "x",
+                                                   self.s.HERKUNFT_VARIABLE: "x"}), \
+                unittest.mock.patch.object(self.s, "_projekt_stumm", return_value=True), \
+                unittest.mock.patch.object(self.s, "_solo_schweigt", return_value=True):
+            rc, aus, anfrage, _ = self._aufruf("--markiert", "-", antwort=angenommen,
+                                               text="Ein mar-\nkierter Text.")
+        self.assertEqual((rc, aus, anfrage["markiert"], anfrage["text"]),
+                         (0, "angenommen", True, "Ein markierter Text."))
+        self.assertEqual(self._aufruf("--markiert", "-", antwort={**angenommen, "laedt": True})[1],
+                         "angenommen, Modell lädt")
+        self.assertNotIn("projekt", anfrage)
+        self.assertTrue(self.nachhoeren)
+        # Ein Dienst von vor dem Update übergeht das Feld
+        rc, aus, _, meldung = self._aufruf("--markiert", antwort={"ok": True, "warteschlange": 1})
+        self.assertEqual((rc, aus), (1, ""))
+        self.assertIn("--beenden", meldung)
+        rc, aus, _, _ = self._aufruf("--markiert", antwort={"ok": True, "markiert": "beendet"})
+        self.assertEqual((rc, aus), (0, "beendet"))
+        # Abgelehnt: Das Nachhören läuft weiter
+        rc, aus, _, meldung = self._aufruf("--markiert", antwort={
+            "ok": False, "fehler": "Mikrofon belegt von zoom.us"})
+        self.assertEqual((rc, aus, self.nachhoeren), (1, "", False))
+        self.assertIn("zoom.us", meldung)
+        rc, aus, anfrage, _ = self._aufruf("--stopp", "--markiert",
+                                           antwort={"ok": True, "markiert": "beendet"})
+        self.assertEqual((rc, aus, anfrage["quelle"]), (0, "beendet", self.s.MARKIERT_QUELLE))
+        rc, aus, _, _ = self._aufruf("--stopp", "--markiert",
+                                     antwort={"ok": True, "getroffen": "nichts"})
+        self.assertEqual((rc, aus), (0, "nichts"))
+
+    def test_aufrufer_weist_zu_langen_text_ab(self):
+        for laenge, rc in ((self.s.MARKIERT_HOECHSTENS, 0), (self.s.MARKIERT_HOECHSTENS + 1, 1)):
+            with self.subTest(laenge=laenge):
+                self.assertEqual(self._aufruf("--markiert", text="x" * laenge, antwort={
+                    "ok": True, "markiert": "angenommen"})[0], rc)
+
+    def test_aufrufer_lehnt_andere_wege_ab(self):
+        for argumente in (("--liefern",), ("--datei",), ("--warten",), ("--vorrang",),
+                          ("--fest", "x"), ("--abloesen", "5"),
+                          ("--zwischen", "5"), ("--stopp", "--quelle", "a")):
+            with self.subTest(argumente=argumente), contextlib.redirect_stderr(io.StringIO()), \
+                    self.assertRaises(SystemExit) as ende:
+                self._aufruf("--markiert", *argumente)
+            self.assertEqual(ende.exception.code, 2)
+
+
 @unittest.skipUnless(MLX_AUDIO, "mlx-audio fehlt (nur in der .venv auf dem Mac)")
 class VorrangMitEchtemPlayer(unittest.TestCase):
     """_anhalten gegen den AudioPlayer von mlx-audio selbst: Der callback ersetzt einen

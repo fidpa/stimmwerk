@@ -384,6 +384,12 @@ enum Texte {
     static let aktionDauerGrenzen = "Die Dauer muss zwischen 1 Minute und 24 Stunden liegen."
     static let aktionLautstaerkeGrenzen = "Die Lautstärke muss zwischen 0 und 100 Prozent liegen."
 
+    // Markierter Text aus einem anderen Programm; der Eintrag im Dienste-Menü steht in Info.plist
+    static let vorlesenNicht = "Vorlesen geht gerade nicht"
+    static let vorlesenOhneText = "In der Auswahl steht kein Text."
+    static let vorlesenKernZuAlt = "Der Klon ist älter als die App und kennt das Vorlesen noch "
+        + "nicht. Aktualisiere ihn mit git pull."
+
     static let ueberText = "Lokale deutsche Sprachausgabe für Claude Code, unter der AGPL-3.0. "
         + "Hörbücher aus Texten und PDFs macht der Klon des Repos (vorlesen.sh)."
     static let quelltext = "Quelltext"

@@ -19,6 +19,9 @@
 #                                                   # endet, sobald die Antwort im Transkript steht
 #                                                   # --kennung-aus DATEI: ID kommt erst später
 #   ./sprechen.sh --fest "Teil." "Text Teil."       # fester Teil aus dem Vorrat
+#   ./sprechen.sh --markiert -                      # markierter Text: sofort, auch bei Stumm; noch
+#                                                   # einmal derselbe beendet ihn, ebenso --stopp
+#                                                   # --markiert
 #   ./sprechen.sh --stopp [--quelle ID [--sonst-aktuell]] | --status | --beenden
 #   ./sprechen.sh --pause | --weiter | --pause-umschalten   # anhalten, was hier klingt und wartet
 #                                                   # mit --json das Ergebnis als JSON

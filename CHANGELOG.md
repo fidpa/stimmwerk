@@ -6,6 +6,29 @@ dokumentiert.
 Das Format orientiert sich an [Keep a Changelog](https://keepachangelog.com/de/1.1.0/),
 und dieses Projekt folgt [Semantic Versioning](https://semver.org/lang/de/).
 
+## [0.66.0] - 2026-12-31: Markierten Text aus jedem Programm vorlesen
+
+### Hinzugefügt
+
+- **Markierten Text aus jedem Programm vorlesen.** Mit der Mac-App steht im Dienste-Menü und beim
+  Rechtsklick auf markierten Text „Mit Stimmwerk vorlesen“, je nach Programm im Untermenü „Dienste“ oder
+  „Services“. Bisher las Stimmwerk nur Antworten von Claude und Texte aus Terminal, Kurzbefehl oder
+  Webseite vor. Was gerade klingt, endet, eine Rückfrage folgt nach dem Text. Derselbe Text noch einmal
+  gewählt beendet das Vorlesen. Er klingt auch, wenn Stimmwerk stumm ist oder nur mit Kopfhörer sprechen
+  soll. Zeilenumbrüche und Trennstriche aus PDFs und Mails werden zusammengefügt, Webadressen fallen weg.
+  Muss erst das Modell laden, bestätigt ein leiser Ton den Klick. Die App nach dem Update einmal öffnen,
+  sonst fehlt der Eintrag.
+- **`sprechen.sh --markiert`** spricht einen Text auf demselben Weg, `--stopp --markiert` beendet nur ihn.
+- **Anderer Name für ein Projekt.** `SPRECHEN_NAMEN='.claude=Leitstand'` ersetzt den Ordnernamen in
+  Ansage, Menü, Verlauf, Stummliste und Solo. Bisher hieß ein Projekt immer wie sein Ordner, auch wenn
+  der, wie `.claude`, nichts über das Projekt sagt. `pruefen` meldet einen Teil, der kein Paar ist.
+
+### Geändert
+
+- Im Protokoll des Sprechdienstes steht von markiertem Text nur die Länge, nie der Wortlaut.
+- **Weniger Speicher beim Streaming.** Der Ton eines langen Textes lag doppelt im Speicher; bei 100.000
+  Zeichen sind es auf einem M4 Pro jetzt 635 statt 1.231 MB.
+
 ## [0.65.0] - 2026-12-30: Aktionen für die Kurzbefehle-App
 
 ### Hinzugefügt
@@ -2271,6 +2294,7 @@ es die Referenz bei jedem Satz neu kodiert.
 - **Test der Hörfassung** mit einem selbst erzeugten Test-PDF und erwarteter Ausgabe von
   `hoerfassung.py` und `pruefen.py`, als eigener Job in der CI
 
+[0.66.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.66.0
 [0.65.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.65.0
 [0.64.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.64.0
 [0.63.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.63.0

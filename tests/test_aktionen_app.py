@@ -1,7 +1,7 @@
 """
-test_aktionen_app.py - Aktionen der Mac-App für die Kurzbefehle-App: Aufrufe, Fehler, Abbruch
+test_aktionen_app.py - Aktionen der Mac-App für Kurzbefehle und ihr Dienst für markierten Text
 
-Übersetzt app/Quellen/Stimmwerk/Aktionen.swift und AktionenAblauf.swift mit den Prüfungen aus
+Übersetzt aus app/Quellen/Stimmwerk Aktionen, AktionenAblauf und Vorlesen mit den Prüfungen aus
 tests/aktionen_pruefung.swift und startet sie neben einem Ersatzkern, mit eigenem HOME: Nichts
 spricht, schaltet oder startet einen Dienst, und die Kurzbefehle-App bleibt außen vor. Braucht
 einen Mac mit swiftc; in der CI läuft der Test deshalb im Bau der App (app.yml). Ob der Bau die
@@ -13,6 +13,7 @@ Aufruf: .venv/bin/python -m unittest tests.test_aktionen_app
 """
 
 import os
+import plistlib
 import re
 import subprocess
 import sys
@@ -55,13 +56,15 @@ class Aktionen(unittest.TestCase):
             bau = subprocess.run(
                 ["xcrun", "swiftc", "-parse-as-library", "-o", str(programm),
                  *(str(QUELLEN / f"{datei}.swift") for datei in
-                   ("Aktionen", "AktionenAblauf", "Kern", "Kennung", "Texte")),
+                   ("Aktionen", "AktionenAblauf", "Kern", "Kennung", "Texte", "Vorlesen")),
                  str(REPO / "tests" / "aktionen_pruefung.swift")],
                 capture_output=True, text=True, encoding="utf-8", timeout=300)
             self.assertEqual(bau.returncode, 0, bau.stderr)
+            dienst = plistlib.loads((REPO / "app" / "Info.plist").read_bytes())["NSServices"][0]
             lauf = subprocess.run([str(programm)], capture_output=True, text=True,
                                   encoding="utf-8", timeout=120,
-                                  env={"PATH": os.defpath, "HOME": str(ordner)})
+                                  env={"PATH": os.defpath, "HOME": str(ordner),
+                                       "DIENST": dienst["NSMessage"]})
         self.assertEqual(lauf.returncode, 0, lauf.stdout + lauf.stderr)
         self.assertRegex(lauf.stdout, re.compile(r"^[1-9]\d* geprüft, 0 falsch$", re.M))
 

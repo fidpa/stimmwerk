@@ -420,6 +420,15 @@ class Ansage(unittest.TestCase):
             self.assertEqual(ansage({"cwd": "/x/repos/cc-telegram-bot/tests"}),
                              "Aus Cc telegram bot.")
 
+    def test_anderer_name_aus_sprechen_namen(self):
+        env = {"SPRECHEN_NAMEN": ".Claude=Leitstand dta-agent=Rechnungs-Agent kaputt leer= x=--"}
+        with mock.patch.dict(os.environ, env, clear=True):
+            for ordner, erwartet in ((".claude", "Aus Leitstand."), ("claude", "Aus Claude."),
+                                     ("dta-agent", "Aus Rechnungs Agent."), ("leer", "Aus Leer."),
+                                     ("x", "Aus X.")):
+                with self.subTest(ordner=ordner):
+                    self.assertEqual(ansage({"cwd": f"/x/{ordner}"}), erwartet)
+
     def test_ohne_ordner_keine_ansage(self):
         with mock.patch.dict(os.environ, {}, clear=True):
             self.assertEqual(ansage({}), "")
@@ -831,6 +840,11 @@ class Hook(unittest.TestCase):
         # Ohne Paar gilt SPRECHEN_STIMME
         self.assertEqual(self._projekt("drittes", {**stimmen, "SPRECHEN_STIMME": "andacht"}),
                          "-v andacht -t 1.0 --lauter 8 --quelle abc --ansage Aus Drittes. -\nHallo.")
+
+    def test_anderer_name_laesst_die_stimme_am_ordner(self):
+        env = {"SPRECHEN_NAMEN": "notizen=Zettel", "SPRECHEN_STIMMEN": "notizen=dozent"}
+        self.assertEqual(self._projekt("notizen", env),
+                         "-v dozent -t 1.0 --lauter 8 --quelle abc --ansage Aus Zettel. -\nHallo.")
 
     def test_ansage_abschaltbar(self):
         env = {"SPRECHEN_STIMMEN": "notizen=dozent", "SPRECHEN_ANSAGE": "0"}
@@ -4199,6 +4213,28 @@ class Stummschalter(unittest.TestCase):
         self.assertEqual(lauf.returncode, 0, lauf.stderr)
         return lauf.stdout.strip()
 
+    def test_taste_beendet_bei_stumm_zuerst_markierten_text(self):
+        # Markierter Text klingt trotz Stumm. Wer dann drückt, meint ihn und nicht die Antworten
+        self.env["SPRECHEN_GERAETE"] = "buero"
+        self._prompt("/sprechen stumm")
+        kern = self.tmp / "generator" / "sprechen.sh"
+        aufruf = kern.read_text(encoding="utf-8")
+        for antwort, bleibt in (("beendet", True), ("nichts", False)):
+            with self.subTest(antwort=antwort):
+                kern.write_text(f"{aufruf}echo {antwort}\n", encoding="utf-8")
+                self.protokoll.unlink()
+                satz = self._taste()
+                self.assertEqual((self._stumm().exists(), self._stumm("buero").exists()),
+                                 (bleibt, bleibt))
+                self.assertEqual("bleibt stumm" in satz, bleibt)
+                self.assertIn("hier --stopp --markiert\n",
+                              self.protokoll.read_text(encoding="utf-8"))
+        # Laut klingt er wie alles andere: Stumm schaltet um und stoppt, wie bisher
+        self.protokoll.unlink()
+        self._taste()
+        self.assertTrue(self._stumm().exists())
+        self.assertNotIn("--markiert", self.protokoll.read_text(encoding="utf-8"))
+
     def test_taste_mit_dauer_schaltet_immer_stumm(self):
         # Das Menü „Stumm für“ der App: stumm mit Frist auf allen Geräten, auch wenn es schon
         # stumm ist; SPRECHEN_STUMM_DAUER zählt dann nicht
@@ -4949,6 +4985,10 @@ class Pruefen(unittest.TestCase):
         self.assertIn("FEHLER: SPRECHEN_STIMMEN: kaputt ist kein Paar Projekt=Stimme", aus)
         self.assertIn("FEHLER: SPRECHEN_STIMMEN: doznt für notizen gibt es nicht (dozent, "
                       "marketing)", aus)
+        rc, aus = self._pruefen(SPRECHEN_NAMEN="notizen=Zettel kaputt", **lokal)
+        self.assertEqual(rc, 1, aus)
+        self.assertIn("FEHLER: SPRECHEN_NAMEN: kaputt ist kein Paar Ordner=Name", aus)
+        self.assertNotIn("SPRECHEN_NAMEN: notizen", aus)
         # Stimmen aus dem privaten Ordner gelten ebenso
         privat = self.tmp / "privat"
         privat.mkdir()
@@ -7614,6 +7654,14 @@ class ProjektStumm(unittest.TestCase):
                                      "prompt": "/sprechen laut projekt"})
         self.assertIn("notizen wieder laut", json.loads(lauf.stdout)["reason"])
         self.assertIsNone(self.c.projekt_stumm_bis("notizen"))
+
+    def test_anderer_name_gilt_auch_beim_stummschalten(self):
+        env = {"SPRECHEN_NAMEN": ".claude=Leitstand"}
+        self.assertTrue(self._stop(".claude", env=env).startswith("Leitstand|"))
+        lauf = self._hook("prompt", {"session_id": "abc", "cwd": "/x/.claude",
+                                     "prompt": "/sprechen stumm projekt 30m"}, env=env)
+        self.assertIn("Leitstand stumm bis", json.loads(lauf.stdout)["reason"])
+        self.assertEqual(self._stop(".claude", env=env), "")
 
     def test_prompt_im_fernbetrieb_schaltet_dort(self):
         lauf = self._hook("prompt", {"session_id": "abc", "cwd": "/x/notizen",

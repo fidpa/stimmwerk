@@ -56,6 +56,8 @@ Was passiert:
 """
 
 import argparse
+import contextlib
+import contextvars
 import hashlib
 import json
 import logging
@@ -146,6 +148,24 @@ PRUEFBEFEHL_ZEITLIMIT = 120
 CHUNK_FILE_RE = re.compile(r"^\d{5}_[0-9a-f]{16}\.wav(\.tmp)?$")
 
 log = logging.getLogger("qwen")
+# Ob das Protokoll den Wortlaut der Stücke nennen darf (zitat). Der Sprechdienst schaltet es für
+# markierten Text aus anderen Programmen ab, etwa aus einer Mail
+_OHNE_WORTLAUT = contextvars.ContextVar("ohne_wortlaut", default=False)
+
+
+@contextlib.contextmanager
+def ohne_wortlaut(an: bool = True):
+    """In diesem Block (und Thread) nennt zitat mit an nur die Länge."""
+    marke = _OHNE_WORTLAUT.set(an)
+    try:
+        yield
+    finally:
+        _OHNE_WORTLAUT.reset(marke)
+
+
+def zitat(text: str, zeichen: int = 80) -> str:
+    """Anfang von text für eine Protokollzeile; in ohne_wortlaut nur seine Länge."""
+    return f"({len(text)} Zeichen)" if _OHNE_WORTLAUT.get() else text[:zeichen]
 
 
 def read_paragraphs(text: str) -> list[str]:
@@ -308,11 +328,11 @@ def synthesize_chunk(model, chunk: str, ref_audio, ref_text: str,
         import qwen_gguf
         ton, schritte = qwen_gguf.erzeugen(model, chunk, ref_audio, max_tokens, abbruch)
         if ton is None:
-            log.warning("Kein Audio für Stück: %.80s", chunk)
+            log.warning("Kein Audio für Stück: %s", zitat(chunk))
             return None
         if schritte >= max_tokens:
-            log.warning("Token-Grenze erreicht (%d), Stück vermutlich entgleist: %.80s",
-                        max_tokens, chunk)
+            log.warning("Token-Grenze erreicht (%d), Stück vermutlich entgleist: %s",
+                        max_tokens, zitat(chunk))
             return None
         return np.clip(np.asarray(ton, dtype=np.float32), -1.0, 1.0)
     audio: list[np.ndarray] = []
@@ -327,10 +347,11 @@ def synthesize_chunk(model, chunk: str, ref_audio, ref_text: str,
         import mlx.core as mx
         mx.clear_cache()
     if not audio:
-        log.warning("Kein Audio für Stück: %.80s", chunk)
+        log.warning("Kein Audio für Stück: %s", zitat(chunk))
         return None
     if tokens >= max_tokens:
-        log.warning("Token-Grenze erreicht (%d), Stück vermutlich entgleist: %.80s", max_tokens, chunk)
+        log.warning("Token-Grenze erreicht (%d), Stück vermutlich entgleist: %s", max_tokens,
+                    zitat(chunk))
         return None
     # Kappen vor PCM_16: Werte ueber 1.0 wuerden sonst als Knacken umschlagen
     return np.clip(np.concatenate(audio), -1.0, 1.0)
@@ -364,8 +385,8 @@ def synthesize_stream(model, chunk: str, ref_audio, ref_text: str):
             import mlx.core as mx
             mx.clear_cache()
     if tokens >= max_tokens:
-        log.warning("Token-Grenze erreicht (%d), Stück vermutlich entgleist: %.80s", max_tokens,
-                    chunk)
+        log.warning("Token-Grenze erreicht (%d), Stück vermutlich entgleist: %s", max_tokens,
+                    zitat(chunk))
 
 
 def pegel(audio: np.ndarray) -> np.ndarray:

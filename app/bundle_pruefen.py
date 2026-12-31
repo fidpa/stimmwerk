@@ -15,7 +15,8 @@ Usage:
           beim ersten Lauf in das signierte Bundle und bricht dessen Versiegelung),
         - ein installiertes Wheel einen Plattform-Tag über MACOS_MIN trägt,
         - die Metadaten der Aktionen für die Kurzbefehle-App fehlen oder von AKTIONEN und
-          AUSWAHLEN abweichen.
+          AUSWAHLEN abweichen,
+        - der Dienst für markierten Text in Info.plist fehlt oder unvollständig ist.
 
 Warum der Bytecode-Ordner hier geprüft wird und nicht per find im Terminal: Der Bash-Hook des
 Betreibers sperrt Befehle, die dieses Wort enthalten.
@@ -26,10 +27,12 @@ Betreibers sperrt Befehle, die dieses Wort enthalten.
 from __future__ import annotations
 
 import json
+import plistlib
 import re
 import struct
 import sys
 from pathlib import Path
+from xml.parsers.expat import ExpatError
 
 MH_MAGIC_64 = 0xFEEDFACF
 FAT_MAGIC = 0xCAFEBABE
@@ -55,6 +58,10 @@ AUSWAHLEN = {
     "PauseWahl": {"pause", "weiter", "umschalten"},
     "StummWahl": {"stumm", "laut"},
 }
+# Dienst für markierten Text (NSServices in app/Info.plist): Die Nachricht ist der Name der Methode
+# in Vorlesen.swift, tests/aktionen_pruefung.swift hält beide zusammen
+DIENST_NACHRICHT = "vorlesen"
+DIENST_TYPEN = ["public.utf8-plain-text", "NSStringPboardType"]
 
 
 def _version(wert: int) -> tuple[int, int, int]:
@@ -153,6 +160,30 @@ def aktionen_pruefen(bundle: Path) -> list[str]:
             + _abweichungen("Auswahl", AUSWAHLEN, auswahlen))
 
 
+def dienst_pruefen(bundle: Path) -> list[str]:
+    """Den Dienst für markierten Text in der fertigen Info.plist. Jeder dieser Fehler bliebe sonst
+    still: macOS zeigt den Eintrag dann nicht oder ruft nichts auf."""
+    try:
+        with open(bundle / "Contents/Info.plist", "rb") as datei:
+            plist = plistlib.load(datei)
+        [dienst] = plist["NSServices"]
+        name = plist["CFBundleName"]
+        ist = {"NSMessage": dienst.get("NSMessage"), "NSPortName": dienst.get("NSPortName"),
+               "NSMenuItem": dienst.get("NSMenuItem"), "NSSendTypes": dienst.get("NSSendTypes"),
+               "NSRequiredContext": dienst.get("NSRequiredContext")}
+    except OSError as e:
+        return [f"Info.plist nicht lesbar: {e.strerror}"]
+    # InvalidFileException ist ein ValueError, ExpatError nicht
+    except (ValueError, KeyError, TypeError, AttributeError, ExpatError) as e:
+        return [f"Dienst für markierten Text nicht in Info.plist ({type(e).__name__}: {e})"]
+    # NSPortName ist der Name der App, unter dem macOS sie sucht; NSRequiredContext muss dastehen
+    soll = {"NSMessage": DIENST_NACHRICHT, "NSPortName": name,
+            "NSMenuItem": {"default": f"Mit {name} vorlesen"}, "NSSendTypes": DIENST_TYPEN,
+            "NSRequiredContext": {}}
+    return [f"Dienst für markierten Text: {feld} ist {ist[feld]!r}, erwartet {soll[feld]!r}"
+            for feld in soll if ist[feld] != soll[feld]]
+
+
 def pruefen(bundle: Path, macos_min: str) -> list[str]:
     grenze = _ziel(macos_min)
     befunde: list[str] = []
@@ -180,7 +211,7 @@ def pruefen(bundle: Path, macos_min: str) -> list[str]:
             if treffer and (int(treffer[1]), int(treffer[2])) > grenze:
                 befunde.append(f"Wheel für macOS {treffer[1]}.{treffer[2]}: "
                                f"{wheel.parent.relative_to(bundle)}")
-    return befunde + aktionen_pruefen(bundle)
+    return befunde + aktionen_pruefen(bundle) + dienst_pruefen(bundle)
 
 
 def main() -> int:

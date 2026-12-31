@@ -38,7 +38,7 @@ mitlesen.
 | `bauen.sh` | Python kopieren und ausdünnen, Pakete installieren, Kern kopieren (jede Datei mit Namen in `KERN_CODE`), Bytecode, Module des Kerns probeweise laden, Hülle, Metadaten der Aktionen, Info.plist, Prüfung |
 | `aktionen_protokolle.json` | Protokolle von App Intents, deren Typen `swiftc` für die Metadaten mitschreibt |
 | `signieren.sh` | jede Mach-O-Datei signieren, dann das Bundle; DMG; Notarisierung mit Frist |
-| `bundle_pruefen.py` | Mach-O-Dateien finden; prüfen, dass nichts mehr als das Mindest-macOS verlangt, jede `.py` Bytecode hat und die Metadaten genau die Aktionen, Angaben und Auswahlwerte aus der Liste enthalten |
+| `bundle_pruefen.py` | Mach-O-Dateien finden; prüfen, dass nichts mehr als das Mindest-macOS verlangt, jede `.py` Bytecode hat, die Metadaten genau die Aktionen, Angaben und Auswahlwerte aus der Liste enthalten und der Dienst für markierten Text vollständig in Info.plist steht |
 | `pakete.txt` | Namen der Pakete; die Versionen stehen in `../requirements.txt` |
 | `icon.svg`, `icon.sh`, `icon.icns` | App-Icon: Orgelpfeifen wie in der Menüleiste; `icon.sh` erzeugt die eingecheckte `icon.icns` aus dem SVG (braucht `rsvg-convert`) |
 | `pakete.lock` | alle Pakete samt Abhängigkeiten und Prüfsummen, erzeugt von `bauen.sh --lock` |
@@ -80,11 +80,12 @@ Schritt der Einrichtung ruft einen Befehl des Kerns auf und liest dessen JSON:
 | Aktion „Mit Stimmwerk sprechen“ | `modelle.py pruefen --json`, dann `sprechen.sh -v STIMME -t TEMPO --lauter 8 --quelle kurzbefehl-UUID`, mit „Warten bis zum Ende“ dazu `--warten`; der Text über stdin |
 | Aktionen „Stimmwerk stoppen“, „Stimmwerk stumm schalten“, „Stimmwerk-Lautstärke festlegen“ | `claude_sprechen.py taste-stopp`; `taste-stumm 120m` oder `taste-laut`; `lautstaerke N --json` |
 | Aktion „Stimmwerk pausieren“ | `sprechen.sh --pause`, `--weiter` oder `--pause-umschalten`, je mit `--json` |
+| Dienst „Mit Stimmwerk vorlesen“ | wie „Mit Stimmwerk sprechen“, mit `--quelle markiert-UUID` und `--markiert` |
 
 **Welcher Kern spricht:** Zeigen die Hooks auf einen Klon (`hooks_kern` aus `pruefen --json`),
 ruft die App für Probe, Stumm, Pause, Stopp, Nochmal, Nachhören, Verlauf, Stimme, Tempo, Lautstärke, „Antworten
 ausreden lassen“, die Pause bei Mikrofon, „Nur mit Kopfhörer sprechen“, die Sprechmarke in Apps und die festen Ansagen diesen
-auf, sonst den Kern im Bundle. Von den Aktionen für Kurzbefehle gilt das nur für „Mit Stimmwerk
+auf, ebenso für markierten Text, sonst den Kern im Bundle. Von den Aktionen für Kurzbefehle gilt das nur für „Mit Stimmwerk
 sprechen“; die übrigen starten keinen Dienst und nehmen immer den Kern im Bundle. Einrichten und Entfernen betreffen immer die Einträge der App. Den Kern startet sie mit
 einem `PATH` ohne Homebrew (`/usr/bin:/bin:/usr/sbin:/sbin`) und nur den Variablen, die er braucht.
 
@@ -300,6 +301,7 @@ solche Pfade ebenfalls ab.
 | `Zustand.swift` | Zustandsdatei, Stummschalter, Status über den Socket |
 | `Tastenkuerzel.swift`, `TastenkuerzelFenster.swift` | systemweite Tastenkürzel: Anmeldung, Belegung und Prüfung; das Fenster dazu (SwiftUI). Geprüft von `tests/test_tastenkuerzel_app.py` |
 | `Aktionen.swift`, `AktionenAblauf.swift` | Aktionen für Kurzbefehle: Titel, Angaben und Kennungen; Aufruf des Kerns, Fehler und Abbruch. Geprüft von `tests/test_aktionen_app.py` |
+| `Vorlesen.swift` | Dienst für markierten Text und seine Hinweise. Geprüft von `tests/test_aktionen_app.py` |
 | `Symbol.swift` | Orgelpfeifen als Template-Bild |
 | `Texte.swift`, `Kennung.swift` | sichtbare Texte; Namen und Pfade, für den Port nach voicemill an einer Stelle |
 
@@ -329,6 +331,50 @@ solchen Start zu und erscheint beim nächsten.
 nicht in `Texte.swift`. Angelegte Kurzbefehle hängen an den Kennungen, den Namen der Angaben und den
 Auswahlwerten; `bundle_pruefen.py` lässt den Bau scheitern, wenn eines davon abweicht. Kurzbefehle
 führt die Aktionen nur aus, wenn die App mit einer Team-ID signiert ist.
+
+## Markierten Text vorlesen
+
+Den Eintrag „Mit Stimmwerk vorlesen“ meldet `NSServices` in `Info.plist` an, `Vorlesen.swift` nimmt den
+Text entgegen. Er steht in jedem Programm im App-Menü unter „Dienste“ und dort, wo das Programm Dienste
+im Kontextmenü zeigt, auch beim Rechtsklick auf markierten Text. Bei mehr als fünf passenden Diensten
+fasst macOS sie im Untermenü „Dienste“ zusammen, in Programmen mit englischer Oberfläche heißt es
+„Services“. Mit einer Probe-App geprüft am 31.12.2026 unter macOS 27.3, jeweils bis zum übergebenen Text:
+
+| Programm | Rechtsklick auf markierten Text |
+|---|---|
+| Safari, Mail, TextEdit | Eintrag im Untermenü „Dienste“ |
+| Vorschau (PDF) | ebenso. Ohne Auswahl steht der Eintrag trotzdem da, dann kommt der Hinweis, dass in der Auswahl kein Text steht |
+| T3 Code (Electron) | Eintrag im Untermenü „Services“ |
+
+| Lage | Was geschieht |
+|---|---|
+| Die App läuft nicht | macOS startet sie und übergibt den Text |
+| Der Dienst muss das Modell erst laden | ein leiser, kurzer Ton bestätigt den Klick, der Text folgt nach rund 8 s statt 1 s |
+| Menü oder Dialog der App ist offen | Der Text klingt, sobald es zu ist; das andere Programm wartet nicht |
+| Eine Antwort klingt | sie endet |
+| Eine Rückfrage oder Freigabe klingt | ihr Rest folgt nach dem Text |
+| Derselbe Text klingt oder wartet schon | er endet; ein anderer Text ersetzt ihn |
+| Stumm, oder „Nur mit Kopfhörer sprechen“ ohne Kopfhörer | er klingt trotzdem |
+| „Stumm“, während er klingt | er endet; war Stimmwerk vorher schon stumm, bleibt es stumm |
+| Pause von Hand | sie endet, nach dem Text folgt, was angehalten war |
+| Mikrofon belegt und „Pause bei Mikrofon“ an | er wird abgelehnt, der Hinweis nennt das Programm |
+| Kein Text, mehr als 100.000 Zeichen, Klon älter als die App | Hinweis mit dem Grund |
+| Modelle fehlen | das Einrichtungsfenster öffnet |
+
+macOS holt die App für den Dienst nach vorne und lässt sie dort. `FokusRueckgabe` in `Vorlesen.swift`
+gibt den Fokus deshalb gleich an das Programm zurück, in dem der Text steht.
+
+Hinweise kommen als Mitteilung, denn ein Dialog nähme dem Programm, in dem du liest, den Fokus. Ohne
+Erlaubnis für Mitteilungen klingt ein kurzer Ton, und die Statuszeile nennt den Grund, wenn das Menü das
+nächste Mal aufgeht. „Nochmal“ spielt den Text nicht, und im Verlauf steht er nicht.
+
+`NSUpdateDynamicServices()` beim Start meldet den Eintrag nach rund 1 s an, ohne den Aufruf dauerte es 11 s
+(gemessen am 31.12.2026 unter macOS 27.3). `NSRequiredContext` steht leer in `Info.plist`: Ohne das Feld
+meldet macOS den Dienst an, zeigt ihn aber in keinem Menü. `bundle_pruefen.py` lässt den Bau scheitern, wenn
+es fehlt. Ob der Name der Methode zu `NSMessage` passt, prüft `tests/test_aktionen_app.py`.
+
+**Abschalten:** Systemeinstellungen > Tastatur > Tastaturkurzbefehle > Dienste, Abschnitt „Text“. Dort lässt
+sich dem Eintrag auch ein Tastenkürzel geben.
 
 ## CI und Release
 
