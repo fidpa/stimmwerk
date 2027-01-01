@@ -350,6 +350,13 @@ macOS bei einem Wert über 100 nach, und ein Kurzbefehl ohne jemanden am Mac war
 den Fehler sofort. Die Angabe ist deshalb ein Zahlenfeld: Ein Regler ohne Bereich geht von 0 bis 1 und
 zeigt 30 als „3.000 %“. `bundle_pruefen.py` lehnt Bereich und Regler ab.
 
+Die Vorgabe von `dauer` in „Stimmwerk stumm schalten“ steht als 120 Minuten im Code, nicht als 2 Stunden:
+Kurzbefehle übernimmt nur die Zahl und zeigt sie in Minuten. `bundle_pruefen.py` lehnt eine andere Einheit
+ab.
+
+In einer Automation löst „App geschlossen“ erst aus, wenn die App beendet wird, nicht schon beim Schließen
+ihres Fensters. Beides gemessen am 01.01.2027 unter macOS 27.3.
+
 `swiftc` schreibt die festen Werte der Aktionen heraus, `appintentsmetadataprocessor` macht daraus
 `Contents/Resources/Metadata.appintents`. Deshalb stehen Titel und Vorgaben in `Aktionen.swift` und
 nicht in `Texte.swift`. Angelegte Kurzbefehle hängen an den Kennungen, den Namen der Angaben und den
@@ -411,6 +418,10 @@ bleibt die Release Entwurf. Ob sie öffentlich ist, prüft der Job „Veröffent
 ohne Token. Antwortet sie mit 403 oder 429, ist das das Rate-Limit der Runner; dann genügt, dass
 die Release mit Token kein Entwurf mehr ist, und der Job für den Tap lädt das DMG danach ohne
 Anmeldung über github.com.
+
+Den Entwurf gibt es nur, wenn `lint.yml` für den Commit des Tags auf `main` grün ist; läuft es noch,
+wartet der Job bis zu 20 Minuten. Steht im Tap schon eine neuere Version, bleibt sie dort, mit einer
+Warnung im Lauf, und die Installation aus dem Tap entfällt.
 
 Die Secrets liegen in der Environment `signieren` (erlaubt für `main` und Tags `v*`):
 `DEVELOPER_ID_CERT_BASE64`, `DEVELOPER_ID_CERT_PASSWORD`, `ASC_API_KEY_ID`, `ASC_API_ISSUER_ID`,

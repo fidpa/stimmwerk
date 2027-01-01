@@ -20,12 +20,12 @@ on:
   pull_request:
     paths: [app/**, werkzeuge/**, integrationen/**, stimmen/**, sprechen.sh, requirements.txt,
             tests/*tastenkuerzel*, tests/*aktionen*, tests/*app_fehler*, tests/daempfer_pruefung.swift,
-            .github/workflows/app.yml]
+            LICENSE, THIRD_PARTY_LICENSES.md, .github/workflows/app.yml]
   push:
     branches: [main]
     paths: [app/**, werkzeuge/**, integrationen/**, stimmen/**, sprechen.sh, requirements.txt,
             tests/*tastenkuerzel*, tests/*aktionen*, tests/*app_fehler*, tests/daempfer_pruefung.swift,
-            .github/workflows/app.yml]
+            LICENSE, THIRD_PARTY_LICENSES.md, .github/workflows/app.yml]
   workflow_dispatch:
   workflow_call:
     inputs:
@@ -37,8 +37,10 @@ on:
 permissions:
   contents: read
 
+# GitHub lässt je Gruppe nur einen Lauf warten und streicht den älteren. Deshalb hat jeder Push
+# seine eigene Gruppe (SHA), und ein Testbau mit Signatur teilt sich keine mit ihnen
 concurrency:
-  group: app-${{ inputs.tag || github.ref }}
+  group: app-${{ inputs.tag || format('{0}-{1}', github.event_name, github.event_name == 'push' && github.sha || github.ref) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 # Aufgerufen per workflow_call trägt github.event_name das Ereignis des Aufrufers (push des

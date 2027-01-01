@@ -113,6 +113,36 @@ class Zerlegen(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertEqual(self._teile(text), [text])
 
+    def test_tonfall_gilt_fuer_genau_einen_satz(self):
+        for text, erwartet in (
+                ("[ernst] Eins. Zwei.", [("Eins.", True), (" Zwei.", False)]),
+                ("Eins. [Ernst] Zwei! Drei.",
+                 [("Eins. ", False), ("Zwei!", True), (" Drei.", False)]),
+                ("[ernst] Eins. [ernst] Zwei.", [("Eins.", True), ("Zwei.", True)]),
+                ("[ernst]: Achtung: Das löscht alles am 3. Mai. Gut.",
+                 [("Achtung: Das löscht alles am 3. Mai.", True), (" Gut.", False)]),
+                ("„Eins.“ [ernst] Zwei.", [("„Eins.“ ", False), ("Zwei.", True)]),
+                ("[ernst] Eins\n\nZwei.", [("Eins", True), ("\n\nZwei.", False)]),
+                ("Eins\n\n[ernst] Zwei.", [("Eins\n\n", False), ("Zwei.", True)]),
+                ("[seufzen] [ernst] Eins.", [("[seufzen] ", False), ("Eins.", True)]),
+                ("[ernst] [seufzen] Eins.", [("[seufzen] Eins.", True)]),
+                ("[ernst] Der Test von Dr. Meyer ist z. B. weg. Gut.",
+                 [("Der Test von Dr. Meyer ist z. B. weg.", True), (" Gut.", False)]),
+                ("[ernst] Er meldet: „Alles weg.“ Gut.",
+                 [("Er meldet: „Alles weg.“", True), (" Gut.", False)]),
+                ("[ernst] Eins.\n\n[ernst] Zwei.", [("Eins.\n\n", True), ("Zwei.", True)]),
+                ("Eins.", [("Eins.", False)]), ("Eins. [ernst]", [("Eins. ", False)]),
+                ("[ernst]", []), ("", []),
+                ("Ein [ernst](https://example.org).", [("Ein [ernst](https://example.org).", False)])):
+            with self.subTest(text=text):
+                self.assertEqual(self.laute.tonfall_teilen(text), erwartet)
+
+    def test_tonfall_mitten_im_satz_entfaellt(self):
+        with self.assertLogs("sprechdienst", "INFO"):
+            self.assertEqual(self.laute.tonfall_teilen("Das ist [ernst] gemeint. Gut."),
+                             [("Das ist gemeint. Gut.", False)])
+            self.assertEqual(self.laute.tonfall_teilen("Gut [ernst]. Ja."), [("Gut. Ja.", False)])
+
     def test_schreibweise_egal(self):
         import unicodedata
         for wort in ("gähnen", "Gähnen", "gaehnen", unicodedata.normalize("NFD", "gähnen")):
@@ -367,6 +397,73 @@ class ImDienst(MitStimme):
             self.dienst._ausgeben(None, a, "G", "g", None, haltungen)
         self.assertEqual(refs, ["G", "E"])
         self.assertEqual(a.messung["haltungen"], {"aufnahme": 1, "erzaehlend": 1})
+
+    def _mit_ernst(self, text: str, **weitere) -> list[tuple[str, str]]:
+        """Auftrag durch den echten Sprecher, die Stimme hat ernst.wav; je Stück Text und
+        Aufnahme („ernst“ oder „grund“)."""
+        ordner = self.ordner / STIMME
+        self.sf.write(str(ordner / "ernst.wav"), _sinus(2.0, 0.1), SR)
+        (ordner / "ernst.txt").write_text("Ernster Text.", encoding="utf-8")
+        original, paare = self._chunk, []
+
+        def chunk(model, stueck, ref_audio, ref_text, **kw):
+            paare.append((stueck, "ernst" if ref_text == "Ernster Text." else "grund"))
+            return original(model, stueck)
+
+        self._chunk = chunk
+        self.auftrag = self._auftrag(text, **weitere)
+        self._sprecher(self.auftrag)
+        return paare
+
+    def test_ernst_gilt_nur_fuer_den_satz_danach(self):
+        # Der ernste Satz ist kürzer als MIN_SATZ und bleibt trotzdem allein
+        ernst = "Der Release ist gescheitert."
+        self.assertEqual(self._mit_ernst(f"{self.A}. [ernst] {ernst} {self.B}"),
+                         [(f"{self.A}.", "grund"), (ernst, "ernst"), (self.B, "grund")])
+        self.assertEqual(self.zeilen[0]["haltungen"], {"aufnahme": 2, "ernst": 1})
+        self.assertNotIn("laute", self.zeilen[0])
+        # Um den ernsten Satz liegt die Pause zwischen Sätzen, nicht die eines Absatzes
+        self.assertEqual(self.auftrag.plan,
+                         [(f"{self.A}.", False), (ernst, False), (self.B, True)])
+
+    def test_ernst_ohne_aufnahme_wie_ohne_klammer(self):
+        text = f"{self.A}. {{}}Der Release ist gescheitert. {self.B}"
+        self._sprecher(self._auftrag(text.format("[ernst] ")), self._auftrag(text.format("")))
+        self.assertEqual(self.gerechnet[:len(self.gerechnet) // 2],
+                         self.gerechnet[len(self.gerechnet) // 2:])
+        self.assertNotIn("[", " ".join(self.gerechnet))
+
+    def test_ernst_im_zwischensatz_bleibt_bei_der_grundaufnahme(self):
+        # Auch die Stücke bleiben dieselben wie ohne Klammer
+        self.assertEqual(self._mit_ernst(f"[ernst] Das ging schief. {self.B}", angleichen=True),
+                         [(f"Das ging schief. {self.B}", "grund")])
+
+    def test_ernst_mit_ansage_und_kurzem_satz(self):
+        self.dienst.letzte_quelle = "sitzung-b"
+        self.assertEqual(
+            self._mit_ernst(f"[ernst] Der Release ist gescheitert. {self.B}", ansage="Aus Test."),
+            [("Aus Test. Der Release ist gescheitert.", "ernst"), (self.B, "grund")])
+
+    def test_ernst_kurzer_satz_mit_fuellsatz(self):
+        self.assertEqual(self._mit_ernst(f"[ernst] Das ging schief. {self.B}"),
+                         [(f"Das ging schief. {self.laute.FUELLSATZ}", "ernst"),
+                          (self.B, "grund")])
+
+    def test_ernst_vor_einer_rueckfrage(self):
+        fest = "Claude hat eine Frage an dich."
+        frage = "Soll das heute noch fertig werden oder reicht morgen?"
+        self.assertEqual(
+            self._mit_ernst(f"[ernst] {self.A}. {fest} {frage}", vorrang=True, fest_text=fest),
+            [(f"{self.A}.", "ernst"), (fest, "grund"), (frage, "grund")])
+
+    def test_ernst_ueberlebt_das_anhalten(self):
+        a = self._auftrag(f"{self.A}. [ernst] Der Release ist gescheitert.", ernst=set())
+        a.plan = self.dienst._mit_lauten(a, a.text)
+        self.dienst.player = self.PufferPlayer()
+        self.dienst.auftraege.put(self._auftrag("Frage?", vorrang=True))
+        self.dienst.auftraege.queue[0].quelle = "sitzung-b"
+        self.assertTrue(self.dienst._anhalten(a, a.plan[1:], [], "vorrang"))
+        self.assertIn(a.rest.plan[0][0], a.rest.ernst)
 
     def _anhalten(self, grund: str):
         """Plan mit Laut: Das erste Stück klingt, alles liegt im Puffer, dann hält er an."""

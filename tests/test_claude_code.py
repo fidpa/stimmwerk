@@ -154,6 +154,9 @@ ZITAT_EXTRA = (
     ("tab-am-ende", "Text\n\t<!-- sprechen: Eingerückt. -->", "Text\n> 🔊 Eingerückt."),
     ("text-in-der-zeile", "<!-- sprechen: Erst. --> und weiter", "> 🔊 Erst.\n\nund weiter"),
     ("ueber-codeblock", f"<!-- sprechen: a\n{ZAUN3}\nx\n{ZAUN3}\n-->", None),
+    # Der Tonfall gilt dem Dienst, ein Laut bleibt zu sehen
+    ("tonfall", "<!-- sprechen: [seufzen] [ernst]: Gescheitert. Gut. -->",
+     "> 🔊 [seufzen] Gescheitert. Gut."),
 )
 
 
@@ -541,6 +544,15 @@ class Vorgaben(unittest.TestCase):
                 self.assertTrue(f"- `{name}`: „" in readme, "README.md, Eigene Stimme")
                 self.assertTrue(f"`stimmen/{name}.wav`" in lizenzen, "THIRD_PARTY_LICENSES.md")
                 self.assertTrue(f"`{name}`" in gespraech, "integrationen/claude-code/README.md")
+
+    def test_mitgelieferte_ernste_aufnahme_vollstaendig(self):
+        import wave
+
+        ordner = SKRIPT.parent.parent.parent / "stimmen" / "kollegin-jung"
+        self.assertTrue((ordner / "ernst.txt").read_text(encoding="utf-8").strip())
+        with wave.open(str(ordner / "ernst.wav"), "rb") as w:
+            self.assertEqual((w.getnchannels(), w.getsampwidth(), w.getframerate()), (1, 2, 24000))
+            self.assertTrue(8 <= w.getnframes() / w.getframerate() <= 20)
 
 
 class ErgebnisDesAufrufs(unittest.TestCase):

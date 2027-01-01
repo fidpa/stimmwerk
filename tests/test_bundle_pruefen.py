@@ -29,7 +29,11 @@ AUFGEZEICHNET = {
         "PauseSchalten": {"identifier": "PauseSchalten", "parameters": [{"name": "wahl"}]},
         "SprechenStoppen": {"identifier": "SprechenStoppen", "parameters": []},
         "StummSchalten": {"identifier": "StummSchalten",
-                          "parameters": [{"name": "wahl"}, {"name": "dauer"}]},
+                          "parameters": [{"name": "wahl"}, {"name": "dauer", "typeSpecificMetadata": [
+                              "LNValueTypeSpecificMetadataKeyDefaultValue",
+                              {"double": {"wrapper": 120}},
+                              "LNValueTypeMetadataKeyMeasurementDefaultUnitSymbol",
+                              {"string": {"wrapper": "min"}}]}]},
         "TextSprechen": {"identifier": "TextSprechen",
                          "parameters": [{"name": "text"}, {"name": "warten"}]},
     },
@@ -114,6 +118,26 @@ class AktionenImBundle(unittest.TestCase):
                     del prozent["typeSpecificMetadata"]
                 else:
                     prozent["typeSpecificMetadata"] = metadaten
+                [befund] = self._befunde()
+                self.assertIn("unbekannter Form", befund)
+
+    def test_vorgabe_der_dauer_nicht_in_minuten(self):
+        # So stand sie in v0.66.1: 2 Stunden, in Kurzbefehle wurden daraus 2 Minuten
+        dauer = self.daten["actions"]["StummSchalten"]["parameters"][1]
+        dauer["typeSpecificMetadata"][1] = {"double": {"wrapper": 2}}
+        dauer["typeSpecificMetadata"][3] = {"string": {"wrapper": "hr"}}
+        [befund] = self._befunde()
+        self.assertIn("dauer hat ihre Vorgabe nicht in Minuten", befund)
+
+    def test_ohne_metadaten_ist_die_einheit_nicht_belegt(self):
+        for metadaten in (None, [], {}, ["LNValueTypeMetadataKeyMeasurementDefaultUnitSymbol"]):
+            with self.subTest(metadaten=metadaten):
+                self.daten = json.loads(json.dumps(AUFGEZEICHNET))
+                dauer = self.daten["actions"]["StummSchalten"]["parameters"][1]
+                if metadaten is None:
+                    del dauer["typeSpecificMetadata"]
+                else:
+                    dauer["typeSpecificMetadata"] = metadaten
                 [befund] = self._befunde()
                 self.assertIn("unbekannter Form", befund)
 

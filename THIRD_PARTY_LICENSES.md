@@ -11,7 +11,9 @@ liegt oder erst bei der Einrichtung geholt wird.
 `stimmen/erzaehler.wav`, `stimmen/dozent.wav`, `stimmen/andacht.wav`, `stimmen/marketing.wav`, `stimmen/kollege.wav`, `stimmen/kollegin.wav` und `stimmen/kollegin-jung.wav` sind künstlich erzeugt, mit dem Modell
 [`mlx-community/Qwen3-TTS-12Hz-1.7B-VoiceDesign-8bit`](https://huggingface.co/mlx-community/Qwen3-TTS-12Hz-1.7B-VoiceDesign-8bit)
 (Qwen3-TTS, Apache 2.0) aus einer Textbeschreibung. Sie bilden keine echte Person nach.
-Die Beschreibungen stehen im README unter „Eigene Stimme“.
+Die Beschreibungen stehen im README unter „Eigene Stimme“. `stimmen/kollegin-jung/ernst.wav` ist aus
+`stimmen/kollegin-jung.wav` nachgebildet, mit `mlx-community/Qwen3-TTS-12Hz-1.7B-Base-8bit`
+(Qwen3-TTS, Apache 2.0).
 
 ### Netz und Merkmale der Atemerkennung
 

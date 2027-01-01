@@ -1195,6 +1195,8 @@ def marke_als_zitat(antwort: str, muster: re.Pattern = MARKE) -> str | None:
             nachher = umbruch * 2 + nachher.lstrip(" \t")
         elif nachher[zeilenrest.end():].split("\n", 1)[0].strip():
             nachher = umbruch + nachher
+    # Der Tonfall (werkzeuge/laute.py, tonfall_teilen) gilt dem Sprechdienst, nicht dem Leser
+    inhalt = re.sub(r"\[ernst\](?!\()[:,]?[ \t]*", "", inhalt, flags=re.I) or inhalt
     return f"{vorher}> 🔊 {inhalt}{nachher}"
 
 

@@ -1093,6 +1093,27 @@ eckigen Klammern:
   wird ohne die Klammern gelesen.
 - **Im Fernbetrieb** liegen die Aufnahmen auf dem Rechner, der rechnet.
 
+## Ernster Tonfall
+
+Vor einem Fehlschlag oder einer Warnung schreibt Claude `[ernst]` in die Sprechmarke. Der Dienst
+bildet diesen einen Satz dann aus einer ernst gesprochenen Aufnahme derselben Stimme, der nächste
+klingt wieder normal:
+
+```
+<!-- sprechen: [ernst] Der Release ist gescheitert. Die Ursache steht im Text. -->
+```
+
+- **Mitgeliefert ist die Aufnahme für `kollegin-jung`.** Bei den übrigen Stimmen entfällt die
+  Klammer, und der Satz klingt wie ohne sie. Eine eigene Stimme bekommt den Tonfall mit
+  `<name>/ernst.wav` und `ernst.txt` ([README](../../README.md), „Zusatzreferenzen“).
+- **Der Unterschied ist eine Nuance.** Mit `kollegin-jung` sank der Grundton im Mittel von 202 auf
+  188 Hz und der Tonhöhenumfang von 11,2 auf 8,0 Halbtöne (vier Sätze, je vier Läufe, 01.01.2027).
+  Eine ebenso erzeugte frohe Aufnahme klang nach diesen Werten nicht froher und fehlt deshalb.
+- **Nur am Satzanfang.** Mitten im Satz entfällt die Klammer. In einem Zwischensatz wirkt sie nicht.
+- **Apps zeigen sie nicht:** In der Zitatzeile aus „Sprechmarke in Apps zeigen“ fehlt `[ernst]`.
+  Der Verlauf zeigt sie.
+- **Ob sie ankam,** steht in der Endzeile `Auftrag:` des Protokolls unter `haltungen`.
+
 ## Andere Töne dämpfen
 
 Nur mit der Mac-App, standardmäßig aus. Eingeschaltet im Menü der App („Andere Töne dämpfen“)

@@ -14,6 +14,9 @@ dieselbe, solange der Dienst läuft. Hat die Stimme den Laut nicht, fällt die K
 Satz klingt ohne sie. [wort](ziel), Zahlen, Leerzeichen und einzelne Buchstaben in Klammern sind
 keine Laute und bleiben im Text.
 
+[ernst] ist kein Laut, sondern ein Tonfall: Der Satz dahinter entsteht aus der Zusatzreferenz
+<stimme>/ernst.wav (tonfall_teilen). Ohne sie entfällt die Klammer wie bei einem fehlenden Laut.
+
 Die Aufnahmen dürfen roh sein: Der Ton wird hier auf den Laut beschnitten und ein- und
 ausgeblendet, den Pegel gleicht der Dienst an die Stimme an.
 """
@@ -58,6 +61,12 @@ FUELLSATZ_VERSUCHE = 3
 _ZEICHEN = ".,;:!?…"
 _ABSATZ_ENDE = re.compile(r"\n[ \t]*\n\s*\Z")
 _ABSATZ_ANFANG = re.compile(r"[ \t]*\n[ \t]*\n")
+_TONFALL = re.compile(rf"\[{qwen.ERNST}\](?!\()", re.I)
+# Satzende wie in sprechdienst.stuecke, aber ohne den Doppelpunkt („Achtung: …“ bleibt ein Satz),
+# auch hinter einem schließenden Zeichen und nicht nach einer Abkürzung: stuecke verbindet die
+# kurzen Hälften wieder, hier bliebe der Wechsel der Aufnahme mitten im Satz
+_SATZENDE = re.compile(r"(?:(?<=[.!?…])(?<!\d\.)|(?<=[.!?…][\"“”»«)]))\s+|\n[ \t]*\n")
+_ABKUERZUNG = re.compile(r"\b(?:[^\W\d_]|Dr|Prof|Nr|ca|bzw|ggf|vgl|inkl|evtl|Abs|Art)\.\Z", re.I)
 
 
 def laut_name(wort: str) -> str:
@@ -124,6 +133,55 @@ def endet_mit_absatz(text: str) -> bool:
 
 def beginnt_mit_absatz(text: str) -> bool:
     return _ABSATZ_ANFANG.match(text) is not None
+
+
+def _satz_bis(text: str, ab: int) -> int:
+    """Wo der Satz endet, der bei ab beginnt."""
+    for ende in _SATZENDE.finditer(text, ab):
+        if (beginnt_mit_absatz(text[ende.start():])
+                or not _ABKUERZUNG.search(text[ab:ende.start()])):
+            return ende.start()
+    return len(text)
+
+
+def tonfall_teilen(text: str) -> list[tuple[str, bool]]:
+    """Text in Teile (text, ernst) zerlegt: ernst ist genau der Satz nach [ernst], bis zum
+    Satzende oder Absatz. Die Klammer fehlt in den Teilen. Mitten im Satz gilt sie nicht, denn ein
+    Wechsel der Aufnahme risse ihn auseinander. Laute bleiben stehen, leere Teile entfallen."""
+    teile: list[tuple[str, bool]] = []
+    offen, stelle = "", 0
+    while treffer := _TONFALL.search(text, stelle):
+        offen += text[stelle:treffer.start()]
+        davor, rest = entfernen(offen).rstrip(), text[treffer.end():]
+        # Zeichen direkt hinter der Klammer („[ernst]: Das …“) gehören zu keinem Satz
+        anfang = re.match(rf"\s*[{re.escape(_ZEICHEN)}]*\s*", rest).end()
+        satzanfang = (not davor or davor.rstrip('"“”»«)').endswith((".", "!", "?", "…", ":"))
+                      or endet_mit_absatz(offen))
+        if not satzanfang:
+            log.info("[%s] mitten im Satz, entfällt", qwen.ERNST)
+            offen, rest = _fuegen(offen, rest)
+            stelle = len(text) - len(rest)
+            if offen[-1:].isspace():
+                stelle += len(rest) - len(rest.lstrip(" \t"))
+            continue
+        bis = _satz_bis(rest, anfang)
+        satz = _TONFALL.sub("", rest[anfang:bis])
+        stelle = treffer.end() + bis
+        if beginnt_mit_absatz(rest):
+            offen += "\n\n"
+        if re.search(r"\w", entfernen(satz)):
+            teile += [(offen, False), (satz, True)]
+            offen = ""
+        else:
+            offen += satz
+    teile.append((offen + text[stelle:], False))
+    gefuellt: list[tuple[str, bool]] = []
+    for teil, ernst in teile:
+        if re.search(r"\w", teil):
+            gefuellt.append((teil, ernst))
+        elif gefuellt and "\n" in teil:  # der Absatz zwischen zwei ernsten Sätzen
+            gefuellt[-1] = (gefuellt[-1][0] + teil, gefuellt[-1][1])
+    return gefuellt
 
 
 def _pegel(audio: np.ndarray) -> np.ndarray:

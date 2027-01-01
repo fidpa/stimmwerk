@@ -17,6 +17,7 @@ Usage:
         - die Metadaten der Aktionen für die Kurzbefehle-App fehlen oder von AKTIONEN und
           AUSWAHLEN abweichen,
         - eine Zahl aus OHNE_GRENZEN in diesen Metadaten einen festen Bereich oder einen Regler hat,
+        - die Vorgabe einer Dauer aus IN_MINUTEN dort in einer anderen Einheit steht,
         - der Dienst für markierten Text in Info.plist fehlt oder unvollständig ist.
 
 Warum der Bytecode-Ordner hier geprüft wird und nicht per find im Terminal: Der Bash-Hook des
@@ -67,6 +68,11 @@ OHNE_GRENZEN = {("LautstaerkeSetzen", "prozent")}
 GRENZEN = ("LNValueTypeMetadataKeyNumberLowerBound", "LNValueTypeMetadataKeyNumberUpperBound")
 DARSTELLUNG = "LNValueTypeMetadataKeyNumberControlStyle"
 ZAHLENFELD = {"int": {"wrapper": 1}}  # .field; .slider ist 2 (in Bauten mit Xcode 27.3 gelesen)
+# Dauern, deren Vorgabe in Minuten steht: Kurzbefehle übernimmt von der Vorgabe nur die Zahl und
+# zeigt sie in Minuten, aus 2 Stunden wurden so 2 Minuten (gemessen am 01.01.2027, macOS 27.3)
+IN_MINUTEN = {("StummSchalten", "dauer")}
+EINHEIT = "LNValueTypeMetadataKeyMeasurementDefaultUnitSymbol"
+MINUTEN = {"string": {"wrapper": "min"}}
 # Dienst für markierten Text (NSServices in app/Info.plist): Die Nachricht ist der Name der Methode
 # in Vorlesen.swift, tests/aktionen_pruefung.swift hält beide zusammen
 DIENST_NACHRICHT = "vorlesen"
@@ -171,6 +177,21 @@ def _grenzen(aktionen: dict) -> list[str]:
     return befunde
 
 
+def _einheiten(aktionen: dict) -> list[str]:
+    """Dauern aus IN_MINUTEN, deren Vorgabe in einer anderen Einheit steht oder nicht lesbar ist."""
+    befunde = []
+    for aktion, angabe in sorted(IN_MINUTEN):
+        for p in aktionen.get(aktion, {}).get("parameters", []):
+            if p["name"] != angabe:
+                continue
+            metadaten = p.get("typeSpecificMetadata")
+            if not isinstance(metadaten, list) or EINHEIT not in metadaten[:-1]:
+                befunde.append(f"Angabe {aktion}.{angabe}: Metadaten in unbekannter Form")
+            elif metadaten[metadaten.index(EINHEIT) + 1] != MINUTEN:
+                befunde.append(f"Angabe {aktion}.{angabe} hat ihre Vorgabe nicht in Minuten")
+    return befunde
+
+
 def aktionen_pruefen(bundle: Path) -> list[str]:
     """Metadaten der Aktionen gegen AKTIONEN und AUSWAHLEN. Der Prozessor von Apple endet auch dann
     mit 0, wenn er nichts schreibt oder eine Aktion auslässt; ihr Fehlen fiele sonst erst in der
@@ -181,13 +202,13 @@ def aktionen_pruefen(bundle: Path) -> list[str]:
                     for name, a in daten["actions"].items()}
         auswahlen = {e["identifier"]: {c["identifier"] for c in e["cases"]}
                      for e in daten["enums"]}
-        grenzen = _grenzen(daten["actions"])
+        angaben = _grenzen(daten["actions"]) + _einheiten(daten["actions"])
     except OSError as e:
         return [f"Metadaten der Aktionen nicht lesbar: {e.strerror}: {METADATEN}"]
     except (ValueError, KeyError, TypeError, AttributeError) as e:
         return [f"Metadaten der Aktionen in unbekannter Form ({type(e).__name__}: {e})"]
     return (_abweichungen("Aktion", AKTIONEN, aktionen)
-            + _abweichungen("Auswahl", AUSWAHLEN, auswahlen) + grenzen)
+            + _abweichungen("Auswahl", AUSWAHLEN, auswahlen) + angaben)
 
 
 def dienst_pruefen(bundle: Path) -> list[str]:

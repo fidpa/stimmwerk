@@ -6,16 +6,22 @@ on:
   pull_request:
     branches: [main]
 
+permissions:
+  contents: read
+
 jobs:
   python:
     name: Python (ruff + Syntax)
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: '3.12'
 
@@ -35,17 +41,25 @@ jobs:
       # Die Werkzeuge importieren MLX, das hier eine Apple-GPU oder eine NVIDIA-Karte
       # braucht. Der Runner hat keine; deshalb nur die Syntax, nicht das Verhalten.
       - name: Validate Python syntax
-        run: python -m compileall -q werkzeuge tests integrationen app
+        # compileall übergeht einen fehlenden Ordner und endet trotzdem mit 0
+        run: |
+          for ordner in werkzeuge tests integrationen app; do
+            [ -d "$ordner" ] || { echo "::error::Ordner $ordner fehlt"; exit 1; }
+          done
+          python -m compileall -q werkzeuge tests integrationen app
 
   hoerfassung:
     name: Hörfassung (Test-PDF)
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: '3.12'
 
@@ -81,9 +95,12 @@ jobs:
   shell:
     name: Shell (shellcheck + Syntax)
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Run ShellCheck
         run: shellcheck --severity=warning --shell=bash vorlesen.sh sprechen.sh webseite.sh einrichten.sh app/*.sh
@@ -99,9 +116,12 @@ jobs:
   requirements:
     name: Requirements gepinnt
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
 
       # Das README verspricht getestete Paketversionen. Ein Eintrag ohne == würde
       # dieses Versprechen still brechen. Extras ([cuda13]) und lokale Versionen
@@ -110,6 +130,8 @@ jobs:
       - name: Every requirement must be pinned with ==
         run: |
           for datei in requirements.txt requirements-linux.txt requirements-windows.txt; do
+            # Eine fehlende Datei gäbe grep nichts zu finden und gälte sonst als gepinnt
+            [ -s "$datei" ] || { echo "::error::$datei fehlt oder ist leer"; exit 1; }
             if grep -vE '^\s*(#|$)' "$datei" \
                | grep -vE '^[A-Za-z0-9_.-]+(\[[a-z0-9,]+\])?==[0-9][A-Za-z0-9.+]*$'; then
               echo "::error::$datei enthält einen Eintrag ohne =="
@@ -155,10 +177,12 @@ jobs:
     timeout-minutes: 20
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: '3.12'
 

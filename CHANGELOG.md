@@ -6,6 +6,34 @@ dokumentiert.
 Das Format orientiert sich an [Keep a Changelog](https://keepachangelog.com/de/1.1.0/),
 und dieses Projekt folgt [Semantic Versioning](https://semver.org/lang/de/).
 
+## [0.67.0] - 2027-01-01: Ernster Tonfall für Fehlschläge und Warnungen
+
+### Hinzugefügt
+
+- **Claude kann einen Satz ernst sprechen lassen.** Steht in der Sprechmarke `[ernst]` vor einem Satz, bildet
+  der Dienst genau diesen Satz aus einer ernst gesprochenen Aufnahme derselben Stimme. Die Regeln des
+  Gesprächsmodus sehen das nur vor einem echten Fehlschlag oder einer Warnung vor. Mitgeliefert ist die
+  Aufnahme für `kollegin-jung`; bei den übrigen Stimmen entfällt die Klammer, und der Satz klingt wie bisher.
+  Eine eigene Stimme bekommt den Tonfall mit `<name>/ernst.wav` und `ernst.txt`.
+
+### Behoben
+
+- **„Stimmwerk stumm schalten“ schlägt 2 Stunden vor statt 2 Minuten.** Die Kurzbefehle-App übernahm von der
+  Vorgabe nur die Zahl und zeigte sie in Minuten. Jetzt stehen dort 120 Minuten. In einem schon angelegten
+  Kurzbefehl prüfst du die Dauer am besten einmal selbst.
+
+### Geändert
+
+- Die README sagt, wann „App geschlossen“ in einer Automation auslöst: erst beim Beenden der App, nicht beim
+  Schließen ihres Fensters.
+- **Eine Release entsteht nur noch aus einem Stand, dessen Prüfungen grün sind,** und eine ältere Version
+  ersetzt in Homebrew keine neuere mehr. Alle Jobs der CI haben ein Zeitlimit.
+
+### Gemessen
+
+- Mit `kollegin-jung` sank der Grundton beim ernsten Tonfall im Mittel von 202 auf 188 Hz und der
+  Tonhöhenumfang von 11,2 auf 8,0 Halbtöne (vier Sätze, je vier Läufe). Es bleibt eine Nuance.
+
 ## [0.66.1] - 2026-12-31: Fehler in Einrichtung, Dämpfen und Freigaben behoben
 
 ### Behoben
@@ -2333,6 +2361,7 @@ es die Referenz bei jedem Satz neu kodiert.
 - **Test der Hörfassung** mit einem selbst erzeugten Test-PDF und erwarteter Ausgabe von
   `hoerfassung.py` und `pruefen.py`, als eigener Job in der CI
 
+[0.67.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.67.0
 [0.66.1]: https://github.com/fidpa/stimmwerk/releases/tag/v0.66.1
 [0.66.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.66.0
 [0.65.0]: https://github.com/fidpa/stimmwerk/releases/tag/v0.65.0

@@ -101,8 +101,12 @@ DEFAULT_VOICE = "erzaehler"
 # Aufnahme beginnt jeder Satz mit derselben Melodie. Ein Stück mit Frage nimmt „fragend“, die
 # übrigen gehen reihum durch HALTUNGEN_REIHUM (haltungen_waehlen). Hörproben vom 22.12.2026: Bei
 # einer Stimme mit wenig Tonumfang stieg er um rund 1,5 Halbtöne, und der Wechsel klang blind
-# natürlicher; bei einer mit viel Umfang brachte er nichts. Deshalb nur, wo die Dateien liegen
-HALTUNGEN = ("fragend", "nachdenklich", "erzaehlend")
+# natürlicher; bei einer mit viel Umfang brachte er nichts. Deshalb nur, wo die Dateien liegen.
+# ERNST nimmt nur ein Satz, vor dem im Text [ernst] steht (laute.tonfall_teilen). Gemessen am
+# 01.01.2027 mit kollegin-jung, je 16 Läufe: Umfang 8,0 statt 11,2 Halbtöne, Grundton 188 statt
+# 202 Hz; reihum benutzt machte die Aufnahme die Stimme also flacher
+ERNST = "ernst"
+HALTUNGEN = ("fragend", "nachdenklich", "erzaehlend", ERNST)
 HALTUNGEN_REIHUM = ("aufnahme", "erzaehlend", "nachdenklich")
 MAX_CHARS = 450
 PAUSE_CHUNK = 0.35

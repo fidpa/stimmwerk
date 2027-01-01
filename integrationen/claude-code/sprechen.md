@@ -178,6 +178,9 @@ Wer zuhört, soll ohne Blick in den Text wissen, ob er etwas tun muss.
   statt raten.
 - **Warnungen gehören in die Marke.** Steht im geschriebenen Teil eine Warnung vor einer nicht
   umkehrbaren Aktion, kommt sie auch in die gesprochene Fassung, notfalls auf Kosten der Kürze.
+- **Ein `[ernst]` vor einem Satz** lässt genau diesen Satz ernster klingen: „[ernst] Der Release
+  ist gescheitert.“ Nur am Satzanfang, höchstens einmal je Marke, und nur vor einem echten
+  Fehlschlag oder einer Warnung vor Verlust, nicht vor kleinen Einschränkungen oder Rückfragen.
 - **Kein `-->` im Text**, das beendet die Marke vorzeitig.
 - **Nur am Ende der fertigen Antwort.** Arbeitet Claude zwischendurch länger mit Werkzeugen,
   bekommen Zwischenmeldungen keine Sprechmarke.

@@ -95,8 +95,10 @@ struct StummSchalten: AppIntent {
     @Parameter(title: "Schalten auf", default: .stumm)
     var wahl: StummWahl
 
+    // 2 Stunden, aber in Minuten: Kurzbefehle übernimmt von der Vorgabe nur die Zahl und zeigt sie in
+    // Minuten (gemessen unter macOS 27.3). app/bundle_pruefen.py lehnt eine andere Einheit ab
     @Parameter(title: "Dauer", description: "1 Minute bis 24 Stunden, danach spricht Stimmwerk wieder.",
-               defaultValue: 2, defaultUnit: .hours, supportsNegativeNumbers: false)
+               defaultValue: 120, defaultUnit: .minutes, supportsNegativeNumbers: false)
     var dauer: Measurement<UnitDuration>
 
     static var parameterSummary: some ParameterSummary {

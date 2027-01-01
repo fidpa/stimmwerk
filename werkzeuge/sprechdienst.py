@@ -92,6 +92,9 @@ Aufbau:
       Sprache; Anhalten, Pause, Liefern und LETZTE_PCM behandeln ihn wie einen Satz. Hat die
       Stimme ihn nicht, entfällt die Klammer. Ein kurzer Satzteil daneben wird mit einem Füllsatz
       gerechnet, der wieder abgeschnitten wird (laute.kurz_sprechen).
+    - [ernst] vor einem Satz gibt diesem Satz einen ernsteren Tonfall: Er entsteht aus der
+      Zusatzreferenz <stimme>/ernst.wav (laute.tonfall_teilen). Hat die Stimme keine, entfällt
+      die Klammer.
     - Streaming (Strom, ab mlx-audio 0.6.4, nicht unter Windows, nur bei Tempo 1): Jeder Satz
       kommt in Blöcken zu 0,32 s, der erste Ton nach 0,7 bis 0,9 s statt nach dem ganzen ersten
       Satz. Atem und Limiter rechnen über ein Fenster, der Dienst startet den Player selbst,
@@ -1213,6 +1216,8 @@ def plan_mit_ansage(auftrag: "Auftrag", letzte_quelle: str, festes_stueck=None) 
         plan[0] = festes_stueck(f"{auftrag.ansage} {satz}", absatzende)
     elif len(plan[0]) == 2 and len(auftrag.ansage) + 1 + len(satz) <= qwen.MAX_CHARS:
         plan[0] = (f"{auftrag.ansage} {satz}", absatzende)
+        if auftrag.ernst and satz in auftrag.ernst:
+            auftrag.ernst.add(plan[0][0])
     else:
         plan.insert(0, (auftrag.ansage, False))
     return plan
@@ -1702,6 +1707,10 @@ class Auftrag:
     # Der Plan enthielt einen Laut (Dienst._mit_lauten): Kurze Satzteile daneben brauchen den
     # Füllsatz, auch in einer Fortsetzung, in der kein Laut mehr steht
     mit_lauten: bool = False
+    # Stücke hinter [ernst], sie nehmen die Zusatzreferenz qwen.ERNST (Dienst._mit_lauten). None:
+    # Die Stimme hat sie nicht, oder es ist ein Zwischensatz; die Klammer entfällt dann. Erkannt am
+    # Text wie fest: Derselbe Satz ein zweites Mal ohne Klammer klingt ebenfalls ernst
+    ernst: set[str] | None = None
     # Die Anfrage, wie sie ankam, für die Übergabe an einen Nachfolger (Dienst._offene_auftraege);
     # leer bei einem Auftrag, der nicht über das Protokoll kam
     anfrage: dict = field(default_factory=dict)
@@ -2878,6 +2887,8 @@ class Dienst:
                         log.info("Stimme %s mit Haltungen: %s", auftrag.stimme,
                                  ", ".join(refs[auftrag.stimme][2]))
                 ref_audio, ref_text, haltungen = refs[auftrag.stimme]
+                if auftrag.ernst is None and qwen.ERNST in haltungen and not auftrag.angleichen:
+                    auftrag.ernst = set()
                 auftrag.beginn = time.monotonic()
                 auftrag.zeiten["beginn"] = auftrag.beginn
                 if auftrag.fest_text and auftrag.plan is None:
@@ -3474,9 +3485,31 @@ class Dienst:
                          for i, (satz, absatzende) in enumerate(teile)), *danach]
 
     def _mit_lauten(self, auftrag: Auftrag, text: str, weiter: bool = False) -> list[tuple]:
-        """Plan für text wie stuecke, jeder Laut darin als eigenes Stück mit fertigem Ton samt
-        Pause (laute.py). Ein Laut mitten im Satz teilt ihn, ohne dass eine Absatzpause entsteht.
+        """Plan für text mit Lauten (_laute_plan) und Tonfall: Ein Satz hinter [ernst] wird ein
+        eigenes Stück und steht in auftrag.ernst, wenn die Stimme die Aufnahme dafür hat.
         weiter: Auf text folgt noch etwas, die letzte Pause ist dann die zwischen Sätzen."""
+        if auftrag.ernst is None:
+            return self._laute_plan(auftrag, text, weiter)
+        teile = laute.tonfall_teilen(text)
+        plan: list[tuple] = []
+        for i, (teil, ernst) in enumerate(teile):
+            folgt = (weiter if i + 1 == len(teile)
+                     else not (laute.endet_mit_absatz(teil)
+                               or laute.beginnt_mit_absatz(teile[i + 1][0])))
+            stueck = self._laute_plan(auftrag, teil, folgt)
+            texte = [e[0] for e in stueck if not laute.ist_laut(e)]
+            if ernst:
+                auftrag.ernst.update(texte)
+            # Ohne den Nachbarsatz, mit dem stuecke es sonst verbände, braucht ein kurzes Stück
+            # den Füllsatz wie neben einem Laut
+            if len(teile) > 1 and any(len(t) < KURZ_ALLEIN for t in texte):
+                auftrag.mit_lauten = True
+            plan += stueck
+        return plan
+
+    def _laute_plan(self, auftrag: Auftrag, text: str, weiter: bool) -> list[tuple]:
+        """Plan für text wie stuecke, jeder Laut darin als eigenes Stück mit fertigem Ton samt
+        Pause (laute.py). Ein Laut mitten im Satz teilt ihn, ohne dass eine Absatzpause entsteht."""
         teile = laute.zerlegen(text, lambda name: self.laute.ton(auftrag.stimme, name))
         plan: list[tuple] = []
         for i, teil in enumerate(teile):
@@ -3698,7 +3731,7 @@ class Dienst:
             eingang_ms=auftrag.eingang_ms, abloesen_ms=auftrag.abloesen_ms,
             zwischen_ms=auftrag.zwischen_ms, subagent=auftrag.subagent,
             angleichen=auftrag.angleichen, erledigt=auftrag.erledigt,
-            mit_lauten=auftrag.mit_lauten, anfrage=auftrag.anfrage,
+            mit_lauten=auftrag.mit_lauten, ernst=auftrag.ernst, anfrage=auftrag.anfrage,
             markiert=auftrag.markiert, stumm_stand=auftrag.stumm_stand,
             nach_vorrang=auftrag.markiert and grund != MIKROFON)
         # Erst einreihen, dann als angehalten markieren: Sonst setzte niemand fertig, wenn
@@ -4214,7 +4247,8 @@ class Dienst:
             gesprochen = [i for i, e in enumerate(plan) if not laute.ist_laut(e)]
             for i, h in zip(gesprochen, qwen.haltungen_waehlen([plan[i][0] for i in gesprochen],
                                                                haltungen), strict=True):
-                wahl[i] = "aufnahme" if plan[i][0] in auftrag.fest else h
+                wahl[i] = ("aufnahme" if plan[i][0] in auftrag.fest
+                           else qwen.ERNST if plan[i][0] in (auftrag.ernst or ()) else h)
             wahl = [wahl[i] if i in gesprochen else "" for i in range(len(plan))]
             auftrag.messung["haltungen"] = {h: wahl.count(h) for h in dict.fromkeys(wahl) if h}
         # Je Satz im Puffer: [Ton, Satz, Absatzende, zurückgenommen, für die Pause vorgemerkt],
